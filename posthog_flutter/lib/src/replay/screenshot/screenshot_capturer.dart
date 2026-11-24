@@ -116,8 +116,6 @@ class ScreenshotCapturer {
   // apart.
   int _sessionGeneration = 0;
 
-  int _maskEpoch = 0;
-
   // Held so confirmDelivered/onOcclusionEnded act on the exact status a frame
   // was built against, avoiding a containerKey re-lookup that can transiently fail.
   int? _lastTargetViewId;
@@ -138,9 +136,6 @@ class ScreenshotCapturer {
 
   @visibleForTesting
   ViewTreeSnapshotStatus? get debugLastTargetStatus => _lastTargetStatus;
-
-  @visibleForTesting
-  int get debugMaskEpoch => _maskEpoch;
 
   @visibleForTesting
   String? get debugReplaySessionId => _replaySessionId;
@@ -209,7 +204,8 @@ class ScreenshotCapturer {
       imageInfo.generation == _sessionGeneration &&
       (imageInfo.sessionId == null ||
           _replaySessionId == imageInfo.sessionId) &&
-      (imageInfo.maskEpoch == null || imageInfo.maskEpoch == _maskEpoch);
+      (imageInfo.maskEpoch == null ||
+          imageInfo.maskEpoch == PostHogMaskController.instance.maskEpoch);
 
   /// Called when an occlusion episode ends: invalidates the dedup hashes (else
   /// the first Flutter frame matches the placeholder/bridged hash and freezes
@@ -681,7 +677,6 @@ class ScreenshotCapturer {
     if (PostHogMaskController.instance
         .applyNativeMask(state.maskAllTexts, state.maskAllImages)) {
       _snapshotManager.clear();
-      _maskEpoch++;
     }
     final previousSessionId = _replaySessionId;
     // Before the capture target reads the meta latch below: a rotated session
@@ -698,7 +693,7 @@ class ScreenshotCapturer {
 
   Future<ImageInfo?> _captureScreenshot(
       String? sessionId, int generation, bool secureAtCapture) {
-    final maskEpoch = _maskEpoch;
+    final maskEpoch = PostHogMaskController.instance.maskEpoch;
     final target = _resolveCaptureTarget();
     if (target == null) {
       return Future.value(null);

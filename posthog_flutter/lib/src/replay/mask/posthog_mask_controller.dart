@@ -21,6 +21,12 @@ class PostHogMaskController {
   bool get maskAllTexts => _maskAllTexts;
   bool get maskAllImages => _maskAllImages;
 
+  int _maskEpoch = 0;
+
+  /// Bumped whenever the parsers may mask less than before, so a frame built
+  /// against the previous parsers can be dropped before it is sent.
+  int get maskEpoch => _maskEpoch;
+
   final GlobalKey containerKey = GlobalKey();
 
   final WidgetElementsDecipher _widgetScraper;
@@ -49,7 +55,11 @@ class PostHogMaskController {
   /// Rebuilds the parser map for [config]. The singleton captures the config
   /// present at first access, which a later `setup()` with different masking
   /// flags would otherwise never update.
+  ///
+  /// Always bumps [maskEpoch]: the reset drops any flag native turned on, and
+  /// a capture already waiting on the frame would walk the looser parsers.
   void refreshParsers(PostHogSessionReplayConfig? config) {
+    _maskEpoch++;
     _config = config;
     _maskAllTexts = config?.maskAllTexts ?? true;
     _maskAllImages = config?.maskAllImages ?? true;
@@ -68,6 +78,9 @@ class PostHogMaskController {
       return false;
     }
     final tightened = (texts && !_maskAllTexts) || (images && !_maskAllImages);
+    if (tightened) {
+      _maskEpoch++;
+    }
     _maskAllTexts = texts;
     _maskAllImages = images;
     parsers = _buildParsers();

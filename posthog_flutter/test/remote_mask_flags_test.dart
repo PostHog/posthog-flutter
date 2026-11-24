@@ -147,28 +147,31 @@ void main() {
 
     test('off to on bumps the epoch and drops older frames', () async {
       await capturer.captureScreenshot();
-      expect(capturer.debugMaskEpoch, 0);
-      final older = frame(maskEpoch: capturer.debugMaskEpoch);
+      final epoch = controller.maskEpoch;
+      final older = frame(maskEpoch: epoch);
       expect(capturer.sessionStillCurrent(older), isTrue);
 
       nativeState = {...nativeState, 'maskAllTexts': true};
       await capturer.captureScreenshot();
 
-      expect(capturer.debugMaskEpoch, 1);
+      expect(controller.maskEpoch, epoch + 1);
       expect(capturer.sessionStillCurrent(older), isFalse);
-      expect(capturer.sessionStillCurrent(frame(maskEpoch: 1)), isTrue);
+      expect(
+        capturer.sessionStillCurrent(frame(maskEpoch: controller.maskEpoch)),
+        isTrue,
+      );
     });
 
     test('an unchanged or looser flag does not bump the epoch', () async {
       nativeState = {...nativeState, 'maskAllTexts': true};
       await capturer.captureScreenshot();
-      expect(capturer.debugMaskEpoch, 1);
+      final epoch = controller.maskEpoch;
 
       await capturer.captureScreenshot();
       nativeState = {...nativeState, 'maskAllTexts': false};
       await capturer.captureScreenshot();
 
-      expect(capturer.debugMaskEpoch, 1);
+      expect(controller.maskEpoch, epoch);
       expect(controller.maskAllTexts, isFalse);
     });
 
@@ -177,8 +180,19 @@ void main() {
       nativeState = {...nativeState, 'maskAllImages': true};
       await capturer.captureScreenshot();
 
-      expect(capturer.debugMaskEpoch, 1);
       expect(capturer.sessionStillCurrent(placeholder), isTrue);
+    });
+
+    test('refreshParsers drops frames built against the previous parsers',
+        () async {
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      await capturer.captureScreenshot();
+      final inFlight = frame(maskEpoch: controller.maskEpoch);
+
+      controller.refreshParsers(localConfig());
+
+      expect(controller.maskAllTexts, isFalse);
+      expect(capturer.sessionStillCurrent(inFlight), isFalse);
     });
 
     testWidgets(
@@ -199,15 +213,7 @@ void main() {
       );
 
       Future<void> tick() async {
-        final capture = capturer.captureScreenshot();
-        var done = false;
-        capture.whenComplete(() => done = true);
-        for (var i = 0; i < 100 && !done; i++) {
-          await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 5)));
-          await tester.pump(const Duration(milliseconds: 16));
-        }
-        await capture;
+        await settle(tester, capturer.captureScreenshot());
       }
 
       await tick();
@@ -223,5 +229,49 @@ void main() {
       expect(after.imageBytesHash, isNull);
       expect(after.sentMetaEvent, isFalse);
     });
+
+    testWidgets('setup during a capture drops the frame it was building',
+        (tester) async {
+      await tester.pumpWidget(textTree(controller.containerKey));
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      final capture = capturer.captureScreenshot();
+      for (var i = 0; i < 20 && !controller.maskAllTexts; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 1)));
+      }
+      expect(controller.maskAllTexts, isTrue);
+
+      controller.refreshParsers(localConfig());
+      final frame = await settle(tester, capture);
+
+      expect(frame, isNotNull);
+      expect(capturer.sessionStillCurrent(frame!), isFalse);
+    });
   });
+}
+
+Widget textTree(GlobalKey key) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: 80,
+          height: 40,
+          child: RepaintBoundary(key: key, child: const Text('secret')),
+        ),
+      ),
+    );
+
+Future<ImageInfo?> settle(
+  WidgetTester tester,
+  Future<ImageInfo?> capture,
+) async {
+  var done = false;
+  capture.whenComplete(() => done = true);
+  for (var i = 0; i < 100 && !done; i++) {
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  return capture;
 }
