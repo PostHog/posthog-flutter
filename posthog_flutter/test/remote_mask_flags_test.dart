@@ -1,0 +1,227 @@
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' hide ImageInfo;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:posthog_flutter/posthog_flutter.dart';
+import 'package:posthog_flutter/src/posthog_flutter_io.dart';
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+import 'package:posthog_flutter/src/replay/mask/posthog_mask_controller.dart';
+import 'package:posthog_flutter/src/replay/native_communicator.dart';
+import 'package:posthog_flutter/src/replay/screenshot/screenshot_capturer.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('posthog_flutter');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final controller = PostHogMaskController.instance;
+  late PosthogFlutterPlatformInterface previousPlatform;
+  late Map<String, Object?> nativeState;
+
+  PostHogSessionReplayConfig localConfig({
+    bool texts = false,
+    bool images = false,
+  }) =>
+      PostHogSessionReplayConfig()
+        ..maskAllTexts = texts
+        ..maskAllImages = images;
+
+  setUp(() {
+    previousPlatform = PosthogFlutterPlatformInterface.instance;
+    PosthogFlutterPlatformInterface.instance = PosthogFlutterIO();
+    nativeState = {'isActive': true, 'sessionId': 'session-a'};
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getSessionReplayState') return nativeState;
+      return null;
+    });
+  });
+
+  tearDown(() async {
+    controller.refreshParsers(null);
+    await Posthog().close();
+    messenger.setMockMethodCallHandler(channel, null);
+    PosthogFlutterPlatformInterface.instance = previousPlatform;
+  });
+
+  group('getSessionReplayState', () {
+    test('reads the mask flags native resolved', () async {
+      nativeState = {
+        ...nativeState,
+        'maskAllTexts': true,
+        'maskAllImages': false
+      };
+      final state = await NativeCommunicator().getSessionReplayState();
+      expect(state.maskAllTexts, isTrue);
+      expect(state.maskAllImages, isFalse);
+    });
+
+    test('returns null flags when the keys are absent', () async {
+      final state = await NativeCommunicator().getSessionReplayState();
+      expect(state.maskAllTexts, isNull);
+      expect(state.maskAllImages, isNull);
+    });
+
+    test('returns null flags for null and non-bool values', () async {
+      nativeState = {...nativeState, 'maskAllTexts': null, 'maskAllImages': 1};
+      final state = await NativeCommunicator().getSessionReplayState();
+      expect(state.maskAllTexts, isNull);
+      expect(state.maskAllImages, isNull);
+    });
+  });
+
+  group('applyNativeMask', () {
+    test('absent, null values leave the local flags', () {
+      controller.refreshParsers(localConfig());
+      expect(controller.applyNativeMask(null, null), isFalse);
+      expect(controller.maskAllTexts, isFalse);
+      expect(controller.maskAllImages, isFalse);
+    });
+
+    test('native true over local false masks and registers parsers', () {
+      controller.refreshParsers(localConfig());
+      expect(controller.parsers, isEmpty);
+
+      expect(controller.applyNativeMask(true, true), isTrue);
+
+      expect(controller.maskAllTexts, isTrue);
+      expect(controller.maskAllImages, isTrue);
+      expect(controller.parsers, containsPair('RenderParagraph', anything));
+      expect(controller.parsers, containsPair('RenderImage', anything));
+    });
+
+    test('native false never unmasks a local true', () {
+      controller.refreshParsers(localConfig(texts: true, images: true));
+      expect(controller.applyNativeMask(false, false), isFalse);
+      expect(controller.maskAllTexts, isTrue);
+      expect(controller.maskAllImages, isTrue);
+      expect(controller.parsers, containsPair('RenderParagraph', anything));
+    });
+
+    test('a looser native value follows native without tightening', () {
+      controller.refreshParsers(localConfig());
+      controller.applyNativeMask(true, true);
+
+      expect(controller.applyNativeMask(false, null), isFalse);
+
+      expect(controller.maskAllTexts, isFalse);
+      expect(controller.maskAllImages, isFalse);
+      expect(controller.parsers, isEmpty);
+    });
+
+    test('setup with a looser local config resets the effective flags', () {
+      controller.refreshParsers(localConfig());
+      controller.applyNativeMask(true, true);
+
+      controller.refreshParsers(localConfig());
+
+      expect(controller.maskAllTexts, isFalse);
+      expect(controller.maskAllImages, isFalse);
+      expect(controller.parsers, isEmpty);
+    });
+  });
+
+  group('screenshot capturer', () {
+    late ScreenshotCapturer capturer;
+
+    ImageInfo frame({int? maskEpoch}) => ImageInfo(
+          1,
+          0,
+          0,
+          10,
+          10,
+          false,
+          Uint8List(0),
+          sessionId: 'session-a',
+          generation: 0,
+          maskEpoch: maskEpoch,
+        );
+
+    setUp(() async {
+      final config = PostHogConfig('test_project_token');
+      config.sessionReplayConfig
+        ..maskAllTexts = false
+        ..maskAllImages = false;
+      await Posthog().setup(config);
+      controller.refreshParsers(config.sessionReplayConfig);
+      capturer = ScreenshotCapturer(config);
+    });
+
+    test('off to on bumps the epoch and drops older frames', () async {
+      await capturer.captureScreenshot();
+      expect(capturer.debugMaskEpoch, 0);
+      final older = frame(maskEpoch: capturer.debugMaskEpoch);
+      expect(capturer.sessionStillCurrent(older), isTrue);
+
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      await capturer.captureScreenshot();
+
+      expect(capturer.debugMaskEpoch, 1);
+      expect(capturer.sessionStillCurrent(older), isFalse);
+      expect(capturer.sessionStillCurrent(frame(maskEpoch: 1)), isTrue);
+    });
+
+    test('an unchanged or looser flag does not bump the epoch', () async {
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      await capturer.captureScreenshot();
+      expect(capturer.debugMaskEpoch, 1);
+
+      await capturer.captureScreenshot();
+      nativeState = {...nativeState, 'maskAllTexts': false};
+      await capturer.captureScreenshot();
+
+      expect(capturer.debugMaskEpoch, 1);
+      expect(controller.maskAllTexts, isFalse);
+    });
+
+    test('a frame with a null epoch survives a bump', () async {
+      final placeholder = frame();
+      nativeState = {...nativeState, 'maskAllImages': true};
+      await capturer.captureScreenshot();
+
+      expect(capturer.debugMaskEpoch, 1);
+      expect(capturer.sessionStillCurrent(placeholder), isTrue);
+    });
+
+    testWidgets(
+        'off to on clears the snapshot state so a static screen resends',
+        (tester) async {
+      await tester.pumpWidget(
+        Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: RepaintBoundary(
+              key: controller.containerKey,
+              child: const ColoredBox(color: Color(0xFF00FF00)),
+            ),
+          ),
+        ),
+      );
+
+      Future<void> tick() async {
+        final capture = capturer.captureScreenshot();
+        var done = false;
+        capture.whenComplete(() => done = true);
+        for (var i = 0; i < 100 && !done; i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await capture;
+      }
+
+      await tick();
+      final before = capturer.debugLastTargetStatus!;
+      before.imageBytesHash = 42;
+      before.sentMetaEvent = true;
+
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      await tick();
+
+      final after = capturer.debugLastTargetStatus!;
+      expect(identical(after, before), isFalse);
+      expect(after.imageBytesHash, isNull);
+      expect(after.sentMetaEvent, isFalse);
+    });
+  });
+}

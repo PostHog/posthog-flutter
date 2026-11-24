@@ -11,26 +11,38 @@ import 'package:posthog_flutter/src/replay/mask/widget_elements_decipher.dart';
 import 'package:posthog_flutter/src/util/logging.dart';
 
 class PostHogMaskController {
-  Map<String, ElementParser> parsers;
+  late Map<String, ElementParser> parsers;
+
+  bool _maskAllTexts;
+  bool _maskAllImages;
+  PostHogSessionReplayConfig? _config;
+
+  /// Local flag OR'd with the value native resolved from remote config.
+  bool get maskAllTexts => _maskAllTexts;
+  bool get maskAllImages => _maskAllImages;
 
   final GlobalKey containerKey = GlobalKey();
 
   final WidgetElementsDecipher _widgetScraper;
 
   PostHogMaskController._privateConstructor(PostHogSessionReplayConfig? config)
-      : parsers = _buildParsers(config),
+      : _config = config,
+        _maskAllTexts = config?.maskAllTexts ?? true,
+        _maskAllImages = config?.maskAllImages ?? true,
         _widgetScraper = WidgetElementsDecipher(
           elementDataFactory: ElementDataFactory(),
           elementObjectParser: ElementObjectParser(),
           rootElementProvider: RootElementProvider(),
-        );
+        ) {
+    parsers = _buildParsers();
+  }
 
-  static Map<String, ElementParser> _buildParsers(
-    PostHogSessionReplayConfig? config,
-  ) {
+  Map<String, ElementParser> _buildParsers() {
     return ElementParsersConst(
       DefaultElementParserFactory(),
-      config,
+      _config,
+      maskAllTexts: _maskAllTexts,
+      maskAllImages: _maskAllImages,
     ).parsersMap;
   }
 
@@ -38,7 +50,28 @@ class PostHogMaskController {
   /// present at first access, which a later `setup()` with different masking
   /// flags would otherwise never update.
   void refreshParsers(PostHogSessionReplayConfig? config) {
-    parsers = _buildParsers(config);
+    _config = config;
+    _maskAllTexts = config?.maskAllTexts ?? true;
+    _maskAllImages = config?.maskAllImages ?? true;
+    parsers = _buildParsers();
+  }
+
+  /// Applies the flags native resolved from remote config on top of the local
+  /// ones. Returns true when a flag went from off to on, which makes frames
+  /// built under the looser flags stale.
+  bool applyNativeMask(bool? maskAllTexts, bool? maskAllImages) {
+    final localTexts = _config?.maskAllTexts ?? true;
+    final localImages = _config?.maskAllImages ?? true;
+    final texts = localTexts || maskAllTexts == true;
+    final images = localImages || maskAllImages == true;
+    if (texts == _maskAllTexts && images == _maskAllImages) {
+      return false;
+    }
+    final tightened = (texts && !_maskAllTexts) || (images && !_maskAllImages);
+    _maskAllTexts = texts;
+    _maskAllImages = images;
+    parsers = _buildParsers();
+    return tightened;
   }
 
   static final PostHogMaskController instance =

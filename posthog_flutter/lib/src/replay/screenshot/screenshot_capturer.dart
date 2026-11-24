@@ -41,6 +41,11 @@ class ImageInfo {
   /// so the native side masks it even if the flag clears before the send.
   final bool secureAtCapture;
 
+  /// The mask epoch this frame was built under, so the sender can drop it when
+  /// a masking flag turned on mid-flight. Null for frames with no content to
+  /// mask.
+  final int? maskEpoch;
+
   ImageInfo(
     this.id,
     this.x,
@@ -52,6 +57,7 @@ class ImageInfo {
     required this.sessionId,
     required this.generation,
     this.secureAtCapture = false,
+    this.maskEpoch,
   });
 }
 
@@ -110,6 +116,8 @@ class ScreenshotCapturer {
   // apart.
   int _sessionGeneration = 0;
 
+  int _maskEpoch = 0;
+
   // Held so confirmDelivered/onOcclusionEnded act on the exact status a frame
   // was built against, avoiding a containerKey re-lookup that can transiently fail.
   int? _lastTargetViewId;
@@ -130,6 +138,9 @@ class ScreenshotCapturer {
 
   @visibleForTesting
   ViewTreeSnapshotStatus? get debugLastTargetStatus => _lastTargetStatus;
+
+  @visibleForTesting
+  int get debugMaskEpoch => _maskEpoch;
 
   @visibleForTesting
   String? get debugReplaySessionId => _replaySessionId;
@@ -196,7 +207,9 @@ class ScreenshotCapturer {
   /// the reset that ended its recording.
   bool sessionStillCurrent(ImageInfo imageInfo) =>
       imageInfo.generation == _sessionGeneration &&
-      (imageInfo.sessionId == null || _replaySessionId == imageInfo.sessionId);
+      (imageInfo.sessionId == null ||
+          _replaySessionId == imageInfo.sessionId) &&
+      (imageInfo.maskEpoch == null || imageInfo.maskEpoch == _maskEpoch);
 
   /// Called when an occlusion episode ends: invalidates the dedup hashes (else
   /// the first Flutter frame matches the placeholder/bridged hash and freezes
@@ -665,6 +678,11 @@ class ScreenshotCapturer {
       _snapshotManager.clear();
       return null;
     }
+    if (PostHogMaskController.instance
+        .applyNativeMask(state.maskAllTexts, state.maskAllImages)) {
+      _snapshotManager.clear();
+      _maskEpoch++;
+    }
     final previousSessionId = _replaySessionId;
     // Before the capture target reads the meta latch below: a rotated session
     // must not inherit the previous session's latch or dedup hashes.
@@ -680,6 +698,7 @@ class ScreenshotCapturer {
 
   Future<ImageInfo?> _captureScreenshot(
       String? sessionId, int generation, bool secureAtCapture) {
+    final maskEpoch = _maskEpoch;
     final target = _resolveCaptureTarget();
     if (target == null) {
       return Future.value(null);
@@ -701,7 +720,7 @@ class ScreenshotCapturer {
       final imageHeight = _imageDimension(srcHeight, pixelRatio);
 
       final replayConfig = effectiveConfig.sessionReplayConfig;
-      final maskAllContent = replayConfig.masksAnyContent;
+      final maskAllContent = replayConfig.masksAnyContentOnMobile;
 
       ui.Image? image;
       ui.PictureRecorder? recorder;
@@ -953,6 +972,7 @@ class ScreenshotCapturer {
               sessionId: sessionId,
               generation: generation,
               secureAtCapture: secureAtCapture,
+              maskEpoch: maskEpoch,
             );
             // No status commit here: the sender may still drop this frame, and
             // committing for a never-sent frame breaks playback / freezes dedup.
