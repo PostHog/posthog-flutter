@@ -247,6 +247,32 @@ void main() {
       expect(frame, isNotNull);
       expect(capturer.sessionStillCurrent(frame!), isFalse);
     });
+
+    testWidgets('a captured frame carries the current mask epoch',
+        (tester) async {
+      await tester.pumpWidget(textTree(controller.containerKey));
+      nativeState = {...nativeState, 'maskAllTexts': true};
+
+      final frame = await settle(tester, capturer.captureScreenshot());
+
+      expect(frame, isNotNull);
+      expect(frame!.maskEpoch, controller.maskEpoch);
+    });
+
+    testWidgets('a native-only flag masks the captured frame', (tester) async {
+      await tester.pumpWidget(textTree(controller.containerKey));
+      final unmasked = await settle(tester, capturer.captureScreenshot());
+
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      final masked = await settle(
+        tester,
+        ScreenshotCapturer(Posthog().config!).captureScreenshot(),
+      );
+
+      expect(unmasked, isNotNull);
+      expect(masked, isNotNull);
+      expect(masked!.imageBytes, isNot(equals(unmasked!.imageBytes)));
+    });
   });
 }
 
@@ -257,7 +283,13 @@ Widget textTree(GlobalKey key) => Directionality(
         child: SizedBox(
           width: 80,
           height: 40,
-          child: RepaintBoundary(key: key, child: const Text('secret')),
+          child: RepaintBoundary(
+            key: key,
+            child: const Text(
+              'secret',
+              style: TextStyle(color: Color(0xFFFF0000)),
+            ),
+          ),
         ),
       ),
     );
