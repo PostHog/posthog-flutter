@@ -8,6 +8,13 @@
                 "posthog_flutter_platform_interface.dart::PosthogFlutterPlatformInterface::instance",
                 "posthog_flutter_platform_interface.dart::PosthogFlutterPlatformInterface::instance"
             ]
+        },
+        {
+            "name": "InAppMessagesHost",
+            "type": "interface",
+            "usages": [
+                "in_app_messages/posthog_in_app_messages.dart::PostHogInAppMessages::new::host"
+            ]
         }
     ],
     "packageApi": {
@@ -2995,6 +3002,17 @@
                         "isExperimental": false,
                         "isReadable": true,
                         "isStatic": false,
+                        "isWriteable": true,
+                        "name": "inAppMessages",
+                        "relativePath": "lib/src/posthog_config.dart",
+                        "typeName": "bool"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
                         "isWriteable": false,
                         "name": "errorTrackingConfig",
                         "relativePath": "lib/src/posthog_config.dart",
@@ -5808,6 +5826,17 @@
                         "isReadable": true,
                         "isStatic": false,
                         "isWriteable": false,
+                        "name": "inAppMessages",
+                        "relativePath": "lib/src/posthog.dart",
+                        "typeName": "PostHogInAppMessages"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
                         "name": "currentScreen",
                         "relativePath": "lib/src/posthog.dart",
                         "typeName": "String?"
@@ -6925,6 +6954,2409 @@
                 "relativePath": "lib/src/error_tracking/posthog_isolate_extension.dart",
                 "superTypeNames": [],
                 "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "parse",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "value",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppButtonAction",
+                        "type": "method",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "dismiss",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppButtonAction"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "url",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppButtonAction"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "deepLink",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppButtonAction"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "values",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "List<PostHogInAppButtonAction>"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "wireName",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppButtonAction",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Enum",
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "light",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppColorScheme"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "dark",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppColorScheme"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "auto",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppColorScheme"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "values",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "List<PostHogInAppColorScheme>"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppColorScheme",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Enum",
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "parse",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "value",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppDisplayTrigger",
+                        "type": "method",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "nextOpen",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppDisplayTrigger"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "screen",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppDisplayTrigger"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "url",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppDisplayTrigger"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "values",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "List<PostHogInAppDisplayTrigger>"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppDisplayTrigger",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Enum",
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "isExpired",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "now",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "DateTime"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "bool",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "fromJson",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "json",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessage?",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "toJson",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "Map<String, Object?>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "withTimestamp",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "field",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "value",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "DateTime"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessage",
+                        "type": "method",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "id",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "createdAt",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "DateTime"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "expiresAt",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "DateTime?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "shownAt",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "DateTime?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "readAt",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "DateTime?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "clickedAt",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "DateTime?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "format",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "position",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "slotId",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "anchor",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "pages",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "List<PostHogInAppMessagePage>"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "dismissible",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "bool"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "placement",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePlacement"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "theme",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageTheme"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "display",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageDisplay"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "attribution",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageAttribution"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "isRead",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "bool"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessage",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "fromJson",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "json",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageAttribution",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "workflowId",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "actionId",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "invocationId",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "parentRunId",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageAttribution",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "workflowId",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "actionId",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "invocationId",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "parentRunId",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessageAttribution",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "fromJson",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "json",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageButton?",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "id",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "label",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "action",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "PostHogInAppButtonAction"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "url",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "isSecondary",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "bool"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageButton",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "id",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "label",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "action",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppButtonAction"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "url",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "isSecondary",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "bool"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessageButton",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "fromJson",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "json",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageDisplay",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "trigger",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "PostHogInAppDisplayTrigger"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "screenName",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "delaySeconds",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "double?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageDisplay",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "trigger",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppDisplayTrigger"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "screenName",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "delaySeconds",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "double?"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessageDisplay",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "parse",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "value",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageFormat",
+                        "type": "method",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "modal",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "banner",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "bottomSheet",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "fullScreen",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "tooltip",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "inline",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "unknown",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessageFormat"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "values",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "List<PostHogInAppMessageFormat>"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "wireName",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessageFormat",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Enum",
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "fromJson",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "json",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessagePage?",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "title",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "body",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "imageUrl",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "buttons",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "List<PostHogInAppMessageButton>"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessagePage",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "title",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "body",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "imageUrl",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "buttons",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "List<PostHogInAppMessageButton>"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessagePage",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "mergedOver",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "base",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "PostHogInAppMessagePalette"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessagePalette",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "fromJson",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "json",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessagePalette?",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "background",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Color?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "text",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Color?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "buttonBackground",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Color?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "buttonText",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Color?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessagePalette",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "background",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "Color?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "text",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "Color?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "buttonBackground",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "Color?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "buttonText",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "Color?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "light",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePalette"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "dark",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePalette"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessagePalette",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "parse",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "value",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessagePlacement",
+                        "type": "method",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "popup",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePlacement"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "inbox",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePlacement"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "both",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePlacement"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "values",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "List<PostHogInAppMessagePlacement>"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "showsAsPopup",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "bool"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "showsInInbox",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "bool"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessagePlacement",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Enum",
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "resolve",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "platformBrightness",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Brightness"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessagePalette",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "fromJson",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "json",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "Object?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageTheme",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "colorScheme",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "PostHogInAppColorScheme"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "light",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "PostHogInAppMessagePalette?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "dark",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "PostHogInAppMessagePalette?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "cornerRadius",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "double?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "fontFamily",
+                                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                                "typeName": "String?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "returnTypeName": "PostHogInAppMessageTheme",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "colorScheme",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppColorScheme"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "light",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePalette?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "dark",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "PostHogInAppMessagePalette?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "cornerRadius",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "double?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "fontFamily",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessageTheme",
+                "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "request",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "url",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "Uri"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "jsonBody",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "Map<String, Object?>?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<({Object? body, int status})>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "readCache",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "key",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "String"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<String?>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "writeCache",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "key",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "value",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "String"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "distinctId",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<String>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "currentScreen",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "String?",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "capture",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "event",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "properties",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "Map<String, Object>"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "flush",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "openUrl",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "url",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "String"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "now",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "DateTime",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "InAppMessagesHost",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "InAppMessagesHost",
+                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "getMessages",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "List<PostHogInAppMessage>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "isDismissed",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "messageId",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "String"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "bool",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "setIdentityToken",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "token",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "String?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "reload",
+                        "parameters": [],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<List<PostHogInAppMessage>>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "markShown",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "message",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "PostHogInAppMessage"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "markClicked",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "message",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "PostHogInAppMessage"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "button",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "PostHogInAppMessageButton?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "dismiss",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "message",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "PostHogInAppMessage"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "markRead",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "message",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "PostHogInAppMessage"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "handleButton",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "message",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "PostHogInAppMessage"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "button",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "PostHogInAppMessageButton"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "Future<void>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "host",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "InAppMessagesHost"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "presenter",
+                                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                                "typeName": "Future<PostHogInAppMessageButton?>? Function(PostHogInAppMessage, PostHogInAppMessages)"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "returnTypeName": "PostHogInAppMessages",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": true,
+                        "isWriteable": false,
+                        "name": "instance",
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "typeName": "PostHogInAppMessages"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "onMessage",
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "typeName": "bool Function(PostHogInAppMessage)?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "onButtonAction",
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "typeName": "FutureOr<bool> Function(PostHogInAppMessage, PostHogInAppMessageButton)?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "messages",
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "typeName": "ValueListenable<List<PostHogInAppMessage>>"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "isEnabled",
+                        "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                        "typeName": "bool"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogInAppMessages",
+                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart",
+                "superTypeNames": [
+                    "Object",
+                    "WidgetsBindingObserver"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "key",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                                "typeName": "Key?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "onMessageTap",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                                "typeName": "void Function(PostHogInAppMessage)?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "emptyBuilder",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                                "typeName": "Widget Function(BuildContext)?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "controller",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                                "typeName": "PostHogInAppMessages?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                        "returnTypeName": "PosthogInAppInbox",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "onMessageTap",
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                        "typeName": "void Function(PostHogInAppMessage)?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "emptyBuilder",
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                        "typeName": "Widget Function(BuildContext)?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "controller",
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                        "typeName": "PostHogInAppMessages?"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PosthogInAppInbox",
+                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_inbox.dart",
+                "superTypeNames": [
+                    "StatelessWidget",
+                    "Widget",
+                    "DiagnosticableTree",
+                    "Object",
+                    "Diagnosticable"
+                ],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "key",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                                "typeName": "Key?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "id",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "padding",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                                "typeName": "EdgeInsets"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "controller",
+                                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                                "typeName": "PostHogInAppMessages?"
+                            }
+                        ],
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                        "returnTypeName": "PosthogInAppSlot",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "id",
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                        "typeName": "String"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "padding",
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                        "typeName": "EdgeInsets"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
+                        "name": "controller",
+                        "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                        "typeName": "PostHogInAppMessages?"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PosthogInAppSlot",
+                "relativePath": "lib/src/in_app_messages/widgets/posthog_in_app_slot.dart",
+                "superTypeNames": [
+                    "StatefulWidget",
+                    "Widget",
+                    "DiagnosticableTree",
+                    "Object",
+                    "Diagnosticable"
+                ],
+                "typeParameterNames": []
             }
         ],
         "iosPlatformConstraints": null,
@@ -7025,6 +9457,26 @@
                 "isExperimental": false,
                 "name": "PostHogTextMaskPolicy",
                 "relativePath": "lib/src/replay/mask/posthog_text_mask.dart"
+            },
+            {
+                "aliasedTypeName": "FutureOr<bool> Function(PostHogInAppMessage, PostHogInAppMessageButton)",
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "name": "PostHogInAppButtonHandler",
+                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart"
+            },
+            {
+                "aliasedTypeName": "bool Function(PostHogInAppMessage)",
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "name": "PostHogInAppMessageHandler",
+                "relativePath": "lib/src/in_app_messages/posthog_in_app_messages.dart"
             }
         ]
     },
