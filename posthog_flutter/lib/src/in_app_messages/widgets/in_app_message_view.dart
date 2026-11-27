@@ -195,7 +195,7 @@ class _InAppPage extends StatelessWidget {
             ),
           ),
         if (body != null)
-          InAppMarkdownText(
+          InAppBodyText(
             body,
             style: TextStyle(
               color: textColor,
@@ -343,57 +343,166 @@ class _Dots extends StatelessWidget {
   }
 }
 
-final _markdownPattern = RegExp(
-  r'\*\*(.+?)\*\*|(?<![A-Za-z0-9])_(.+?)_(?![A-Za-z0-9])|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)',
+// Kept in step with the browser and React Native SDKs and the PostHog editor
+// preview, so a body looks the same everywhere. It draws bold, italic, http(s)
+// links and line breaks, shows the text of any other tag, and drops the content
+// of tags that hold no text for people.
+final _bodyToken = RegExp(
+  r'''<!--[\s\S]*?(?:-->|$)|<(/?)([A-Za-z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|([^<]+|<)''',
 );
+final _hrefAttribute = RegExp(
+  r'''\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))''',
+  caseSensitive: false,
+);
+final _entity = RegExp(r'&(#x[0-9a-f]+|#\d+|[a-z]+);', caseSensitive: false);
+final _whitespace = RegExp(r'[\t\n\r ]+');
+final _webLink = RegExp(r'^https?://\S+$', caseSensitive: false);
+const _blockTags = {
+  'p',
+  'div',
+  'li',
+  'ul',
+  'ol',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'pre',
+};
+const _hiddenTags = {'script', 'style', 'template', 'title', 'head'};
+const _namedEntities = {
+  'amp': '&',
+  'lt': '<',
+  'gt': '>',
+  'quot': '"',
+  'apos': "'",
+  'nbsp': ' ',
+};
 
-/// One run of styled text parsed from a message body.
+/// One run of styled text in a message body.
 typedef InAppTextRun = ({String text, bool bold, bool italic, String? link});
 
-/// Parses the body's **bold**, _italic_ and [label](https://...) markup.
-/// Links to anything other than http(s) render as plain text.
-List<InAppTextRun> parseInAppMarkdown(String source) {
-  final runs = <InAppTextRun>[];
-  var index = 0;
-  for (final match in _markdownPattern.allMatches(source)) {
-    if (match.start > index) {
-      runs.add((
-        text: source.substring(index, match.start),
-        bold: false,
-        italic: false,
-        link: null,
-      ));
+String _decodeEntities(String text) {
+  return text.replaceAllMapped(_entity, (match) {
+    final name = match.group(1)!.toLowerCase();
+    final code = name.startsWith('#x')
+        ? int.tryParse(name.substring(2), radix: 16)
+        : name.startsWith('#')
+            ? int.tryParse(name.substring(1))
+            : null;
+    if (code != null) {
+      return code > 0 && code <= 0x10ffff ? String.fromCharCode(code) : '';
     }
-    if (match.group(1) != null) {
-      runs.add((text: match.group(1)!, bold: true, italic: false, link: null));
-    } else if (match.group(2) != null) {
-      runs.add((text: match.group(2)!, bold: false, italic: true, link: null));
-    } else {
-      final url = match.group(4)!;
-      final scheme = Uri.tryParse(url)?.scheme.toLowerCase();
-      runs.add((
-        text: match.group(3)!,
-        bold: false,
-        italic: false,
-        link: scheme == 'http' || scheme == 'https' ? url : null,
-      ));
-    }
-    index = match.end;
-  }
-  if (index < source.length) {
-    runs.add((
-      text: source.substring(index),
-      bold: false,
-      italic: false,
-      link: null,
-    ));
-  }
-  return runs;
+    return _namedEntities[name] ?? match.group(0)!;
+  });
 }
 
-/// Renders a message body with its inline markup.
-class InAppMarkdownText extends StatefulWidget {
-  const InAppMarkdownText(
+String? _webHref(String attributes) {
+  final match = _hrefAttribute.firstMatch(attributes);
+  final href = _decodeEntities(
+          match?.group(1) ?? match?.group(2) ?? match?.group(3) ?? '')
+      .trim();
+  return _webLink.hasMatch(href) ? href : null;
+}
+
+/// Splits a message body's HTML into lines of styled runs. Links to anything
+/// other than http(s) render as plain text.
+List<List<InAppTextRun>> parseInAppBodyHtml(String html) {
+  final lines = <List<InAppTextRun>>[[]];
+  final blockStarts = <int>[];
+  final links = <String?>[];
+  var bold = 0;
+  var italic = 0;
+  var endsWithBlockBreak = false;
+  var position = 0;
+
+  while (position < html.length) {
+    final match = _bodyToken.matchAsPrefix(html, position)!;
+    position = match.end;
+    final line = lines.last;
+    final text = match.group(4);
+    if (text != null) {
+      final value = _decodeEntities(text).replaceAll(_whitespace, ' ');
+      // Whitespace between blocks is layout in the source, not text.
+      if (value.isEmpty || (value == ' ' && line.isEmpty)) {
+        continue;
+      }
+      final InAppTextRun run = (
+        text: value,
+        bold: bold > 0,
+        italic: italic > 0,
+        link: links.isEmpty ? null : links.last,
+      );
+      final last = line.isEmpty ? null : line.last;
+      if (last != null &&
+          last.bold == run.bold &&
+          last.italic == run.italic &&
+          last.link == run.link) {
+        line[line.length - 1] = (
+          text: last.text + run.text,
+          bold: run.bold,
+          italic: run.italic,
+          link: run.link,
+        );
+      } else {
+        line.add(run);
+      }
+      endsWithBlockBreak = false;
+      continue;
+    }
+    final rawName = match.group(2);
+    if (rawName == null) {
+      continue;
+    }
+    final name = rawName.toLowerCase();
+    final closing = match.group(1) == '/';
+    if (_hiddenTags.contains(name) && !closing) {
+      final end = html.toLowerCase().indexOf('</$name', position);
+      position = end < 0 ? html.length : end;
+      continue;
+    }
+    if (name == 'br') {
+      lines.add([]);
+      endsWithBlockBreak = false;
+    } else if (name == 'strong' || name == 'b') {
+      bold = closing ? (bold > 0 ? bold - 1 : 0) : bold + 1;
+    } else if (name == 'em' || name == 'i') {
+      italic = closing ? (italic > 0 ? italic - 1 : 0) : italic + 1;
+    } else if (name == 'a') {
+      if (!closing) {
+        links.add(_webHref(match.group(3) ?? ''));
+      } else if (links.isNotEmpty) {
+        links.removeLast();
+      }
+    } else if (_blockTags.contains(name)) {
+      if (!closing) {
+        if (line.isNotEmpty) {
+          lines.add([]);
+        }
+        blockStarts.add(lines.length - 1);
+      } else {
+        final start = blockStarts.isEmpty ? null : blockStarts.removeLast();
+        // An empty paragraph is a blank line; a list that already ended its
+        // last line adds none.
+        if (lines.last.isNotEmpty || start == lines.length - 1) {
+          lines.add([]);
+          endsWithBlockBreak = true;
+        }
+      }
+    }
+  }
+  if (endsWithBlockBreak && lines.length > 1 && lines.last.isEmpty) {
+    lines.removeLast();
+  }
+  return lines;
+}
+
+/// Renders a message body's HTML as styled text.
+class InAppBodyText extends StatefulWidget {
+  const InAppBodyText(
     this.source, {
     super.key,
     required this.style,
@@ -405,10 +514,10 @@ class InAppMarkdownText extends StatefulWidget {
   final ValueChanged<String> onLink;
 
   @override
-  State<InAppMarkdownText> createState() => _InAppMarkdownTextState();
+  State<InAppBodyText> createState() => _InAppBodyTextState();
 }
 
-class _InAppMarkdownTextState extends State<InAppMarkdownText> {
+class _InAppBodyTextState extends State<InAppBodyText> {
   final _recognizers = <TapGestureRecognizer>[];
 
   void _disposeRecognizers() {
@@ -428,22 +537,29 @@ class _InAppMarkdownTextState extends State<InAppMarkdownText> {
   Widget build(BuildContext context) {
     _disposeRecognizers();
     final spans = <InlineSpan>[];
-    for (final run in parseInAppMarkdown(widget.source)) {
-      final link = run.link;
-      TapGestureRecognizer? recognizer;
-      if (link != null) {
-        recognizer = TapGestureRecognizer()..onTap = () => widget.onLink(link);
-        _recognizers.add(recognizer);
+    final lines = parseInAppBodyHtml(widget.source);
+    for (var lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+      if (lineIndex > 0) {
+        spans.add(const TextSpan(text: '\n'));
       }
-      spans.add(TextSpan(
-        text: run.text,
-        recognizer: recognizer,
-        style: TextStyle(
-          fontWeight: run.bold ? FontWeight.w700 : null,
-          fontStyle: run.italic ? FontStyle.italic : null,
-          decoration: link != null ? TextDecoration.underline : null,
-        ),
-      ));
+      for (final run in lines[lineIndex]) {
+        final link = run.link;
+        TapGestureRecognizer? recognizer;
+        if (link != null) {
+          recognizer = TapGestureRecognizer()
+            ..onTap = () => widget.onLink(link);
+          _recognizers.add(recognizer);
+        }
+        spans.add(TextSpan(
+          text: run.text,
+          recognizer: recognizer,
+          style: TextStyle(
+            fontWeight: run.bold ? FontWeight.w700 : null,
+            fontStyle: run.italic ? FontStyle.italic : null,
+            decoration: link != null ? TextDecoration.underline : null,
+          ),
+        ));
+      }
     }
     return Text.rich(TextSpan(style: widget.style, children: spans));
   }

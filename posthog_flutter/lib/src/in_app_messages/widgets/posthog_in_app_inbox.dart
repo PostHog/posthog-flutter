@@ -114,7 +114,9 @@ class _InboxRow extends StatelessWidget {
       ),
       subtitle: page.title != null && body != null
           ? Text(
-              parseInAppMarkdown(body).map((run) => run.text).join(),
+              parseInAppBodyHtml(body)
+                  .map((line) => line.map((run) => run.text).join())
+                  .join(' '),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             )

@@ -261,16 +261,23 @@ void main() {
       expect(PostHogInAppMessage.fromJson('nope'), isNull);
     });
 
-    test('parses body markup and keeps unsafe links as plain text', () {
-      final runs = parseInAppMarkdown(
-          'Hi **there**, see _this_ [plan](https://example.com/p) or '
-          '[bad](javascript:alert(1)) and snake_case_word 🎉');
-      expect(runs.where((r) => r.bold).single.text, 'there');
-      expect(runs.where((r) => r.italic).single.text, 'this');
-      expect(runs.where((r) => r.link != null).single.link,
-          'https://example.com/p');
-      expect(runs.map((r) => r.text).join(),
-          'Hi there, see this plan or bad and snake_case_word 🎉');
+    test('reads body HTML into lines and keeps unsafe links as plain text', () {
+      final lines =
+          parseInAppBodyHtml('<p>Hi <strong>there <em>you</em></strong>, see '
+              '<a href="https://example.com/p?a=1&amp;b=2">plan</a> or '
+              '<a href="javascript:alert(1)">bad</a> 🎉</p>\n<p></p>'
+              '<p><u>new</u> &lt;tag&gt;<br>end</p><script>x</script>');
+      expect(lines.length, 4);
+      expect(
+          lines[0].where((r) => r.bold).map((r) => r.text).join(), 'there you');
+      expect(lines[0].where((r) => r.italic).single.text, 'you');
+      expect(lines[0].where((r) => r.link != null).single.link,
+          'https://example.com/p?a=1&b=2');
+      expect(lines[0].map((r) => r.text).join(),
+          'Hi there you, see plan or bad 🎉');
+      expect(lines[1], isEmpty);
+      expect(lines[2].single.text, 'new <tag>');
+      expect(lines[3].single.text, 'end');
     });
 
     test('resolves the theme from the device brightness and overrides', () {
