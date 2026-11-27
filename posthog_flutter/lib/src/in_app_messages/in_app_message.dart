@@ -304,6 +304,7 @@ class PostHogInAppMessage {
     this.slotId,
     this.anchor,
     this.dismissible = true,
+    this.buttonAlignment,
   });
 
   final Map<String, Object?> _json;
@@ -321,6 +322,9 @@ class PostHogInAppMessage {
   final String? anchor;
   final List<PostHogInAppMessagePage> pages;
   final bool dismissible;
+
+  /// `left`, `center` or `right`. Null or `full` stretches buttons to the full width.
+  final String? buttonAlignment;
   final PostHogInAppMessagePlacement placement;
   final PostHogInAppMessageTheme theme;
   final PostHogInAppMessageDisplay display;
@@ -360,6 +364,7 @@ class PostHogInAppMessage {
       anchor: _string(map['anchor']),
       pages: pages,
       dismissible: map['dismissible'] != false,
+      buttonAlignment: _string(map['button_alignment']),
       placement: PostHogInAppMessagePlacement.parse(map['placement']),
       theme: PostHogInAppMessageTheme.fromJson(map['theme']),
       display: PostHogInAppMessageDisplay.fromJson(map['display']),

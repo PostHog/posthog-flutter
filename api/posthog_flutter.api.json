@@ -7434,6 +7434,17 @@
                         "isReadable": true,
                         "isStatic": false,
                         "isWriteable": false,
+                        "name": "buttonAlignment",
+                        "relativePath": "lib/src/in_app_messages/in_app_message.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": false,
                         "name": "placement",
                         "relativePath": "lib/src/in_app_messages/in_app_message.dart",
                         "typeName": "PostHogInAppMessagePlacement"

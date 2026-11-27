@@ -68,6 +68,7 @@ class _InAppMessageViewState extends State<InAppMessageView> {
           radius: inAppCornerRadius(message),
           onButton: widget.onButton,
           onLink: widget.onLink,
+          buttonAlignment: message.buttonAlignment,
           // Leave room for the close button on the first line.
           titleEndInset: widget.onClose == null ? 0 : 28,
         );
@@ -140,9 +141,11 @@ class _InAppPage extends StatelessWidget {
     required this.onButton,
     required this.onLink,
     required this.titleEndInset,
+    this.buttonAlignment,
   });
 
   final PostHogInAppMessagePage page;
+  final String? buttonAlignment;
   final PostHogInAppMessagePalette palette;
   final String? fontFamily;
   final double radius;
@@ -203,21 +206,50 @@ class _InAppPage extends StatelessWidget {
             onLink: onLink,
           ),
         if (page.buttons.isNotEmpty) const SizedBox(height: 16),
-        for (final button in page.buttons)
+        if (_wrapAlignment(buttonAlignment) case final alignment?)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: _InAppButton(
-              button: button,
-              palette: palette,
-              fontFamily: fontFamily,
-              radius: radius,
-              onPressed: () => onButton(button),
+            child: Wrap(
+              alignment: alignment,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final button in page.buttons)
+                  _InAppButton(
+                    button: button,
+                    palette: palette,
+                    fontFamily: fontFamily,
+                    radius: radius,
+                    fitted: true,
+                    onPressed: () => onButton(button),
+                  ),
+              ],
             ),
-          ),
+          )
+        else
+          for (final button in page.buttons)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _InAppButton(
+                button: button,
+                palette: palette,
+                fontFamily: fontFamily,
+                radius: radius,
+                onPressed: () => onButton(button),
+              ),
+            ),
       ],
     );
   }
 }
+
+/// Null for full width, which is also what a message without the field gets.
+WrapAlignment? _wrapAlignment(String? alignment) => switch (alignment) {
+      'left' => WrapAlignment.start,
+      'center' => WrapAlignment.center,
+      'right' => WrapAlignment.end,
+      _ => null,
+    };
 
 class _InAppButton extends StatelessWidget {
   const _InAppButton({
@@ -226,7 +258,11 @@ class _InAppButton extends StatelessWidget {
     required this.fontFamily,
     required this.radius,
     required this.onPressed,
+    this.fitted = false,
   });
+
+  /// Sized to its label instead of the full width.
+  final bool fitted;
 
   final PostHogInAppMessageButton button;
   final PostHogInAppMessagePalette palette;
@@ -248,7 +284,7 @@ class _InAppButton extends StatelessWidget {
           backgroundColor: Colors.transparent,
           side: BorderSide(color: palette.text!, width: 1),
           shape: shape,
-          minimumSize: const Size.fromHeight(44),
+          minimumSize: fitted ? const Size(64, 44) : const Size.fromHeight(44),
         ),
         child: label,
       );
@@ -259,7 +295,7 @@ class _InAppButton extends StatelessWidget {
         foregroundColor: palette.buttonText,
         backgroundColor: palette.buttonBackground,
         shape: shape,
-        minimumSize: const Size.fromHeight(44),
+        minimumSize: fitted ? const Size(64, 44) : const Size.fromHeight(44),
       ),
       child: label,
     );

@@ -29,6 +29,7 @@ Map<String, Object?> messageJson(
   Map<String, Object?>? display,
   List<Map<String, Object?>>? pages,
   bool? dismissible,
+  String? buttonAlignment,
 }) =>
     {
       'id': id,
@@ -42,6 +43,7 @@ Map<String, Object?> messageJson(
       if (slotId != null) 'slot_id': slotId,
       if (display != null) 'display': display,
       if (dismissible != null) 'dismissible': dismissible,
+      if (buttonAlignment != null) 'button_alignment': buttonAlignment,
       'pages': pages ??
           [
             {
@@ -605,6 +607,28 @@ void main() {
         r'$in_app_message_clicked',
       ]);
       expect(host.opened, ['https://example.com/plans']);
+    });
+
+    testWidgets('stretches buttons unless the message aligns them',
+        (tester) async {
+      for (final (alignment, expected) in [
+        (null, null),
+        ('right', WrapAlignment.end),
+      ]) {
+        host.inbox = [messageJson('m-$alignment', buttonAlignment: alignment)];
+        await pumpApp(tester);
+        unawaited(controller.start(testConfig()));
+        await tester.pumpAndSettle();
+        final wraps =
+            find.ancestor(of: find.text('Open'), matching: find.byType(Wrap));
+        if (expected == null) {
+          expect(wraps, findsNothing);
+        } else {
+          expect(tester.widget<Wrap>(wraps).alignment, expected);
+        }
+        controller.stop();
+        controller = PostHogInAppMessages(host: host);
+      }
     });
 
     testWidgets('a non-dismissible modal has no close button', (tester) async {
