@@ -324,6 +324,16 @@ class PostHogConfig {
   /// Defaults to true.
   var surveys = true;
 
+  /// Enable in-app messages sent by workflows.
+  ///
+  /// The SDK only fetches messages when the project has an in-app step in a
+  /// workflow. Popups need `PosthogObserver` in your app's
+  /// `navigatorObservers`. Use `Posthog().inAppMessages` to read messages,
+  /// show them yourself, or handle button links.
+  ///
+  /// Defaults to true.
+  var inAppMessages = true;
+
   /// Configuration for error tracking and exception capture.
   final errorTrackingConfig = PostHogErrorTrackingConfig();
 

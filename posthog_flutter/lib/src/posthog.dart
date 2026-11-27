@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 // ignore: unnecessary_import
 import 'package:meta/meta.dart';
@@ -7,6 +9,7 @@ import 'package:posthog_flutter/src/error_tracking/posthog_exception.dart';
 import 'feature_flag_result.dart';
 import 'feature_flags_listeners.dart';
 import 'feature_flags_loaded.dart';
+import 'in_app_messages/posthog_in_app_messages.dart';
 import 'logs/posthog_log_record.dart';
 import 'logs/posthog_log_severity.dart';
 import 'logs/posthog_logger.dart';
@@ -118,6 +121,7 @@ class Posthog {
     if (_sentAppLanguage != null) {
       await _posthog.setAppLanguage(_sentAppLanguage);
     }
+    unawaited(PostHogInAppMessages.instance.start(config));
   }
 
   void _installFlutterIntegrations(PostHogConfig config) {
@@ -143,6 +147,13 @@ class Posthog {
   /// For internal use by Flutter integrations.
   @internal
   PostHogConfig? get config => _config;
+
+  /// In-app messages sent to this person by workflows.
+  ///
+  /// Read the messages, show them yourself with
+  /// [PostHogInAppMessages.onMessage], handle button links with
+  /// [PostHogInAppMessages.onButtonAction], or set an identity token.
+  PostHogInAppMessages get inAppMessages => PostHogInAppMessages.instance;
 
   /// Returns the current screen name or route name.
   ///
@@ -181,13 +192,15 @@ class Posthog {
     Map<String, Object>? userProperties,
     Map<String, Object>? userPropertiesSetOnce,
     Map<String, Object?>? options,
-  }) =>
-      _posthog.identify(
-        userId: userId,
-        userProperties: userProperties,
-        userPropertiesSetOnce: userPropertiesSetOnce,
-        options: options,
-      );
+  }) async {
+    await _posthog.identify(
+      userId: userId,
+      userProperties: userProperties,
+      userPropertiesSetOnce: userPropertiesSetOnce,
+      options: options,
+    );
+    PostHogInAppMessages.instance.onPersonChanged();
+  }
 
   /// Sets person properties for the current user without requiring identify.
   ///
@@ -373,11 +386,13 @@ class Posthog {
     Map<String, Object?>? options,
   }) {
     _currentScreen = screenName;
-    return _posthog.screen(
+    final queued = _posthog.screen(
       screenName: screenName,
       properties: properties,
       options: options,
     );
+    PostHogInAppMessages.instance.onScreen();
+    return queued;
   }
 
   /// Captures a structured log record.
@@ -497,8 +512,13 @@ class Posthog {
   /// event, as described on [capture].
   ///
   /// Returns a [Future] that completes when the alias call has been queued.
-  Future<void> alias({required String alias, Map<String, Object?>? options}) =>
-      _posthog.alias(alias: alias, options: options);
+  Future<void> alias({
+    required String alias,
+    Map<String, Object?>? options,
+  }) async {
+    await _posthog.alias(alias: alias, options: options);
+    PostHogInAppMessages.instance.onPersonChanged();
+  }
 
   /// Returns the registered `distinctId` property.
   ///
@@ -516,6 +536,7 @@ class Posthog {
     PostHogInternalEvents.requestReplaySessionReset();
     FeatureFlagsListeners.instance.clear();
     await _posthog.reset();
+    PostHogInAppMessages.instance.onPersonChanged(reset: true);
   }
 
   /// Opts the current user out of data collection.
@@ -1310,6 +1331,7 @@ class Posthog {
     PostHogInternalEvents.requestReplaySessionReset();
     PosthogObserver.clearCurrentContext();
     FeatureFlagsListeners.instance.clear();
+    PostHogInAppMessages.instance.stop();
 
     // Uninstall Flutter integrations
     _uninstallFlutterIntegrations();

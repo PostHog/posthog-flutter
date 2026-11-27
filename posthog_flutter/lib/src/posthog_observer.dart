@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 // ignore: unnecessary_import
 import 'package:meta/meta.dart';
 
+import 'in_app_messages/posthog_in_app_messages.dart';
 import 'posthog.dart';
 import 'surveys/survey_service.dart';
 import 'util/app_lifecycle.dart';
@@ -102,6 +103,7 @@ class PosthogObserver extends RouteObserver<ModalRoute<dynamic>>
     if (context != null) {
       _currentContext = context;
       SurveyService().onContextAvailable();
+      PostHogInAppMessages.instance.onContextAvailable();
       Posthog().reportResolvedAppLanguage(
         Localizations.maybeLocaleOf(context)?.toLanguageTag(),
       );
