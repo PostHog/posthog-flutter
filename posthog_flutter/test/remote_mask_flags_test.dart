@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' hide ImageInfo;
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,8 @@ import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_flutter/src/replay/mask/posthog_mask_controller.dart';
 import 'package:posthog_flutter/src/replay/native_communicator.dart';
 import 'package:posthog_flutter/src/replay/screenshot/screenshot_capturer.dart';
+
+import 'replay_capture_settle.dart' show settleUntil;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -100,11 +104,34 @@ void main() {
       controller.refreshParsers(localConfig());
       controller.applyNativeMask(true, true);
 
-      expect(controller.applyNativeMask(false, null), isFalse);
+      expect(controller.applyNativeMask(false, false), isFalse);
 
       expect(controller.maskAllTexts, isFalse);
       expect(controller.maskAllImages, isFalse);
       expect(controller.parsers, isEmpty);
+    });
+
+    test('a null flag keeps the last native value', () {
+      controller.refreshParsers(localConfig());
+      controller.applyNativeMask(true, true);
+      final epoch = controller.maskEpoch;
+
+      expect(controller.applyNativeMask(null, null), isFalse);
+
+      expect(controller.maskAllTexts, isTrue);
+      expect(controller.maskAllImages, isTrue);
+      expect(controller.maskEpoch, epoch);
+    });
+
+    test('images off to on alone bumps the epoch', () {
+      controller.refreshParsers(localConfig());
+      final epoch = controller.maskEpoch;
+
+      expect(controller.applyNativeMask(null, true), isTrue);
+
+      expect(controller.maskAllTexts, isFalse);
+      expect(controller.maskAllImages, isTrue);
+      expect(controller.maskEpoch, epoch + 1);
     });
 
     test('setup with a looser local config resets the effective flags', () {
@@ -274,6 +301,75 @@ void main() {
       expect(masked!.imageBytes, isNot(equals(unmasked!.imageBytes)));
     });
   });
+
+  group('PostHogWidget', () {
+    testWidgets('a flag native turns on after the tick poll drops the frame',
+        (tester) async {
+      final sent = <Uint8List>[];
+      var polls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getSessionReplayState') {
+          final state = Map<String, Object?>.from(nativeState);
+          if (++polls == 1) {
+            nativeState = {...nativeState, 'maskAllTexts': true};
+          }
+          return state;
+        }
+        if (call.method == 'sendFullSnapshot') {
+          sent.add((call.arguments as Map)['imageBytes'] as Uint8List);
+        }
+        return null;
+      });
+      final config = PostHogConfig('test_project_token')
+        ..sessionReplay = true
+        ..sessionReplayConfig.maskAllTexts = false
+        ..sessionReplayConfig.maskAllImages = false;
+      await Posthog().setup(config);
+
+      await tester.pumpWidget(Directionality(
+        textDirection: TextDirection.ltr,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 80,
+            height: 40,
+            child: PostHogWidget(
+              child: const Text(
+                'secret',
+                style: TextStyle(color: Color(0xFFFF0000)),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await settleUntil(tester, () => sent.isNotEmpty);
+
+      expect(sent, isNotEmpty);
+      for (final bytes in sent) {
+        expect(await hasRedPixel(tester, bytes), isFalse,
+            reason: 'a frame built with unmasked text was sent');
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 1));
+    });
+  });
+}
+
+Future<bool> hasRedPixel(WidgetTester tester, Uint8List png) async {
+  final pixels = (await tester.runAsync(() async {
+    final codec = await ui.instantiateImageCodec(png);
+    final image = (await codec.getNextFrame()).image;
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    image.dispose();
+    codec.dispose();
+    return data!.buffer.asUint8List();
+  }))!;
+  for (var i = 0; i < pixels.length; i += 4) {
+    if (pixels[i] > 200 && pixels[i + 1] < 50 && pixels[i + 2] < 50) {
+      return true;
+    }
+  }
+  return false;
 }
 
 Widget textTree(GlobalKey key) => Directionality(

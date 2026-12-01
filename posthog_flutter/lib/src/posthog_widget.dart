@@ -327,6 +327,16 @@ class PostHogWidgetState extends State<PostHogWidget> {
       }
     }
 
+    if (imageInfo.maskEpoch != null &&
+        (await _screenshotCapturer?.refreshNativeMask() ?? false)) {
+      // A static screen would not capture the replacement on its own.
+      _ensureSampleLands();
+      return false;
+    }
+    if (_disposed || !isStillValid()) {
+      return false;
+    }
+
     final snapshotSent = await _nativeCommunicator?.sendFullSnapshot(
           imageInfo.imageBytes,
           id: imageInfo.id,

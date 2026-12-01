@@ -674,10 +674,7 @@ class ScreenshotCapturer {
       _snapshotManager.clear();
       return null;
     }
-    if (PostHogMaskController.instance
-        .applyNativeMask(state.maskAllTexts, state.maskAllImages)) {
-      _snapshotManager.clear();
-    }
+    _applyNativeMask(state.maskAllTexts, state.maskAllImages);
     final previousSessionId = _replaySessionId;
     // Before the capture target reads the meta latch below: a rotated session
     // must not inherit the previous session's latch or dedup hashes.
@@ -689,6 +686,22 @@ class ScreenshotCapturer {
     }
     return _captureScreenshot(
         state.sessionId, _sessionGeneration, state.secure);
+  }
+
+  /// Re-reads the mask flags native resolved. Returns true when a flag turned
+  /// on since the last read, which makes every frame built before it stale.
+  Future<bool> refreshNativeMask() async {
+    final state = await _nativeCommunicator.getSessionReplayState();
+    return _applyNativeMask(state.maskAllTexts, state.maskAllImages);
+  }
+
+  bool _applyNativeMask(bool? maskAllTexts, bool? maskAllImages) {
+    final tightened = PostHogMaskController.instance
+        .applyNativeMask(maskAllTexts, maskAllImages);
+    if (tightened) {
+      _snapshotManager.clear();
+    }
+    return tightened;
   }
 
   Future<ImageInfo?> _captureScreenshot(

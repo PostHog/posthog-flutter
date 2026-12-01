@@ -21,10 +21,15 @@ class PostHogMaskController {
   bool get maskAllTexts => _maskAllTexts;
   bool get maskAllImages => _maskAllImages;
 
+  bool _nativeTexts = false;
+  bool _nativeImages = false;
+
   int _maskEpoch = 0;
 
-  /// Bumped whenever the parsers may mask less than before, so a frame built
-  /// against the previous parsers can be dropped before it is sent.
+  /// Changes on every [refreshParsers] and whenever [applyNativeMask] turns a
+  /// flag on; a native flag turning off leaves it alone. A frame records the
+  /// epoch when its capture starts, and the sender drops it when the epoch
+  /// has changed by the time it is sent.
   int get maskEpoch => _maskEpoch;
 
   final GlobalKey containerKey = GlobalKey();
@@ -61,19 +66,22 @@ class PostHogMaskController {
   void refreshParsers(PostHogSessionReplayConfig? config) {
     _maskEpoch++;
     _config = config;
+    _nativeTexts = false;
+    _nativeImages = false;
     _maskAllTexts = config?.maskAllTexts ?? true;
     _maskAllImages = config?.maskAllImages ?? true;
     parsers = _buildParsers();
   }
 
   /// Applies the flags native resolved from remote config on top of the local
-  /// ones. Returns true when a flag went from off to on, which makes frames
-  /// built under the looser flags stale.
+  /// ones. A null flag keeps the last value native reported. Returns true
+  /// when a flag went from off to on, which makes frames built under the
+  /// looser flags stale.
   bool applyNativeMask(bool? maskAllTexts, bool? maskAllImages) {
-    final localTexts = _config?.maskAllTexts ?? true;
-    final localImages = _config?.maskAllImages ?? true;
-    final texts = localTexts || maskAllTexts == true;
-    final images = localImages || maskAllImages == true;
+    _nativeTexts = maskAllTexts ?? _nativeTexts;
+    _nativeImages = maskAllImages ?? _nativeImages;
+    final texts = (_config?.maskAllTexts ?? true) || _nativeTexts;
+    final images = (_config?.maskAllImages ?? true) || _nativeImages;
     if (texts == _maskAllTexts && images == _maskAllImages) {
       return false;
     }
