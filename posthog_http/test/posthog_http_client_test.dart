@@ -167,6 +167,51 @@ void main() {
       expect(platform.calls.single.transferSize, 42);
     });
 
+    test('uses the request length when the response length is unknown',
+        () async {
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(const Stream.empty(), 200),
+        ),
+      );
+
+      await client.post(Uri.parse('https://example.com'), body: 'y' * 12);
+
+      expect(platform.calls.single.transferSize, 12);
+    });
+
+    test('uses the response length when the request length is unknown',
+        () async {
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            Stream.value(utf8.encode('x' * 30)),
+            200,
+            contentLength: 30,
+          ),
+        ),
+      );
+      final request = http.StreamedRequest('GET', Uri.parse('https://e.com'));
+      final sent = client.send(request);
+      request.sink.close();
+      await sent;
+
+      expect(platform.calls.single.transferSize, 30);
+    });
+
+    test('uses the request length when the request fails', () async {
+      final client = PostHogHttpClient(
+        inner: MockClient((_) => throw http.ClientException('unreachable')),
+      );
+
+      await expectLater(
+        client.post(Uri.parse('https://example.com'), body: 'y' * 12),
+        throwsA(isA<http.ClientException>()),
+      );
+
+      expect(platform.calls.single.transferSize, 12);
+    });
+
     test('is null when both content lengths are unknown', () async {
       final client = PostHogHttpClient(
         inner: MockClient.streaming(
