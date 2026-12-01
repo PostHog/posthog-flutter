@@ -261,23 +261,23 @@ class _RecordingHttpClient implements HttpClient {
 // Mirrors how HttpClient.open builds its URL, so a failed open records the
 // URL the request would have used.
 Uri _hostUri(String host, int port, String path) {
-  var query = '';
-  final fragmentStart = path.indexOf('#');
-  final pathEnd = fragmentStart == -1 ? path.length : fragmentStart;
-  final queryStart = path.indexOf('?');
-  if (queryStart != -1 && queryStart < pathEnd) {
-    query = path.substring(queryStart + 1, pathEnd);
-    path = path.substring(0, queryStart);
-  } else {
-    path = path.substring(0, pathEnd);
+  var fragmentStart = path.length;
+  var queryStart = path.length;
+  for (var i = path.length - 1; i >= 0; i--) {
+    final char = path[i];
+    if (char == '#') {
+      fragmentStart = i;
+      queryStart = i;
+    } else if (char == '?') {
+      queryStart = i;
+    }
   }
-  return Uri(
-    scheme: 'http',
-    host: host,
-    port: port,
-    path: path,
-    query: query.isEmpty ? null : query,
-  );
+  String? query;
+  if (queryStart < fragmentStart) {
+    query = path.substring(queryStart + 1, fragmentStart);
+    path = path.substring(0, queryStart);
+  }
+  return Uri(scheme: 'http', host: host, port: port, path: path, query: query);
 }
 
 class _Sample {

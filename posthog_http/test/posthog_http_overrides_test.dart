@@ -85,6 +85,41 @@ class _FailingClient implements HttpClient {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ClientOverrides extends HttpOverrides {
+  _ClientOverrides(this.client);
+
+  final HttpClient client;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => client;
+}
+
+String _memberName(Symbol symbol) {
+  final text = symbol.toString();
+  return text.substring('Symbol("'.length, text.length - 2);
+}
+
+class _FakeClient implements HttpClient {
+  _FakeClient([this.onCall]);
+
+  final Object? Function(Invocation invocation)? onCall;
+  final List<Invocation> invocations = [];
+  final Map<String, Object?> values = {};
+
+  @override
+  Object? noSuchMethod(Invocation invocation) {
+    invocations.add(invocation);
+    final name = _memberName(invocation.memberName);
+    if (invocation.isSetter) {
+      values[name.substring(0, name.length - 1)] =
+          invocation.positionalArguments.single;
+      return null;
+    }
+    if (invocation.isGetter) return values[name];
+    return onCall?.call(invocation);
+  }
+}
+
 typedef _Handler = Future<void> Function(HttpRequest request);
 
 void main() {
@@ -308,6 +343,51 @@ void main() {
 
     expect(caught, same(error));
     expect(caughtTrace.toString(), stackTrace.toString());
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  group('a failed open by host, port and path records the URL dart:io builds',
+      () {
+    final cases = {
+      '/p?q=1':
+          Uri(scheme: 'http', host: 'h', port: 1, path: '/p', query: 'q=1'),
+      '/p#frag': Uri(scheme: 'http', host: 'h', port: 1, path: '/p#frag'),
+      '/p?': Uri(scheme: 'http', host: 'h', port: 1, path: '/p', query: ''),
+    };
+    for (final MapEntry(key: path, value: expected) in cases.entries) {
+      test(path, () async {
+        final error = StateError('open failed');
+        final client =
+            _FakeClient((_) => Future<HttpClientRequest>.error(error));
+
+        await withHook(
+          () => expectLater(
+            HttpClient().open('GET', 'h', 1, path),
+            throwsA(same(error)),
+          ),
+          previous: _ClientOverrides(client),
+        );
+
+        expect(platform.calls.single.url, expected);
+        expect(platform.calls.single.statusCode, isNull);
+      });
+    }
+  });
+
+  test('an open that throws synchronously rethrows and records once', () async {
+    final error = StateError('open failed');
+    final client = _FakeClient((_) => throw error);
+
+    await withHook(
+      () async => expect(
+        () => HttpClient().getUrl(url('/')),
+        throwsA(same(error)),
+      ),
+      previous: _ClientOverrides(client),
+    );
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.url, url('/'));
     expect(platform.calls.single.statusCode, isNull);
   });
 
