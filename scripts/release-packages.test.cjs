@@ -57,7 +57,14 @@ function parseOutput(stdout) {
 }
 
 function cli(root, ...args) {
-    const result = spawnSync('node', [join(root, 'scripts', 'release-packages.cjs'), ...args], { encoding: 'utf8' });
+    return cliWithEnv(root, {}, ...args);
+}
+
+function cliWithEnv(root, env, ...args) {
+    const result = spawnSync('node', [join(root, 'scripts', 'release-packages.cjs'), ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, ...env },
+    });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -210,6 +217,14 @@ test('cli changed treats a package missing at HEAD as changed', () => {
         writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - posthog_flutter\n  - posthog_dio\n');
         writePackage(root, 'posthog_dio', '0.1.0');
         assert.equal(parseOutput(cli(root, 'changed').stdout).tags, 'posthog_dio-v0.1.0');
+    });
+});
+
+test('cli changed exits 1 when git fails instead of treating packages as new', () => {
+    withRepo({ posthog_flutter: '6.1.1' }, root => {
+        const result = cliWithEnv(root, { GIT_DIR: join(root, 'missing-git-dir') }, 'changed');
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, '');
     });
 });
 

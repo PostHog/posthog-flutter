@@ -78,11 +78,12 @@ function versionAtHead(root, name) {
         const json = execFileSync('git', ['show', `HEAD:${name}/package.json`], {
             cwd: root,
             encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
+            stdio: ['ignore', 'pipe', 'pipe'],
         });
         return JSON.parse(json).version;
-    } catch {
-        return undefined;
+    } catch (error) {
+        if (/does not exist in|exists on disk, but not in/.test(String(error.stderr))) return undefined;
+        throw error;
     }
 }
 
