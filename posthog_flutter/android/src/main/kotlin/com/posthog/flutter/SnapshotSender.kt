@@ -7,6 +7,7 @@ import com.posthog.android.internal.base64
 import com.posthog.internal.replay.RREvent
 import com.posthog.internal.replay.RRFullSnapshotEvent
 import com.posthog.internal.replay.RRMetaEvent
+import com.posthog.internal.replay.RRPluginEvent
 import com.posthog.internal.replay.RRWireframe
 import com.posthog.internal.replay.capture
 
@@ -83,6 +84,45 @@ class SnapshotSender(
         events.add(buildMetaEvent(width, height, screen, timestampMs))
 
         events.capture()
+    }
+
+    fun sendNetworkEvent(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+    ) {
+        listOf(buildNetworkEvent(url, method, statusCode, startTimestampMs, durationMs, transferSize)).capture()
+    }
+
+    internal fun buildNetworkEvent(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+    ): RRPluginEvent {
+        val request =
+            mutableMapOf<String, Any>(
+                "name" to url,
+                "method" to method,
+                "timestamp" to startTimestampMs,
+                "duration" to durationMs,
+                "initiatorType" to "fetch",
+                "entryType" to "resource",
+            )
+        statusCode?.let { request["responseStatus"] = it }
+        if (transferSize != null && transferSize > 0) {
+            request["transferSize"] = transferSize
+        }
+        return RRPluginEvent(
+            "rrweb/network@1",
+            mapOf("requests" to listOf(request)),
+            startTimestampMs + durationMs,
+        )
     }
 
     internal fun buildMetaEvent(

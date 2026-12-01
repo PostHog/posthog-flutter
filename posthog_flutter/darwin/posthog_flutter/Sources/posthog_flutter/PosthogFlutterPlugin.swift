@@ -642,6 +642,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             close(result)
         case "sendMetaEvent":
             sendMetaEvent(call, result: result)
+        case "sendNetworkEvent":
+            sendNetworkEvent(call, result: result)
         case "sendFullSnapshot":
             sendFullSnapshot(call, result: result)
         case "captureNativeScreenshots":
@@ -1307,6 +1309,57 @@ extension PosthogFlutterPlugin {
             } else {
                 _badArgumentError(result)
             }
+        #else
+            result(nil)
+        #endif
+    }
+
+    private func sendNetworkEvent(_ call: FlutterMethodCall,
+                                  result: @escaping FlutterResult)
+    {
+        #if os(iOS)
+            guard let args = call.arguments as? [String: Any],
+                  let url = args["url"] as? String,
+                  let method = args["method"] as? String,
+                  let startMs = (args["startTimestampMs"] as? NSNumber)?.int64Value,
+                  let durationMs = (args["durationMs"] as? NSNumber)?.int64Value
+            else {
+                _badArgumentError(result)
+                return
+            }
+
+            var request: [String: Any] = [
+                "name": url,
+                "method": method,
+                "timestamp": startMs,
+                "duration": durationMs,
+                "initiatorType": "fetch",
+                "entryType": "resource",
+            ]
+            if let statusCode = (args["statusCode"] as? NSNumber)?.intValue {
+                request["responseStatus"] = statusCode
+            }
+            if let transferSize = (args["transferSize"] as? NSNumber)?.int64Value, transferSize > 0 {
+                request["transferSize"] = transferSize
+            }
+
+            dispatchQueue.async {
+                guard PostHogSDK.shared.isSessionReplayNetworkTimingEnabledRemotely(),
+                      PostHogSDK.shared.isSessionReplayActive()
+                else {
+                    return
+                }
+
+                let snapshotData: [String: Any] = [
+                    "type": 6,
+                    "data": ["plugin": "rrweb/network@1", "payload": ["requests": [request]]],
+                    "timestamp": startMs,
+                ]
+                let date = Date(timeIntervalSince1970: TimeInterval(startMs) / 1000)
+                PostHogSDK.shared.capture("$snapshot", properties: ["$snapshot_source": "mobile", "$snapshot_data": [snapshotData]], timestamp: date)
+            }
+
+            result(nil)
         #else
             result(nil)
         #endif

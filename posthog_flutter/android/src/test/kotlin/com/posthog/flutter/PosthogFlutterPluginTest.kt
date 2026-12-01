@@ -101,6 +101,29 @@ internal class PosthogFlutterPluginTest {
     }
 
     @Test
+    fun networkCaptureGate_requiresRemoteEnabledAndReplayActive() {
+        val plugin = PosthogFlutterPlugin()
+        assertTrue(plugin.isNetworkCaptureEnabled(remoteEnabled = true, replayActive = true))
+        assertFalse(plugin.isNetworkCaptureEnabled(remoteEnabled = false, replayActive = true))
+        assertFalse(plugin.isNetworkCaptureEnabled(remoteEnabled = true, replayActive = false))
+        assertTrue(plugin.isNetworkCaptureEnabled(remoteEnabled = null, replayActive = true))
+    }
+
+    @Test
+    fun networkCaptureGate_isClosedWhenPostHogIsNotSetUp() {
+        assertFalse(PosthogFlutterPlugin().isNetworkCaptureEnabled())
+    }
+
+    @Test
+    fun onMethodCall_sendNetworkEvent_missingArguments_returnsError() {
+        val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
+
+        PosthogFlutterPlugin().onMethodCall(MethodCall("sendNetworkEvent", mapOf("url" to "u")), mockResult)
+
+        Mockito.verify(mockResult).error(Mockito.eq("INVALID_ARGUMENT"), Mockito.anyString(), Mockito.isNull())
+    }
+
+    @Test
     fun onMethodCall_setCaptureNativeScreens_returnsSuccess() {
         val plugin = PosthogFlutterPlugin()
 

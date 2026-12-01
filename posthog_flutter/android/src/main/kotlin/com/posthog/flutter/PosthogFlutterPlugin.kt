@@ -446,6 +446,10 @@ class PosthogFlutterPlugin :
                 handleMetaEvent(call, result)
             }
 
+            "sendNetworkEvent" -> {
+                handleNetworkEvent(call, result)
+            }
+
             "sendFullSnapshot" -> {
                 handleSendFullSnapshot(call, result)
             }
@@ -571,6 +575,37 @@ class PosthogFlutterPlugin :
 
             val timestampMs = replayTimeMillis()
             submitSnapshotWork(result) { snapshotSender.sendMetaEvent(width, height, screen, timestampMs) }
+        } catch (e: Throwable) {
+            result.error("PosthogFlutterException", e.localizedMessage, null)
+        }
+    }
+
+    @VisibleForTesting
+    internal fun isNetworkCaptureEnabled(
+        remoteEnabled: Boolean? = PostHog.getConfig<PostHogConfig>()?.remoteConfigHolder?.isCaptureNetworkTimingEnabled(),
+        replayActive: Boolean = isSessionReplayActive(),
+    ): Boolean = (remoteEnabled ?: true) && replayActive
+
+    private fun handleNetworkEvent(
+        call: MethodCall,
+        result: Result,
+    ) {
+        try {
+            val url = call.argument<String>("url")
+            val method = call.argument<String>("method")
+            val startMs = call.argument<Number>("startTimestampMs")?.toLong()
+            val durationMs = call.argument<Number>("durationMs")?.toLong()
+            if (url == null || method == null || startMs == null || durationMs == null) {
+                result.error("INVALID_ARGUMENT", "Missing network event arguments", null)
+                return
+            }
+            val statusCode = call.argument<Number>("statusCode")?.toInt()
+            val transferSize = call.argument<Number>("transferSize")?.toLong()
+
+            if (isNetworkCaptureEnabled()) {
+                snapshotSender.sendNetworkEvent(url, method, statusCode, startMs, durationMs, transferSize)
+            }
+            result.success(null)
         } catch (e: Throwable) {
             result.error("PosthogFlutterException", e.localizedMessage, null)
         }

@@ -580,6 +580,10 @@ Future<dynamic> handleWebMethodCall(MethodCall call) async {
       // not supported on Web
       // Flutter Web uses the JS SDK for Session replay
       break;
+    case 'sendNetworkEvent':
+      // not supported on Web
+      // The JS SDK records network requests itself
+      break;
     case 'isSessionReplayActive':
       return posthog?.sessionRecordingStarted() ?? false;
     case 'startSessionRecording':

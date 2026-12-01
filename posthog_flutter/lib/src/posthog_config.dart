@@ -725,6 +725,17 @@ class PostHogSessionReplayConfig {
   /// Default: true. Not supported on web or desktop.
   var captureTouches = true;
 
+  /// Record network requests into session replay, shown in the replay Network
+  /// tab.
+  ///
+  /// The project's replay setting "Capture network performance" can still turn
+  /// this off remotely. Requests are not captured automatically: they need a
+  /// network adapter package or a direct call to
+  /// `Posthog().captureNetworkRequest`.
+  ///
+  /// Default: true. Android and iOS only.
+  var captureNetworkTelemetry = true;
+
   /// Enable masking of all text and text input fields.
   /// Default: true. Wrap known-safe Flutter content in `PostHogUnmaskWidget`
   /// to reveal it without disabling masking globally.
