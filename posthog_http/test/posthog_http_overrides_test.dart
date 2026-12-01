@@ -120,6 +120,45 @@ class _FakeClient implements HttpClient {
   }
 }
 
+class _FakeResponse implements HttpClientResponse {
+  @override
+  int get statusCode => 200;
+
+  @override
+  int get contentLength => -1;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ThrowingAfterCloseRequest implements HttpClientRequest {
+  _ThrowingAfterCloseRequest(this.response);
+
+  final HttpClientResponse response;
+  bool _closed = false;
+
+  @override
+  Uri get uri => Uri.parse('http://fake/');
+
+  @override
+  String get method => _closed ? throw StateError('method') : 'GET';
+
+  @override
+  int get contentLength => _closed ? throw StateError('contentLength') : -1;
+
+  @override
+  Future<HttpClientResponse> close() {
+    _closed = true;
+    return Future.value(response);
+  }
+
+  @override
+  Future<HttpClientResponse> get done => Future.value(response);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 typedef _Handler = Future<void> Function(HttpRequest request);
 
 void main() {
@@ -417,6 +456,33 @@ void main() {
 
     expect(response.statusCode, 200);
     expect(platform.calls, isEmpty);
+  });
+
+  test('a request read that throws after the response adds no unhandled error',
+      () async {
+    final response = _FakeResponse();
+    final client = _FakeClient(
+      (_) => Future<HttpClientRequest>.value(
+        _ThrowingAfterCloseRequest(response),
+      ),
+    );
+    final errors = <Object>[];
+    HttpClientResponse? received;
+
+    await runZonedGuarded(
+      () => withHook(
+        () async {
+          final request = await HttpClient().getUrl(url('/'));
+          received = await request.close();
+        },
+        previous: _ClientOverrides(client),
+      ),
+      (error, _) => errors.add(error),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(received, same(response));
+    expect(errors, isEmpty);
   });
 
   test('a throwing recorder does not replace the request error', () async {

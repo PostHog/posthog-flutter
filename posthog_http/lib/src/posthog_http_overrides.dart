@@ -72,17 +72,20 @@ class _RecordingHttpClient implements HttpClient {
     try {
       opened = open();
     } catch (_) {
-      sample.record(url: url, method: method);
+      sample.record(_failedOpen(method, url));
       rethrow;
     }
     return opened.then(
       (request) => _RecordingHttpClientRequest(request, sample),
       onError: (Object error, StackTrace stackTrace) {
-        sample.record(url: url, method: method);
+        sample.record(_failedOpen(method, url));
         Error.throwWithStackTrace(error, stackTrace);
       },
     );
   }
+
+  _Fields Function() _failedOpen(String method, Uri Function() url) =>
+      () => (url: url(), method: method, statusCode: null, transferSize: null);
 
   Future<HttpClientRequest> _trackHost(
     String method,
@@ -280,29 +283,32 @@ Uri _hostUri(String host, int port, String path) {
   return Uri(scheme: 'http', host: host, port: port, path: path, query: query);
 }
 
+typedef _Fields = ({
+  Uri url,
+  String method,
+  int? statusCode,
+  int? transferSize,
+});
+
 class _Sample {
   final DateTime _startTime = DateTime.now();
   final Stopwatch _stopwatch = Stopwatch()..start();
   bool _recorded = false;
 
-  void record({
-    required Uri Function() url,
-    required String method,
-    int? statusCode,
-    int? transferSize,
-  }) {
+  void record(_Fields Function() fields) {
     if (_recorded) return;
     _recorded = true;
     final duration = _stopwatch.elapsed;
     // Recording must never fail the request.
     try {
+      final sample = fields();
       Posthog().captureNetworkRequest(
-        url: url(),
-        method: method,
-        statusCode: statusCode,
+        url: sample.url,
+        method: sample.method,
+        statusCode: sample.statusCode,
         startTime: _startTime,
         duration: duration,
-        transferSize: transferSize,
+        transferSize: sample.transferSize,
       );
     } catch (_) {}
   }
@@ -323,10 +329,12 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
 
   void _record([HttpClientResponse? response]) {
     _sample.record(
-      url: () => _inner.uri,
-      method: _inner.method,
-      statusCode: response?.statusCode,
-      transferSize: _transferSize(response?.contentLength ?? -1),
+      () => (
+        url: _inner.uri,
+        method: _inner.method,
+        statusCode: response?.statusCode,
+        transferSize: _transferSize(response?.contentLength ?? -1),
+      ),
     );
   }
 
