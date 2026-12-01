@@ -89,7 +89,7 @@ The `posthog_flutter` tag is pushed first, so its publish run starts first. An a
 
 pub.dev cannot automate the first publish of a package. A package that is not on pub.dev yet needs these steps:
 
-1. Merge the package directory with a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass.
+1. Merge the package directory with a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass. Add the `<name>-v[0-9]+.[0-9]+.[0-9]+*` tag pattern to the `on.push.tags` list in `publish-pub-dev.yml`. A test fails if a workspace package has no pattern.
 2. The release run tags `<name>-vX.Y.Z`. The pub.dev publish run sees that the package is not on pub.dev. It skips publishing and prints a notice.
 3. A person who is an admin of the `posthog.com` verified publisher publishes that first version by hand with `dart pub publish` from the tagged commit, because pub.dev cannot publish a new package straight to a verified publisher.
 4. The same person transfers the package to the `posthog.com` publisher on the package's Admin tab ("Transfer to Publisher"). This cannot be undone.

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, readFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -11,6 +11,7 @@ const {
     changedPackages,
     releaseCommitMessage,
     commitReleasesTag,
+    missingTagTriggers,
 } = require('./release-packages.cjs');
 
 const script = join(__dirname, 'release-packages.cjs');
@@ -137,6 +138,18 @@ test('commitReleasesTag does not match on a prefix of another tag', () => {
     );
     assert.equal(commitReleasesTag('chore: release 6.1.20 [version bump]', '6.1.2'), false);
     assert.equal(commitReleasesTag('chore: release 6.1.2 [version bump] extra', '6.1.2'), false);
+});
+
+test('missingTagTriggers returns packages with no tag trigger', () => {
+    const workflow = `tags:\n  - '[0-9]+.[0-9]+.[0-9]+*'\n  - 'posthog_dio-v[0-9]+.[0-9]+.[0-9]+*'\n`;
+    const pkgs = [{ name: 'posthog_flutter' }, { name: 'posthog_dio' }, { name: 'posthog_http' }];
+    assert.deepEqual(missingTagTriggers(workflow, pkgs), ['posthog_http']);
+});
+
+test('publish-pub-dev.yml has a tag trigger for every workspace package', () => {
+    const root = join(__dirname, '..');
+    const workflow = readFileSync(join(root, '.github/workflows/publish-pub-dev.yml'), 'utf8');
+    assert.deepEqual(missingTagTriggers(workflow, workspacePackages(root)), []);
 });
 
 test('cli list prints each package directory and honors --exclude-core', () => {

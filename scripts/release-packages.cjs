@@ -66,6 +66,13 @@ function commitReleasesTag(message, tag) {
     return match !== null && match[1].split(', ').includes(tag);
 }
 
+function missingTagTriggers(workflowText, packages) {
+    return packages
+        .filter(pkg => pkg.name !== CORE)
+        .filter(pkg => !workflowText.includes(`'${pkg.name}-v[0-9]+.[0-9]+.[0-9]+*'`))
+        .map(pkg => pkg.name);
+}
+
 function versionAtHead(root, name) {
     try {
         const json = execFileSync('git', ['show', `HEAD:${name}/package.json`], {
@@ -149,4 +156,5 @@ module.exports = {
     changedPackages,
     releaseCommitMessage,
     commitReleasesTag,
+    missingTagTriggers,
 };
