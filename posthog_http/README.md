@@ -17,7 +17,7 @@ final client = PostHogHttpClient();
 final response = await client.get(Uri.parse('https://example.com'));
 ```
 
-Use `PostHogHttpClient` for the requests you want recorded. Requests sent through other clients are not recorded. To wrap a client you already have, pass it as `inner`:
+Use `PostHogHttpClient` for the requests you want recorded. Requests sent through other clients are not recorded, unless you install [`PostHogHttpOverrides`](#record-all-dartio-requests). To wrap a client you already have, pass it as `inner`:
 
 ```dart
 final client = PostHogHttpClient(inner: myClient);
@@ -26,6 +26,39 @@ final client = PostHogHttpClient(inner: myClient);
 `close()` closes the inner client.
 
 The measured time covers everything `inner` does, such as retries or token refreshes in a wrapping client. Pass the plain network client as `inner` to time each attempt on its own.
+
+## Record all dart:io requests
+
+`PostHogHttpOverrides` records every `dart:io` `HttpClient` request in the current isolate with one call, so you do not wrap each client.
+
+```dart
+import 'package:posthog_http/posthog_http.dart';
+
+void main() {
+  PostHogHttpOverrides.install();
+  runApp(const MyApp());
+}
+```
+
+Call `install()` in `main`, before the first request. It works before or after `Posthog().setup`. If your app sets its own `HttpOverrides`, call `install()` after it. Calling it again does nothing. On web it exists and does nothing.
+
+It records:
+
+- `package:http` and Dio with their default clients.
+- Network images (`Image.network`) and `NetworkAssetBundle` requests. Local assets do not use HTTP and are not recorded.
+- Requests from third-party Dart packages.
+
+Use the hook or an adapter (`PostHogHttpClient`, `PostHogDioInterceptor`), not both. Both record the same request, so it shows up twice. The exception is an adapter over a native client such as `cupertino_http` or `cronet_http`, which the hook cannot see.
+
+Limits:
+
+- No web.
+- Requests made by native code are not recorded.
+- `cupertino_http`, `cronet_http`, the Dio native adapter, the Dio HTTP/2 adapter, and gRPC are not recorded.
+- Each isolate needs its own `install()`.
+- An `HttpOverrides` your app sets after `install()` replaces this one.
+- Full URLs are recorded, query strings included.
+- Redirects that `dart:io` follows inside one request count as one request.
 
 ## Notes
 
