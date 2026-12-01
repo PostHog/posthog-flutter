@@ -23,9 +23,8 @@ jobs:
     outputs:
       name: ${{ steps.resolve.outputs.name }}
       version: ${{ steps.resolve.outputs.version }}
-      tag: ${{ steps.resolve.outputs.tag }}
       commit-sha: ${{ steps.resolve.outputs.commit-sha }}
-      published: ${{ steps.pub-publish.outcome == 'success' }}
+      published: ${{ steps.on-pub-dev.outputs.exists }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,19 +35,13 @@ jobs:
       - name: Resolve package from tag
         id: resolve
         run: |
-          RESOLVED=$(node scripts/release-packages.cjs resolve-tag "${GITHUB_REF#refs/tags/}")
-          {
-            echo "name=$(jq -r '.name' <<< "$RESOLVED")"
-            echo "dir=$(jq -r '.dir' <<< "$RESOLVED")"
-            echo "version=$(jq -r '.version' <<< "$RESOLVED")"
-            echo "tag=$(jq -r '.tag' <<< "$RESOLVED")"
-            echo "commit-sha=$(git rev-parse HEAD)"
-          } >> "$GITHUB_OUTPUT"
+          node scripts/release-packages.cjs resolve-tag "${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          echo "commit-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Validate tag matches version bump
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
-          PACKAGE_DIR: ${{ steps.resolve.outputs.dir }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.name }}
           PACKAGE_VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           # Check that the tagged commit is a version bump commit from the release workflow
@@ -70,7 +63,6 @@ jobs:
 
           echo "✓ Tag '${TAG}' is valid: commit message and pubspec.yaml version match."
 
-      # pub.dev cannot automate the first publish of a new package.
       - name: Check package is on pub.dev
         id: on-pub-dev
         env:
@@ -92,6 +84,7 @@ jobs:
           esac
 
       - name: Setup Flutter
+        if: steps.on-pub-dev.outputs.exists == 'true'
         # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
         # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
         # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
@@ -100,11 +93,12 @@ jobs:
           channel: 'stable'
 
       - name: Install dependencies
+        if: steps.on-pub-dev.outputs.exists == 'true'
         run: flutter pub get
 
       - name: Validate package
         if: steps.on-pub-dev.outputs.exists == 'true'
-        working-directory: ${{ steps.resolve.outputs.dir }}
+        working-directory: ${{ steps.resolve.outputs.name }}
         run: flutter pub publish --dry-run
 
       # setup-dart registers a pub.dev OIDC token that breaks public dependency downloads.
@@ -114,9 +108,8 @@ jobs:
         uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
 
       - name: Publish to pub.dev
-        id: pub-publish
         if: steps.on-pub-dev.outputs.exists == 'true'
-        working-directory: ${{ steps.resolve.outputs.dir }}
+        working-directory: ${{ steps.resolve.outputs.name }}
         # Validation above is mandatory; repeating it here would download with the OIDC token.
         run: flutter pub publish --force --skip-validation
 
@@ -125,7 +118,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
-          PACKAGE_DIR: ${{ steps.resolve.outputs.dir }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.name }}
         run: |
           # Read from the first until the second header in the changelog file
           LAST_CHANGELOG_ENTRY=$(awk -v defText="see CHANGELOG.md" '/^## Next$/{next} /^## /{if (flag) exit; flag=1; next} flag; END{if (!flag) print defText}' "$PACKAGE_DIR/CHANGELOG.md")

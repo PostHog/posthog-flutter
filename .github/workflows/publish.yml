@@ -83,7 +83,6 @@ jobs:
       contents: read
     outputs:
       committed: ${{ steps.commit-version-bump.outputs.commit-hash != '' }}
-      new-version: ${{ steps.apply-changesets.outputs.new-version }}
     steps:
       - name: Notify Slack - Approved
         continue-on-error: true
@@ -122,28 +121,16 @@ jobs:
         run: |
           pnpm changeset version
           CHANGED=$(node scripts/release-packages.cjs changed)
-          if [ "$(jq '.packages | length' <<< "$CHANGED")" -eq 0 ]; then
-            echo "::error::No package version changed after applying changesets."
-            exit 1
-          fi
-          {
-            echo "new-version=$(jq -r '.coreVersion' <<< "$CHANGED")"
-            echo "tags=$(jq -r '.tags' <<< "$CHANGED")"
-            echo "commit-message=$(jq -r '.commitMessage' <<< "$CHANGED")"
-            echo "summary=$(jq -r '.summary' <<< "$CHANGED")"
-            echo "names=$(jq -r '.names' <<< "$CHANGED")"
-            echo "versions=$(jq -r '.versions' <<< "$CHANGED")"
-            echo "packages=$(jq -c '.packages' <<< "$CHANGED")"
-          } >> "$GITHUB_OUTPUT"
-          echo "Releasing: $(jq -r '.summary' <<< "$CHANGED")"
+          echo "$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "$CHANGED"
 
       - name: Sync version to all platform files
         env:
           PACKAGES: ${{ steps.apply-changesets.outputs.packages }}
         run: |
-          while IFS=$'\t' read -r version dir; do
-            ./scripts/bump-version.sh "$version" "$dir"
-          done < <(jq -r '.[] | [.version, .dir] | @tsv' <<< "$PACKAGES")
+          while IFS=$'\t' read -r version name; do
+            ./scripts/bump-version.sh "$version" "$name"
+          done < <(jq -r '.[] | [.version, .name] | @tsv' <<< "$PACKAGES")
 
       - name: Check for version bump changes
         id: check-changes

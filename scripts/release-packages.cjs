@@ -26,7 +26,7 @@ function workspaceDirs(root) {
 function workspacePackages(root) {
     const packages = workspaceDirs(root).map(dir => {
         const { version } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
-        return { name: dir, dir, version };
+        return { name: dir, version };
     });
     return [...packages.filter(p => p.name === CORE), ...packages.filter(p => p.name !== CORE)];
 }
@@ -39,13 +39,13 @@ function parseTag(tag, packages) {
     const bare = BARE_TAG.exec(tag);
     if (bare) {
         const core = packages.find(p => p.name === CORE);
-        if (core) return { name: core.name, dir: core.dir, version: bare[1], tag };
+        if (core) return { name: core.name, version: bare[1], tag };
     }
     for (const pkg of packages) {
         if (pkg.name === CORE) continue;
         const prefix = `${pkg.name}-v`;
         if (tag.startsWith(prefix) && BARE_TAG.test(tag.slice(prefix.length))) {
-            return { name: pkg.name, dir: pkg.dir, version: tag.slice(prefix.length), tag };
+            return { name: pkg.name, version: tag.slice(prefix.length), tag };
         }
     }
     throw new Error(`Unknown release tag: ${tag}`);
@@ -53,7 +53,7 @@ function parseTag(tag, packages) {
 
 function changedPackages(packages, previousVersionOf) {
     return packages
-        .filter(pkg => pkg.version !== previousVersionOf(pkg.dir))
+        .filter(pkg => pkg.version !== previousVersionOf(pkg.name))
         .map(pkg => ({ ...pkg, tag: tagFor(pkg.name, pkg.version) }));
 }
 
@@ -66,9 +66,9 @@ function commitReleasesTag(message, tag) {
     return match !== null && match[1].split(', ').includes(tag);
 }
 
-function versionAtHead(root, dir) {
+function versionAtHead(root, name) {
     try {
-        const json = execFileSync('git', ['show', `HEAD:${dir}/package.json`], {
+        const json = execFileSync('git', ['show', `HEAD:${name}/package.json`], {
             cwd: root,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore'],
@@ -80,16 +80,21 @@ function versionAtHead(root, dir) {
 }
 
 function changedReport(root) {
-    const changed = changedPackages(workspacePackages(root), dir => versionAtHead(root, dir));
+    const changed = changedPackages(workspacePackages(root), name => versionAtHead(root, name));
     return {
-        packages: changed.map(({ name, dir, version, tag }) => ({ name, dir, version, tag })),
+        packages: changed.map(({ name, version, tag }) => ({ name, version, tag })),
         tags: changed.map(pkg => pkg.tag).join(' '),
         commitMessage: releaseCommitMessage(changed),
         summary: changed.map(pkg => `${pkg.name}@${pkg.version}`).join(', '),
         names: changed.map(pkg => pkg.name).join(','),
         versions: changed.map(pkg => pkg.version).join(','),
-        coreVersion: changed.find(pkg => pkg.name === CORE)?.version ?? '',
     };
+}
+
+function outputLines(fields) {
+    return Object.entries(fields)
+        .map(([key, value]) => `${key === 'commitMessage' ? 'commit-message' : key}=${value}`)
+        .join('\n');
 }
 
 function main(argv) {
@@ -98,15 +103,21 @@ function main(argv) {
     switch (command) {
         case 'list': {
             const packages = workspacePackages(root).filter(p => !(args.includes('--exclude-core') && p.name === CORE));
-            if (packages.length) console.log(packages.map(p => p.dir).join('\n'));
+            if (packages.length) console.log(packages.map(p => p.name).join('\n'));
             return 0;
         }
-        case 'changed':
-            console.log(JSON.stringify(changedReport(root)));
+        case 'changed': {
+            const report = changedReport(root);
+            if (!report.packages.length) {
+                console.error('No package version changed.');
+                return 1;
+            }
+            console.log(outputLines({ ...report, packages: JSON.stringify(report.packages) }));
             return 0;
+        }
         case 'resolve-tag': {
             if (!args[0]) throw new Error('Usage: resolve-tag <tag>');
-            console.log(JSON.stringify(parseTag(args[0], workspacePackages(root))));
+            console.log(outputLines(parseTag(args[0], workspacePackages(root))));
             return 0;
         }
         case 'check-commit': {
@@ -132,6 +143,7 @@ if (require.main === module) {
 
 module.exports = {
     workspacePackages,
+    changedReport,
     tagFor,
     parseTag,
     changedPackages,

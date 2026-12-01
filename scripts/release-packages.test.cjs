@@ -42,6 +42,19 @@ function makeRepo(packages) {
     return root;
 }
 
+function withRepo(packages, fn) {
+    const root = makeRepo(packages);
+    try {
+        return fn(root);
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+}
+
+function parseOutput(stdout) {
+    return Object.fromEntries(stdout.trim().split('\n').map(line => line.split(/=(.*)/s).slice(0, 2)));
+}
+
 function cli(root, ...args) {
     const result = spawnSync('node', [join(root, 'scripts', 'release-packages.cjs'), ...args], { encoding: 'utf8' });
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -50,17 +63,13 @@ function cli(root, ...args) {
 test('workspacePackages lists the real repo with core first', () => {
     const packages = workspacePackages(join(__dirname, '..'));
     assert.equal(packages[0].name, 'posthog_flutter');
-    assert.equal(packages[0].dir, 'posthog_flutter');
     assert.match(packages[0].version, /^\d+\.\d+\.\d+/);
 });
 
 test('workspacePackages puts core first and keeps workspace order for the rest', () => {
-    const root = makeRepo({ posthog_http: '0.1.0', posthog_flutter: '6.1.1', posthog_dio: '0.1.0' });
-    try {
+    withRepo({ posthog_http: '0.1.0', posthog_flutter: '6.1.1', posthog_dio: '0.1.0' }, root => {
         assert.deepEqual(workspacePackages(root).map(p => p.name), ['posthog_flutter', 'posthog_http', 'posthog_dio']);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 test('tagFor uses a bare tag for core and a prefixed tag for others', () => {
@@ -70,16 +79,15 @@ test('tagFor uses a bare tag for core and a prefixed tag for others', () => {
 });
 
 const packages = [
-    { name: 'posthog_flutter', dir: 'posthog_flutter', version: '6.1.1' },
-    { name: 'posthog_dio', dir: 'posthog_dio', version: '0.1.0' },
+    { name: 'posthog_flutter', version: '6.1.1' },
+    { name: 'posthog_dio', version: '0.1.0' },
 ];
 
 test('parseTag resolves core, prefixed and prerelease tags', () => {
-    assert.deepEqual(parseTag('6.1.2', packages), { name: 'posthog_flutter', dir: 'posthog_flutter', version: '6.1.2', tag: '6.1.2' });
+    assert.deepEqual(parseTag('6.1.2', packages), { name: 'posthog_flutter', version: '6.1.2', tag: '6.1.2' });
     assert.deepEqual(parseTag('6.2.0-alpha.1', packages).version, '6.2.0-alpha.1');
     assert.deepEqual(parseTag('posthog_dio-v0.2.0-beta.1', packages), {
         name: 'posthog_dio',
-        dir: 'posthog_dio',
         version: '0.2.0-beta.1',
         tag: 'posthog_dio-v0.2.0-beta.1',
     });
@@ -95,10 +103,10 @@ test('changedPackages keeps only changed packages and treats a missing previous 
     const previous = { posthog_flutter: '6.1.1' };
     const changed = changedPackages(
         [{ ...packages[0], version: '6.1.2' }, packages[1]],
-        dir => previous[dir]
+        name => previous[name]
     );
     assert.deepEqual(changed.map(p => p.tag), ['6.1.2', 'posthog_dio-v0.1.0']);
-    assert.deepEqual(changedPackages(packages, dir => ({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' })[dir]), []);
+    assert.deepEqual(changedPackages(packages, name => ({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' })[name]), []);
 });
 
 test('releaseCommitMessage for core only matches the existing format', () => {
@@ -132,126 +140,95 @@ test('commitReleasesTag does not match on a prefix of another tag', () => {
 });
 
 test('cli list prints each package directory and honors --exclude-core', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' });
-    try {
+    withRepo({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' }, root => {
         assert.equal(cli(root, 'list').stdout, 'posthog_flutter\nposthog_dio\n');
         assert.equal(cli(root, 'list', '--exclude-core').stdout, 'posthog_dio\n');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 test('cli list --exclude-core prints nothing with only the core package', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1' });
-    try {
+    withRepo({ posthog_flutter: '6.1.1' }, root => {
         const result = cli(root, 'list', '--exclude-core');
         assert.equal(result.status, 0);
         assert.equal(result.stdout, '');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
-test('cli changed reports the core-only release', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1' });
-    try {
+test('cli changed reports the core-only release as GITHUB_OUTPUT lines', () => {
+    withRepo({ posthog_flutter: '6.1.1' }, root => {
         writePackage(root, 'posthog_flutter', '6.1.2');
         const result = cli(root, 'changed');
         assert.equal(result.status, 0, result.stderr);
-        assert.deepEqual(JSON.parse(result.stdout), {
-            packages: [{ name: 'posthog_flutter', dir: 'posthog_flutter', version: '6.1.2', tag: '6.1.2' }],
-            tags: '6.1.2',
-            commitMessage: 'chore: release 6.1.2 [version bump]',
-            summary: 'posthog_flutter@6.1.2',
-            names: 'posthog_flutter',
-            versions: '6.1.2',
-            coreVersion: '6.1.2',
-        });
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+        const output = parseOutput(result.stdout);
+        assert.deepEqual(JSON.parse(output.packages), [{ name: 'posthog_flutter', version: '6.1.2', tag: '6.1.2' }]);
+        assert.equal(output.packages, '[{"name":"posthog_flutter","version":"6.1.2","tag":"6.1.2"}]');
+        assert.equal(output.tags, '6.1.2');
+        assert.equal(output['commit-message'], 'chore: release 6.1.2 [version bump]');
+        assert.equal(output.summary, 'posthog_flutter@6.1.2');
+        assert.equal(output.names, 'posthog_flutter');
+        assert.equal(output.versions, '6.1.2');
+    });
 });
 
 test('cli changed reports two packages, core first, and excludes unchanged ones', () => {
-    const root = makeRepo({ posthog_dio: '0.1.0', posthog_flutter: '6.1.1', posthog_http: '0.1.0' });
-    try {
+    withRepo({ posthog_dio: '0.1.0', posthog_flutter: '6.1.1', posthog_http: '0.1.0' }, root => {
         writePackage(root, 'posthog_flutter', '6.2.0-alpha.1');
         writePackage(root, 'posthog_http', '0.2.0');
-        const report = JSON.parse(cli(root, 'changed').stdout);
-        assert.equal(report.tags, '6.2.0-alpha.1 posthog_http-v0.2.0');
-        assert.equal(report.commitMessage, 'chore: release 6.2.0-alpha.1, posthog_http-v0.2.0 [version bump]');
-        assert.equal(report.summary, 'posthog_flutter@6.2.0-alpha.1, posthog_http@0.2.0');
-        assert.equal(report.names, 'posthog_flutter,posthog_http');
-        assert.equal(report.versions, '6.2.0-alpha.1,0.2.0');
-        assert.equal(report.coreVersion, '6.2.0-alpha.1');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+        const output = parseOutput(cli(root, 'changed').stdout);
+        assert.equal(output.tags, '6.2.0-alpha.1 posthog_http-v0.2.0');
+        assert.equal(output['commit-message'], 'chore: release 6.2.0-alpha.1, posthog_http-v0.2.0 [version bump]');
+        assert.equal(output.summary, 'posthog_flutter@6.2.0-alpha.1, posthog_http@0.2.0');
+        assert.equal(output.names, 'posthog_flutter,posthog_http');
+        assert.equal(output.versions, '6.2.0-alpha.1,0.2.0');
+    });
 });
 
-test('cli changed leaves coreVersion empty when only another package changed', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' });
-    try {
+test('cli changed omits core when only another package changed', () => {
+    withRepo({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' }, root => {
         writePackage(root, 'posthog_dio', '0.1.1');
-        const report = JSON.parse(cli(root, 'changed').stdout);
-        assert.equal(report.coreVersion, '');
-        assert.equal(report.commitMessage, 'chore: release posthog_dio-v0.1.1 [version bump]');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+        const output = parseOutput(cli(root, 'changed').stdout);
+        assert.equal(output.names, 'posthog_dio');
+        assert.equal(output['commit-message'], 'chore: release posthog_dio-v0.1.1 [version bump]');
+    });
 });
 
 test('cli changed treats a package missing at HEAD as changed', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1' });
-    try {
+    withRepo({ posthog_flutter: '6.1.1' }, root => {
         writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - posthog_flutter\n  - posthog_dio\n');
         writePackage(root, 'posthog_dio', '0.1.0');
-        const report = JSON.parse(cli(root, 'changed').stdout);
-        assert.equal(report.tags, 'posthog_dio-v0.1.0');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+        assert.equal(parseOutput(cli(root, 'changed').stdout).tags, 'posthog_dio-v0.1.0');
+    });
 });
 
-test('cli changed reports nothing when no version changed', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1' });
-    try {
-        const report = JSON.parse(cli(root, 'changed').stdout);
-        assert.deepEqual(report.packages, []);
-        assert.equal(report.tags, '');
-        assert.equal(report.coreVersion, '');
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+test('cli changed exits 1 with a message when no version changed', () => {
+    withRepo({ posthog_flutter: '6.1.1' }, root => {
+        const result = cli(root, 'changed');
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, '');
+        assert.match(result.stderr, /No package version changed/);
+    });
 });
 
-test('cli resolve-tag resolves known tags and rejects unknown ones', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' });
-    try {
-        assert.deepEqual(JSON.parse(cli(root, 'resolve-tag', '6.1.2').stdout), {
-            name: 'posthog_flutter',
-            dir: 'posthog_flutter',
-            version: '6.1.2',
-            tag: '6.1.2',
+test('cli resolve-tag prints GITHUB_OUTPUT lines for known tags and rejects unknown ones', () => {
+    withRepo({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' }, root => {
+        assert.equal(cli(root, 'resolve-tag', '6.1.2').stdout, 'name=posthog_flutter\nversion=6.1.2\ntag=6.1.2\n');
+        assert.deepEqual(parseOutput(cli(root, 'resolve-tag', 'posthog_dio-v0.1.0').stdout), {
+            name: 'posthog_dio',
+            version: '0.1.0',
+            tag: 'posthog_dio-v0.1.0',
         });
-        assert.equal(JSON.parse(cli(root, 'resolve-tag', 'posthog_dio-v0.1.0').stdout).dir, 'posthog_dio');
         const unknown = cli(root, 'resolve-tag', 'posthog_http-v0.1.0');
         assert.equal(unknown.status, 1);
         assert.equal(unknown.stdout, '');
         assert.match(unknown.stderr, /Unknown release tag/);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });
 
 test('cli check-commit accepts matching commits and prints the expected form otherwise', () => {
-    const root = makeRepo({ posthog_flutter: '6.1.1' });
-    try {
+    withRepo({ posthog_flutter: '6.1.1' }, root => {
         assert.equal(cli(root, 'check-commit', '6.1.2', 'chore: release 6.1.2 [version bump]').status, 0);
         const bad = cli(root, 'check-commit', 'posthog_dio-v1.0.0', 'chore: release posthog_dio-v1.0.0-beta.1 [version bump]');
         assert.equal(bad.status, 1);
         assert.match(bad.stderr, /chore: release posthog_dio-v1\.0\.0 \[version bump\]/);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
+    });
 });

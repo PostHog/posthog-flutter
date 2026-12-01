@@ -34,7 +34,7 @@ No release label is required. When the PR is merged to `main`, the release workf
    - Update each package's `CHANGELOG.md`
    - Sync each version to the package's `pubspec.yaml`. For `posthog_flutter`, also sync iOS (`PostHogFlutterVersion.swift`), Android (`PostHogVersion.kt`) and the Dart version constant
    - Commit the version bumps to `main` in one commit
-   - Push one git tag per bumped package, `posthog_flutter` first
+   - Push one git tag per bumped package
 5. Each tag push starts the [Publish to pub.dev](.github/workflows/publish-pub-dev.yml) workflow. It publishes that package to pub.dev and creates its GitHub release
 
 ### Manual Trigger
@@ -72,14 +72,14 @@ This repository publishes these pub.dev packages:
 | --- | --- | --- |
 | [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) | `posthog_flutter/` | `X.Y.Z` |
 
-`posthog_dio` and `posthog_http` will join this list. Each package directory is listed in `pnpm-workspace.yaml` and has its own `package.json`, `pubspec.yaml` and `CHANGELOG.md`. The package name is the directory name.
+The package name is the directory name.
 
 ### Tags
 
 - `posthog_flutter` uses a bare version tag, for example `6.1.2` or `6.2.0-alpha.1`.
 - Any other package uses `<package>-vX.Y.Z`, for example `posthog_dio-v0.1.0`.
-- The release commit message lists every tag, core first: `chore: release 6.1.2, posthog_dio-v0.1.0 [version bump]`. With only `posthog_flutter` it is `chore: release 6.1.2 [version bump]`.
-- The release workflow pushes each tag on its own. GitHub creates no push events when more than three tags are pushed at once.
+- The release commit message lists every tag: `chore: release 6.1.2, posthog_dio-v0.1.0 [version bump]`. With only `posthog_flutter` it is `chore: release 6.1.2 [version bump]`.
+- The release workflow pushes each tag on its own.
 
 ### Publish order
 
@@ -91,11 +91,10 @@ pub.dev cannot automate the first publish of a package. A package that is not on
 
 1. Merge the package directory with a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass.
 2. The release run tags `<name>-vX.Y.Z`. The pub.dev publish run sees that the package is not on pub.dev. It skips publishing and prints a notice.
-3. A person who is an admin of the `posthog.com` verified publisher publishes that first version by hand with `dart pub publish` from the tagged commit. pub.dev only automates publishing of existing packages. It cannot publish a new package straight to a verified publisher.
+3. A person who is an admin of the `posthog.com` verified publisher publishes that first version by hand with `dart pub publish` from the tagged commit, because pub.dev cannot publish a new package straight to a verified publisher.
 4. The same person transfers the package to the `posthog.com` publisher on the package's Admin tab ("Transfer to Publisher"). This cannot be undone.
-5. A publisher admin enables automated publishing on the package's Admin tab. Set the repository to `PostHog/posthog-flutter` and the tag pattern to `<name>-v{{version}}`. If the `posthog_flutter` setting requires a GitHub environment, use the same one.
-6. From the next version on, the tag push publishes the package.
-7. The first manual version must not depend on an unreleased `posthog_flutter`.
+5. A publisher admin enables automated publishing on the package's Admin tab. Set the repository to `PostHog/posthog-flutter` and the tag pattern to `<name>-v{{version}}`. If the `posthog_flutter` setting requires a GitHub environment, use the same one. After this, each tag push publishes the package.
+6. The first manual version must not depend on an unreleased `posthog_flutter`.
 
 ## Troubleshooting
 
