@@ -74,6 +74,10 @@ jobs:
               echo "exists=true" >> "$GITHUB_OUTPUT"
               ;;
             404)
+              if [ "$PACKAGE_NAME" = posthog_flutter ]; then
+                echo "::error::pub.dev reports posthog_flutter as missing. Refusing to skip the core publish."
+                exit 1
+              fi
               echo "exists=false" >> "$GITHUB_OUTPUT"
               echo "::notice::$PACKAGE_NAME is not on pub.dev yet. Its first version must be published by hand (see RELEASING.md, New package). Skipping publish."
               ;;
