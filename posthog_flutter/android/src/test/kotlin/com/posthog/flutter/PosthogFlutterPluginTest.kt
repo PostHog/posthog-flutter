@@ -184,6 +184,7 @@ internal class PosthogFlutterPluginTest {
 
         Mockito.verify(mockResult).success(null)
         assertTrue(calls.gateChecked.await(5, TimeUnit.SECONDS))
+        plugin.awaitSnapshotWork()
         assertTrue(calls.sent.isEmpty())
     }
 

@@ -52,6 +52,7 @@ import io.flutter.plugin.common.PluginRegistry
 import java.util.Date
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 private const val FLUTTER_VIEW_CLASS_PREFIX = "io.flutter"
@@ -183,6 +184,11 @@ class PosthogFlutterPlugin :
     @VisibleForTesting
     internal var networkEventSender: (String, String, Int?, Long, Long, Long?) -> Unit = { url, method, status, start, duration, size ->
         snapshotSender.sendNetworkEvent(url, method, status, start, duration, size)
+    }
+
+    @VisibleForTesting
+    internal fun awaitSnapshotWork() {
+        snapshotSendExecutor.submit {}.get(5, TimeUnit.SECONDS)
     }
 
     private fun replayTimeMillis(): Long = postHogConfig?.dateProvider?.currentTimeMillis() ?: System.currentTimeMillis()
@@ -623,7 +629,8 @@ class PosthogFlutterPlugin :
                         Log.w("PostHog", "Network request dropped: $e")
                     }
                 }
-            } catch (e: RejectedExecutionException) {
+            } catch (e: Throwable) {
+                // Already replied above, so a submit failure must not reach the outer result.error.
                 Log.w("PostHog", "Network request dropped, executor is shut down: $e")
             }
         } catch (e: Throwable) {
