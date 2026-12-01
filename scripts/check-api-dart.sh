@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
-SNAPSHOT_FILE="$ROOT_DIR/api/posthog_flutter.api.json"
+PACKAGE="posthog_flutter"
 UPDATE=false
 
 while (( "$#" )); do
@@ -14,19 +14,29 @@ while (( "$#" )); do
       ;;
     -\?|-h|--help)
       cat <<'EOF'
-Usage: scripts/check-api-dart.sh [--update]
+Usage: scripts/check-api-dart.sh [--update] [package]
 
-Checks the posthog_flutter public Dart API against api/posthog_flutter.api.json.
+Checks the public Dart API of package (default posthog_flutter) against api/<package>.api.json.
 Use --update after intentional public API changes.
 EOF
       exit
       ;;
-    *)
+    -*)
       echo "Unknown option: $key" >&2
       exit 1
       ;;
+    *)
+      PACKAGE="$key"
+      ;;
   esac
 done
+
+if [[ ! -d "$ROOT_DIR/$PACKAGE" ]]; then
+  echo "Unknown package: $PACKAGE" >&2
+  exit 1
+fi
+
+SNAPSHOT_FILE="$ROOT_DIR/api/$PACKAGE.api.json"
 
 TMP_DIR="$(mktemp -d)"
 cleanup() {
@@ -34,16 +44,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-RAW_API="$TMP_DIR/posthog_flutter.raw.api.json"
-GENERATED_API="$TMP_DIR/posthog_flutter.api.json"
+RAW_API="$TMP_DIR/$PACKAGE.raw.api.json"
+GENERATED_API="$TMP_DIR/$PACKAGE.api.json"
 
-cd "$ROOT_DIR/posthog_flutter"
+cd "$ROOT_DIR/$PACKAGE"
 dart run dart_apitool:main extract \
   --input . \
   --output "$RAW_API" \
   --force-use-flutter
 
-dart run "$ROOT_DIR/scripts/annotate-api-dart.dart" "$RAW_API" "$ROOT_DIR/posthog_flutter"
+dart run "$ROOT_DIR/scripts/annotate-api-dart.dart" "$RAW_API" "$ROOT_DIR/$PACKAGE"
 
 python3 - "$RAW_API" "$GENERATED_API" "$SNAPSHOT_FILE" <<'PY'
 import json
@@ -89,8 +99,8 @@ if [[ ! -f "$SNAPSHOT_FILE" ]]; then
 fi
 
 if diff -u "$SNAPSHOT_FILE" "$GENERATED_API"; then
-  echo "posthog_flutter public API snapshot is up to date."
+  echo "$PACKAGE public API snapshot is up to date."
 else
-  echo "posthog_flutter public API changed. Run scripts/check-api-dart.sh --update if intentional." >&2
+  echo "$PACKAGE public API changed. Run scripts/check-api-dart.sh --update if intentional." >&2
   exit 1
 fi

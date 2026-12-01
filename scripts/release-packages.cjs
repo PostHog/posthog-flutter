@@ -1,0 +1,140 @@
+const { readFileSync } = require('node:fs');
+const { join, resolve } = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const CORE = 'posthog_flutter';
+const SEMVER = '\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?';
+const BARE_TAG = new RegExp(`^(${SEMVER})$`);
+const RELEASE_COMMIT = /^chore: release (.+) \[version bump\]$/;
+
+function workspaceDirs(root) {
+    const lines = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8').split('\n');
+    const dirs = [];
+    let inPackages = false;
+    for (const line of lines) {
+        if (/^packages:\s*$/.test(line)) {
+            inPackages = true;
+        } else if (inPackages) {
+            const entry = /^\s+-\s+['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/.exec(line);
+            if (entry) dirs.push(entry[1]);
+            else if (/^\S/.test(line)) inPackages = false;
+        }
+    }
+    return dirs;
+}
+
+function workspacePackages(root) {
+    const packages = workspaceDirs(root).map(dir => {
+        const { version } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
+        return { name: dir, dir, version };
+    });
+    return [...packages.filter(p => p.name === CORE), ...packages.filter(p => p.name !== CORE)];
+}
+
+function tagFor(name, version) {
+    return name === CORE ? version : `${name}-v${version}`;
+}
+
+function parseTag(tag, packages) {
+    const bare = BARE_TAG.exec(tag);
+    if (bare) {
+        const core = packages.find(p => p.name === CORE);
+        if (core) return { name: core.name, dir: core.dir, version: bare[1], tag };
+    }
+    for (const pkg of packages) {
+        if (pkg.name === CORE) continue;
+        const prefix = `${pkg.name}-v`;
+        if (tag.startsWith(prefix) && BARE_TAG.test(tag.slice(prefix.length))) {
+            return { name: pkg.name, dir: pkg.dir, version: tag.slice(prefix.length), tag };
+        }
+    }
+    throw new Error(`Unknown release tag: ${tag}`);
+}
+
+function changedPackages(packages, previousVersionOf) {
+    return packages
+        .filter(pkg => pkg.version !== previousVersionOf(pkg.dir))
+        .map(pkg => ({ ...pkg, tag: tagFor(pkg.name, pkg.version) }));
+}
+
+function releaseCommitMessage(changed) {
+    return `chore: release ${changed.map(pkg => pkg.tag).join(', ')} [version bump]`;
+}
+
+function commitReleasesTag(message, tag) {
+    const match = RELEASE_COMMIT.exec(message);
+    return match !== null && match[1].split(', ').includes(tag);
+}
+
+function versionAtHead(root, dir) {
+    try {
+        const json = execFileSync('git', ['show', `HEAD:${dir}/package.json`], {
+            cwd: root,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        return JSON.parse(json).version;
+    } catch {
+        return undefined;
+    }
+}
+
+function changedReport(root) {
+    const changed = changedPackages(workspacePackages(root), dir => versionAtHead(root, dir));
+    return {
+        packages: changed.map(({ name, dir, version, tag }) => ({ name, dir, version, tag })),
+        tags: changed.map(pkg => pkg.tag).join(' '),
+        commitMessage: releaseCommitMessage(changed),
+        summary: changed.map(pkg => `${pkg.name}@${pkg.version}`).join(', '),
+        names: changed.map(pkg => pkg.name).join(','),
+        versions: changed.map(pkg => pkg.version).join(','),
+        coreVersion: changed.find(pkg => pkg.name === CORE)?.version ?? '',
+    };
+}
+
+function main(argv) {
+    const root = resolve(__dirname, '..');
+    const [command, ...args] = argv;
+    switch (command) {
+        case 'list': {
+            const packages = workspacePackages(root).filter(p => !(args.includes('--exclude-core') && p.name === CORE));
+            if (packages.length) console.log(packages.map(p => p.dir).join('\n'));
+            return 0;
+        }
+        case 'changed':
+            console.log(JSON.stringify(changedReport(root)));
+            return 0;
+        case 'resolve-tag': {
+            if (!args[0]) throw new Error('Usage: resolve-tag <tag>');
+            console.log(JSON.stringify(parseTag(args[0], workspacePackages(root))));
+            return 0;
+        }
+        case 'check-commit': {
+            const [tag, ...subject] = args;
+            if (!tag) throw new Error('Usage: check-commit <tag> <commit subject>');
+            if (commitReleasesTag(subject.join(' '), tag)) return 0;
+            console.error(`Expected a commit subject of the form: chore: release ${tag} [version bump] (other tags may be listed, separated by ", ")`);
+            return 1;
+        }
+        default:
+            throw new Error('Usage: release-packages.cjs <list [--exclude-core]|changed|resolve-tag <tag>|check-commit <tag> <subject>>');
+    }
+}
+
+if (require.main === module) {
+    try {
+        process.exitCode = main(process.argv.slice(2));
+    } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+    }
+}
+
+module.exports = {
+    workspacePackages,
+    tagFor,
+    parseTag,
+    changedPackages,
+    releaseCommitMessage,
+    commitReleasesTag,
+};

@@ -121,14 +121,29 @@ jobs:
         id: apply-changesets
         run: |
           pnpm changeset version
-          NEW_VERSION=$(node -p "require('./posthog_flutter/package.json').version")
-          echo "new-version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
-          echo "New version: $NEW_VERSION"
+          CHANGED=$(node scripts/release-packages.cjs changed)
+          if [ "$(jq '.packages | length' <<< "$CHANGED")" -eq 0 ]; then
+            echo "::error::No package version changed after applying changesets."
+            exit 1
+          fi
+          {
+            echo "new-version=$(jq -r '.coreVersion' <<< "$CHANGED")"
+            echo "tags=$(jq -r '.tags' <<< "$CHANGED")"
+            echo "commit-message=$(jq -r '.commitMessage' <<< "$CHANGED")"
+            echo "summary=$(jq -r '.summary' <<< "$CHANGED")"
+            echo "names=$(jq -r '.names' <<< "$CHANGED")"
+            echo "versions=$(jq -r '.versions' <<< "$CHANGED")"
+            echo "packages=$(jq -c '.packages' <<< "$CHANGED")"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing: $(jq -r '.summary' <<< "$CHANGED")"
 
       - name: Sync version to all platform files
         env:
-          NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
-        run: ./scripts/bump-version.sh "$NEW_VERSION"
+          PACKAGES: ${{ steps.apply-changesets.outputs.packages }}
+        run: |
+          while IFS=$'\t' read -r version dir; do
+            ./scripts/bump-version.sh "$version" "$dir"
+          done < <(jq -r '.[] | [.version, .dir] | @tsv' <<< "$PACKAGES")
 
       - name: Check for version bump changes
         id: check-changes
@@ -145,7 +160,7 @@ jobs:
         if: steps.check-changes.outputs.committed == 'true'
         uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
         with:
-          commit_message: "chore: release ${{ steps.apply-changesets.outputs.new-version }} [version bump]"
+          commit_message: ${{ steps.apply-changesets.outputs.commit-message }}
           repo: ${{ github.repository }}
           branch: main
         env:
@@ -169,16 +184,19 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .slack-thread-ts
-          key: slack-thread-ts-${{ steps.apply-changesets.outputs.new-version }}
+          key: slack-thread-ts-${{ steps.commit-version-bump.outputs.commit-hash }}
 
       - name: Tag and push
         if: steps.commit-version-bump.outputs.commit-hash != ''
         env:
           GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
-          NEW_VERSION: ${{ steps.apply-changesets.outputs.new-version }}
+          TAGS: ${{ steps.apply-changesets.outputs.tags }}
+        # One push per tag: GitHub creates no push events when more than three tags are pushed at once.
         run: |
-          git tag -a "$NEW_VERSION" -m "$NEW_VERSION"
-          git push origin "$NEW_VERSION"
+          for tag in $TAGS; do
+            git tag -a "$tag" -m "$tag"
+            git push origin "$tag"
+          done
 
       # The reference headings come from the sdk-specs capabilities.
       - name: Check out sdk-specs
@@ -244,10 +262,10 @@ jobs:
               "repository": "${{ github.repository }}",
               "sdk": "posthog-flutter",
               "jobName": "version-bump",
-              "packageName": "posthog_flutter",
-              "packageVersion": "${{ steps.apply-changesets.outputs.new-version || 'unknown' }}",
+              "packageName": "${{ steps.apply-changesets.outputs.names || 'posthog_flutter' }}",
+              "packageVersion": "${{ steps.apply-changesets.outputs.versions || 'unknown' }}",
               "actionUrl": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "alertText": ":rotating_light: Failed to prepare release posthog_flutter@${{ steps.apply-changesets.outputs.new-version }} :rotating_light:",
+              "alertText": ":rotating_light: Failed to prepare release ${{ steps.apply-changesets.outputs.summary || 'posthog_flutter' }} :rotating_light:",
               "alertContext": "The version bump/changelog step failed before packages were published."
             }
 

@@ -30,12 +30,12 @@ No release label is required. When the PR is merged to `main`, the release workf
 2. Notify the client libraries team in Slack for approval
 3. Wait for approval from a maintainer (via GitHub environment protection)
 4. Once approved:
-   - Apply changesets and bump the version
-   - Update the CHANGELOG.md
-   - Sync the version to `pubspec.yaml`, iOS (`PostHogFlutterVersion.swift`), and Android (`PostHogVersion.kt`)
-   - Commit the version bump to `main`
-   - Publish the package to pub.dev
-   - Create a git tag and GitHub release
+   - Apply changesets and bump the version of each package that has one
+   - Update each package's `CHANGELOG.md`
+   - Sync each version to the package's `pubspec.yaml`. For `posthog_flutter`, also sync iOS (`PostHogFlutterVersion.swift`), Android (`PostHogVersion.kt`) and the Dart version constant
+   - Commit the version bumps to `main` in one commit
+   - Push one git tag per bumped package, `posthog_flutter` first
+5. Each tag push starts the [Publish to pub.dev](.github/workflows/publish-pub-dev.yml) workflow. It publishes that package to pub.dev and creates its GitHub release
 
 ### Manual Trigger
 
@@ -64,9 +64,38 @@ To exit pre-release mode:
 pnpm changeset pre exit
 ```
 
-## pub.dev Package
+## Packages
 
-The package is published as [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) on pub.dev.
+This repository publishes these pub.dev packages:
+
+| Package | Directory | Tag |
+| --- | --- | --- |
+| [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) | `posthog_flutter/` | `X.Y.Z` |
+
+`posthog_dio` and `posthog_http` will join this list. Each package directory is listed in `pnpm-workspace.yaml` and has its own `package.json`, `pubspec.yaml` and `CHANGELOG.md`. The package name is the directory name.
+
+### Tags
+
+- `posthog_flutter` uses a bare version tag, for example `6.1.2` or `6.2.0-alpha.1`.
+- Any other package uses `<package>-vX.Y.Z`, for example `posthog_dio-v0.1.0`.
+- The release commit message lists every tag, core first: `chore: release 6.1.2, posthog_dio-v0.1.0 [version bump]`. With only `posthog_flutter` it is `chore: release 6.1.2 [version bump]`.
+- The release workflow pushes each tag on its own. GitHub creates no push events when more than three tags are pushed at once.
+
+### Publish order
+
+The `posthog_flutter` tag is pushed first, so its publish run starts first. An adapter package can depend on a new `posthog_flutter` version. If the adapter publish fails because that version is not on pub.dev yet, wait for the `posthog_flutter` run to finish, then re-run the failed job of the adapter run.
+
+### New package
+
+pub.dev cannot automate the first publish of a package. A package that is not on pub.dev yet needs these steps:
+
+1. Merge the package directory with a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass.
+2. The release run tags `<name>-vX.Y.Z`. The pub.dev publish run sees that the package is not on pub.dev. It skips publishing and prints a notice.
+3. A person who is an admin of the `posthog.com` verified publisher publishes that first version by hand with `dart pub publish` from the tagged commit. pub.dev only automates publishing of existing packages. It cannot publish a new package straight to a verified publisher.
+4. The same person transfers the package to the `posthog.com` publisher on the package's Admin tab ("Transfer to Publisher"). This cannot be undone.
+5. A publisher admin enables automated publishing on the package's Admin tab. Set the repository to `PostHog/posthog-flutter` and the tag pattern to `<name>-v{{version}}`. If the `posthog_flutter` setting requires a GitHub environment, use the same one.
+6. From the next version on, the tag push publishes the package.
+7. The first manual version must not depend on an unreleased `posthog_flutter`.
 
 ## Troubleshooting
 
@@ -88,9 +117,11 @@ Job inspection retries transient GitHub API failures up to three times. If inspe
 
 Alerts for the Release workflow reply to the approval thread in the release approvals Slack channel. The release workflow preserves the thread timestamp in a run artifact for 30 days, independently of release approval. Failed-job reruns reuse the latest available thread from the same or an earlier attempt. If the timestamp is missing, invalid, or unavailable, or the failed run is a pub.dev publish, the alert falls back to a new channel message. The completion workflow must be present on the default branch to run.
 
+A pub.dev publish alert names the tag of the run that failed, so you can tell which package to re-run.
+
 ### Manual pub.dev publish (emergency only)
 
-In case of automation failure, you can manually publish:
+In case of automation failure, you can manually publish a package from its directory. This example uses `posthog_flutter`:
 
 ```bash
 flutter pub get

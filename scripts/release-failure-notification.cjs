@@ -32,6 +32,10 @@ module.exports = async function releaseFailureNotification({ github, context, ch
     const run = context.payload.workflow_run;
     const threadTs = readThreadTimestamp(threadDirectory, run.run_attempt);
     const destination = { channel, ...(threadTs ? { thread_ts: threadTs } : {}) };
+    // A tag-push run keeps its tag in head_branch, so a pub.dev failure can name the package.
+    const attempt = run.name === publishJob && run.head_branch
+        ? `tag \`${run.head_branch}\`, attempt ${run.run_attempt}`
+        : `attempt ${run.run_attempt}`;
     let jobs;
     try {
         jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
@@ -45,7 +49,7 @@ module.exports = async function releaseFailureNotification({ github, context, ch
         return {
             ...destination,
             text: [
-                `⚠️ Could not inspect release jobs for \`${context.repo.owner}/${context.repo.repo}\` (attempt ${run.run_attempt}).`,
+                `⚠️ Could not inspect release jobs for \`${context.repo.owner}/${context.repo.repo}\` (${attempt}).`,
                 'Please check this release manually; individual job results are unavailable.',
                 `<${run.html_url}|View release logs> (run: ${run.conclusion})`,
             ].join('\n'),
@@ -91,8 +95,8 @@ module.exports = async function releaseFailureNotification({ github, context, ch
         ...destination,
         text: [
             published
-                ? `⚠️ Published to pub.dev; follow-up problems for \`${context.repo.owner}/${context.repo.repo}\` (attempt ${run.run_attempt}).`
-                : `❌ ${run.name} workflow failed or was cancelled for \`${context.repo.owner}/${context.repo.repo}\` (attempt ${run.run_attempt}).`,
+                ? `⚠️ Published to pub.dev; follow-up problems for \`${context.repo.owner}/${context.repo.repo}\` (${attempt}).`
+                : `❌ ${run.name} workflow failed or was cancelled for \`${context.repo.owner}/${context.repo.repo}\` (${attempt}).`,
             ...problems,
             `<${run.html_url}|View release logs> (run: ${run.conclusion})`,
         ].join('\n'),
