@@ -1,0 +1,515 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+import 'package:posthog_http/posthog_http.dart';
+
+typedef _Call = ({
+  Uri url,
+  String method,
+  int? statusCode,
+  DateTime startTime,
+  Duration duration,
+  int? transferSize,
+});
+
+class _FakePlatform extends PosthogFlutterPlatformInterface {
+  final List<_Call> calls = [];
+  bool throwOnCapture = false;
+
+  @override
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {
+    if (throwOnCapture) throw StateError('recorder failure');
+    calls.add((
+      url: url,
+      method: method,
+      statusCode: statusCode,
+      startTime: startTime,
+      duration: duration,
+      transferSize: transferSize,
+    ));
+  }
+}
+
+class _PreviousOverrides extends HttpOverrides {
+  int created = 0;
+  int proxyLookups = 0;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    created++;
+    return super.createHttpClient(context);
+  }
+
+  @override
+  String findProxyFromEnvironment(Uri url, Map<String, String>? environment) {
+    proxyLookups++;
+    return 'DIRECT';
+  }
+}
+
+class _FailingOverrides extends HttpOverrides {
+  _FailingOverrides(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      _FailingClient(error, stackTrace);
+}
+
+class _FailingClient implements HttpClient {
+  _FailingClient(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) =>
+      Future<HttpClientRequest>.error(error, stackTrace);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+typedef _Handler = Future<void> Function(HttpRequest request);
+
+void main() {
+  late _FakePlatform platform;
+  late PosthogFlutterPlatformInterface previousPlatform;
+  late HttpServer server;
+  late _Handler handler;
+  HttpOverrides? globalBefore;
+
+  Uri url(String path) =>
+      Uri.parse('http://${server.address.host}:${server.port}$path');
+
+  setUp(() async {
+    globalBefore = HttpOverrides.current;
+    previousPlatform = PosthogFlutterPlatformInterface.instance;
+    platform = _FakePlatform();
+    PosthogFlutterPlatformInterface.instance = platform;
+    handler = (request) async {
+      request.response.write('ok');
+      await request.response.close();
+    };
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) => handler(request));
+  });
+
+  tearDown(() async {
+    await server.close(force: true);
+    PosthogFlutterPlatformInterface.instance = previousPlatform;
+    expect(HttpOverrides.current, same(globalBefore));
+  });
+
+  // install() sets the global; restore it at once and run the hook in a zone.
+  HttpOverrides installedHook({HttpOverrides? previous, int installs = 1}) {
+    try {
+      void installAll() {
+        for (var i = 0; i < installs; i++) {
+          PostHogHttpOverrides.install();
+        }
+      }
+
+      if (previous == null) {
+        installAll();
+      } else {
+        HttpOverrides.runWithHttpOverrides(installAll, previous);
+      }
+      return HttpOverrides.current!;
+    } finally {
+      HttpOverrides.global = globalBefore;
+    }
+  }
+
+  Future<T> withHook<T>(
+    Future<T> Function() body, {
+    HttpOverrides? previous,
+    int installs = 1,
+  }) =>
+      HttpOverrides.runWithHttpOverrides(
+        body,
+        installedHook(previous: previous, installs: installs),
+      );
+
+  Future<String> readBody(HttpClientResponse response) =>
+      utf8.decoder.bind(response).join();
+
+  Future<HttpClientResponse> send(
+    Future<HttpClientRequest> Function(HttpClient client) open,
+  ) async {
+    final client = HttpClient();
+    final request = await open(client);
+    final response = await request.close();
+    await readBody(response);
+    client.close();
+    return response;
+  }
+
+  test('records a dart:io HttpClient request', () async {
+    handler = (request) async {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      request.response.write('ok');
+      await request.response.close();
+    };
+    final before = DateTime.now();
+    await withHook(() => send((c) => c.getUrl(url('/a?b=1'))));
+    final after = DateTime.now();
+
+    expect(platform.calls, hasLength(1));
+    final call = platform.calls.single;
+    expect(call.url, url('/a?b=1'));
+    expect(call.method, 'GET');
+    expect(call.statusCode, 200);
+    expect(call.startTime.isBefore(before), isFalse);
+    expect(call.startTime.add(call.duration).isAfter(after), isFalse);
+    expect(call.duration >= const Duration(milliseconds: 20), isTrue);
+  });
+
+  test('records a request opened with host, port and path', () async {
+    await withHook(
+      () => send(
+        (c) => c.post(server.address.host, server.port, '/a?b=1'),
+      ),
+    );
+
+    expect(platform.calls.single.url, url('/a?b=1'));
+    expect(platform.calls.single.method, 'POST');
+    expect(platform.calls.single.statusCode, 200);
+  });
+
+  test('records a package:http default client request', () async {
+    await withHook(() async {
+      final client = http.Client();
+      final response = await client.get(url('/http'));
+      client.close();
+      expect(response.body, 'ok');
+    });
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.url, url('/http'));
+    expect(platform.calls.single.statusCode, 200);
+  });
+
+  test('records a Dio default adapter request', () async {
+    await withHook(() async {
+      final dio = Dio();
+      final response = await dio.get<String>(url('/dio').toString());
+      dio.close();
+      expect(response.data, 'ok');
+    });
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.url, url('/dio'));
+    expect(platform.calls.single.statusCode, 200);
+  });
+
+  test('creates the client through the previous override', () async {
+    final previous = _PreviousOverrides();
+
+    await withHook(
+      () async {
+        await send((c) => c.getUrl(url('/')));
+      },
+      previous: previous,
+    );
+
+    expect(previous.created, 1);
+    expect(previous.proxyLookups, greaterThan(0));
+    expect(platform.calls, hasLength(1));
+  });
+
+  test('install twice wraps once', () async {
+    await withHook(() => send((c) => c.getUrl(url('/'))), installs: 2);
+
+    expect(platform.calls, hasLength(1));
+  });
+
+  test('install sets the global override once', () {
+    try {
+      PostHogHttpOverrides.install();
+      final installed = HttpOverrides.current;
+      PostHogHttpOverrides.install();
+
+      expect(installed, isA<PostHogHttpOverrides>());
+      expect(HttpOverrides.current, same(installed));
+    } finally {
+      HttpOverrides.global = globalBefore;
+    }
+  });
+
+  test('an override set after install replaces the hook', () async {
+    final hook = installedHook();
+
+    await HttpOverrides.runWithHttpOverrides(
+      () => HttpOverrides.runWithHttpOverrides(
+        () => send((c) => c.getUrl(url('/'))),
+        _PreviousOverrides(),
+      ),
+      hook,
+    );
+
+    expect(platform.calls, isEmpty);
+  });
+
+  test('connection refused records a null status and rethrows', () async {
+    final refused = url('/refused?x=1');
+    await server.close(force: true);
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+
+    await withHook(() async {
+      final client = HttpClient();
+      await expectLater(
+        client.get(refused.host, refused.port, '/refused?x=1'),
+        throwsA(isA<SocketException>()),
+      );
+      client.close();
+    });
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.url, refused);
+    expect(platform.calls.single.method, 'GET');
+    expect(platform.calls.single.statusCode, isNull);
+    expect(platform.calls.single.transferSize, isNull);
+  });
+
+  test('a failed open gives the caller the same error and stack trace',
+      () async {
+    final error = StateError('open failed');
+    final stackTrace = StackTrace.current;
+    Object? caught;
+    StackTrace? caughtTrace;
+
+    await withHook(
+      () async {
+        try {
+          await HttpClient().getUrl(url('/'));
+        } catch (e, st) {
+          caught = e;
+          caughtTrace = st;
+        }
+      },
+      previous: _FailingOverrides(error, stackTrace),
+    );
+
+    expect(caught, same(error));
+    expect(caughtTrace.toString(), stackTrace.toString());
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('records a 500 and keeps the body readable and unchanged', () async {
+    handler = (request) async {
+      request.response.statusCode = 500;
+      request.response.write('server error body');
+      await request.response.close();
+    };
+    late String body;
+
+    await withHook(() async {
+      final client = HttpClient();
+      final response = await (await client.getUrl(url('/'))).close();
+      body = await readBody(response);
+      client.close();
+    });
+
+    expect(body, 'server error body');
+    expect(platform.calls.single.statusCode, 500);
+  });
+
+  test('a throwing recorder does not break the request', () async {
+    platform.throwOnCapture = true;
+
+    final response = await withHook(() => send((c) => c.getUrl(url('/'))));
+
+    expect(response.statusCode, 200);
+    expect(platform.calls, isEmpty);
+  });
+
+  test('a throwing recorder does not replace the request error', () async {
+    platform.throwOnCapture = true;
+    final error = StateError('open failed');
+
+    await withHook(
+      () => expectLater(HttpClient().getUrl(url('/')), throwsA(same(error))),
+      previous: _FailingOverrides(error, StackTrace.current),
+    );
+  });
+
+  test('forwards request settings to the inner request', () async {
+    String? seenHeader;
+    handler = (request) async {
+      seenHeader = request.headers.value('x-test');
+      request.response.statusCode = 302;
+      request.response.headers.set('location', '/elsewhere');
+      await request.response.close();
+    };
+    late HttpClientResponse response;
+
+    await withHook(() async {
+      final client = HttpClient()..userAgent = 'test-agent';
+      expect(client.userAgent, 'test-agent');
+      final request = await client.getUrl(url('/'));
+      request
+        ..followRedirects = false
+        ..maxRedirects = 2
+        ..persistentConnection = false;
+      request.headers.set('x-test', 'yes');
+      expect(request.followRedirects, isFalse);
+      expect(request.maxRedirects, 2);
+      expect(request.persistentConnection, isFalse);
+      response = await request.close();
+      await readBody(response);
+      client.close();
+    });
+
+    expect(seenHeader, 'yes');
+    expect(response.statusCode, 302);
+    expect(platform.calls.single.statusCode, 302);
+  });
+
+  test('a followed redirect records one sample', () async {
+    handler = (request) async {
+      if (request.uri.path == '/from') {
+        await request.response.redirect(Uri.parse('/to'));
+      } else {
+        request.response.write('ok');
+        await request.response.close();
+      }
+    };
+
+    await withHook(() => send((c) => c.getUrl(url('/from'))));
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.url, url('/from'));
+    expect(platform.calls.single.statusCode, 200);
+  });
+
+  test('abort records one sample with a null status', () async {
+    await withHook(() async {
+      final client = HttpClient();
+      final request = await client.getUrl(url('/'));
+      request.abort();
+      await expectLater(request.done, throwsA(isA<HttpException>()));
+      await expectLater(request.close(), throwsA(isA<HttpException>()));
+      client.close();
+    });
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('awaiting both close and done records one sample', () async {
+    await withHook(() async {
+      final client = HttpClient();
+      final request = await client.getUrl(url('/'));
+      final response = await request.close();
+      expect(await request.done, same(response));
+      await readBody(response);
+      client.close();
+    });
+
+    expect(platform.calls, hasLength(1));
+  });
+
+  test('a request that is never sent adds no unhandled error', () async {
+    final errors = <Object>[];
+
+    await runZonedGuarded(
+      () => withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/'));
+        request.done.ignore();
+        client.close(force: true);
+      }),
+      (error, _) => errors.add(error),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(errors, isEmpty);
+  });
+
+  group('transferSize', () {
+    void respondWith(String body, {required bool knownLength}) {
+      handler = (request) async {
+        await request.drain<void>();
+        if (knownLength) {
+          request.response.contentLength = body.length;
+        } else {
+          request.response.headers.chunkedTransferEncoding = true;
+        }
+        request.response.write(body);
+        await request.response.close();
+      };
+    }
+
+    test('sums request and response content lengths', () async {
+      respondWith('x' * 30, knownLength: true);
+
+      await withHook(
+        () => send((c) async {
+          final request = await c.postUrl(url('/'));
+          request.contentLength = 12;
+          request.write('y' * 12);
+          return request;
+        }),
+      );
+
+      expect(platform.calls.single.transferSize, 42);
+    });
+
+    test('uses the response length when the request length is unknown',
+        () async {
+      respondWith('x' * 30, knownLength: true);
+
+      await withHook(
+        () => send((c) async {
+          final request = await c.postUrl(url('/'));
+          request.write('y' * 12);
+          return request;
+        }),
+      );
+
+      expect(platform.calls.single.transferSize, 30);
+    });
+
+    test('is null when both content lengths are unknown', () async {
+      respondWith('x' * 30, knownLength: false);
+
+      await withHook(
+        () => send((c) async {
+          final request = await c.postUrl(url('/'));
+          request.write('y' * 12);
+          return request;
+        }),
+      );
+
+      expect(platform.calls.single.transferSize, isNull);
+    });
+  });
+
+  test(
+      'documented behavior: hook plus PostHogHttpClient over the default '
+      'client records two samples', () async {
+    await withHook(() async {
+      final client = PostHogHttpClient();
+      await client.get(url('/'));
+      client.close();
+    });
+
+    expect(platform.calls, hasLength(2));
+  });
+}

@@ -46,6 +46,37 @@
                     "Client"
                 ],
                 "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_http.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": true,
+                        "name": "install",
+                        "parameters": [],
+                        "relativePath": "lib/src/posthog_http_overrides.dart",
+                        "returnTypeName": "void",
+                        "type": "method",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogHttpOverrides",
+                "relativePath": "lib/src/posthog_http_overrides.dart",
+                "superTypeNames": [
+                    "HttpOverrides",
+                    "Object"
+                ],
+                "typeParameterNames": []
             }
         ],
         "iosPlatformConstraints": null,
