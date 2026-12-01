@@ -18,7 +18,7 @@ final dio = Dio();
 dio.interceptors.add(PostHogDioInterceptor());
 ```
 
-Add the interceptor last. The measured time includes the interceptors that run after it.
+Add the interceptor last. Interceptors added after it run their request work inside the measured time.
 
 ## Notes
 

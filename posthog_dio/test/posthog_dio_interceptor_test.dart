@@ -41,11 +41,17 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
 }
 
 class _FakeAdapter implements HttpClientAdapter {
-  _FakeAdapter({this.status = 200, this.headers = const {}, this.error});
+  _FakeAdapter({
+    this.status = 200,
+    this.headers = const {},
+    this.error,
+    this.delay,
+  });
 
   final int status;
   final Map<String, List<String>> headers;
   final DioException Function(RequestOptions)? error;
+  final Duration? delay;
 
   @override
   Future<ResponseBody> fetch(
@@ -53,6 +59,8 @@ class _FakeAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    final wait = delay;
+    if (wait != null) await Future<void>.delayed(wait);
     final failure = error;
     if (failure != null) throw failure(options);
     return ResponseBody.fromString('ok', status, headers: headers);
@@ -105,7 +113,8 @@ void main() {
 
   test('records a 200 response', () async {
     final before = DateTime.now();
-    await newDio(_FakeAdapter()).get<Object?>('https://example.com/a?b=1');
+    await newDio(_FakeAdapter(delay: const Duration(milliseconds: 20)))
+        .get<Object?>('https://example.com/a?b=1');
     await _settle();
 
     expect(platform.calls, hasLength(1));
@@ -114,7 +123,7 @@ void main() {
     expect(call.method, 'GET');
     expect(call.statusCode, 200);
     expect(call.startTime.isBefore(before), isFalse);
-    expect(call.duration >= Duration.zero, isTrue);
+    expect(call.duration >= const Duration(milliseconds: 20), isTrue);
   });
 
   test('records a 404 through onError', () async {
@@ -199,6 +208,98 @@ void main() {
     await _settle();
 
     expect(platform.calls, isEmpty);
+  });
+
+  test('records nothing when the start is missing on the error path', () async {
+    final dio = Dio()..httpClientAdapter = _FakeAdapter(status: 500);
+    final interceptor = PostHogDioInterceptor();
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onError: (err, handler) {
+          interceptor.onError(err, handler);
+        },
+      ),
+    );
+
+    await expectLater(
+      dio.get<Object?>('https://example.com'),
+      throwsA(isA<DioException>()),
+    );
+    await _settle();
+
+    expect(platform.calls, isEmpty);
+  });
+
+  test('a throwing recorder does not break the error path', () async {
+    platform.throwOnCapture = true;
+    final marker = _Marker();
+
+    await expectLater(
+      newDio(_FakeAdapter(status: 404), [marker]).get<Object?>(
+        'https://example.com',
+      ),
+      throwsA(
+        isA<DioException>()
+            .having((e) => e.response?.statusCode, 'status', 404),
+      ),
+    );
+    await _settle();
+
+    expect(marker.errors, 1);
+    expect(platform.calls, isEmpty);
+  });
+
+  test('records a cancelled request with a null status', () async {
+    final token = CancelToken();
+    final dio = newDio(
+      _FakeAdapter(delay: const Duration(milliseconds: 50)),
+    );
+
+    final future = dio.get<Object?>('https://example.com', cancelToken: token);
+    final expectation = expectLater(
+      future,
+      throwsA(
+        isA<DioException>().having(
+          (e) => e.type,
+          'type',
+          DioExceptionType.cancel,
+        ),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    token.cancel();
+    await expectation;
+    await _settle();
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('does not fail a request with const extra', () async {
+    final response = await newDio(_FakeAdapter()).fetch<Object?>(
+      RequestOptions(
+        path: 'https://example.com',
+        extra: const {'k': 1},
+      ),
+    );
+
+    expect(response.statusCode, 200);
+  });
+
+  test('records once when a later interceptor throws in onResponse', () async {
+    final dio = newDio(_FakeAdapter(), [
+      InterceptorsWrapper(
+        onResponse: (response, handler) => throw StateError('x'),
+      ),
+    ]);
+
+    await expectLater(
+      dio.get<Object?>('https://example.com'),
+      throwsA(isA<DioException>()),
+    );
+    await _settle();
+
+    expect(platform.calls, hasLength(1));
   });
 
   group('transferSize', () {

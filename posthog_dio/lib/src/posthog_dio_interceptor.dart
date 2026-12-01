@@ -7,14 +7,16 @@ typedef _Start = ({DateTime time, Stopwatch stopwatch});
 
 /// Records Dio requests into PostHog session replay.
 ///
-/// Add it last: the measured time includes the interceptors that run after it.
+/// Add it last, so the request work of other interceptors is not part of the measured time.
 class PostHogDioInterceptor extends Interceptor {
   PostHogDioInterceptor();
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    options.extra[_startKey] =
-        (time: DateTime.now(), stopwatch: Stopwatch()..start());
+    try {
+      options.extra[_startKey] =
+          (time: DateTime.now(), stopwatch: Stopwatch()..start());
+    } catch (_) {}
     handler.next(options);
   }
 
@@ -34,7 +36,7 @@ class PostHogDioInterceptor extends Interceptor {
   void _record(RequestOptions options, Response<Object?>? response) {
     // Recording must never fail or delay the request.
     try {
-      final start = options.extra[_startKey];
+      final start = options.extra.remove(_startKey);
       if (start is! _Start) return;
       Posthog().captureNetworkRequest(
         url: options.uri,
