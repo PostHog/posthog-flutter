@@ -25,6 +25,8 @@ final client = PostHogHttpClient(inner: myClient);
 
 `close()` closes the inner client.
 
+The measured time covers everything `inner` does, such as retries or token refreshes in a wrapping client. Pass the plain network client as `inner` to time each attempt on its own.
+
 ## Notes
 
 - Full URLs are recorded, query strings included. Do not put secrets in query strings.
