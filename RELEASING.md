@@ -35,7 +35,7 @@ No release label is required. When the PR is merged to `main`, the release workf
    - Sync each version to the package's `pubspec.yaml`. For `posthog_flutter`, also sync iOS (`PostHogFlutterVersion.swift`), Android (`PostHogVersion.kt`) and the Dart version constant
    - Commit the version bumps to `main` in one commit
    - Push one git tag per bumped package
-5. Each tag push starts the [Publish to pub.dev](.github/workflows/publish-pub-dev.yml) workflow. It publishes that package to pub.dev and creates its GitHub release
+5. Each tag push starts the [Publish to pub.dev](.github/workflows/publish-pub-dev.yml) workflow. It publishes that package to pub.dev and creates its GitHub release, except for the first version of a new package (see [New package](#new-package))
 
 ### Manual Trigger
 
@@ -92,9 +92,10 @@ pub.dev cannot automate the first publish of a package. A package that is not on
 1. Merge the package directory with a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass. Add the `<name>-v[0-9]+.[0-9]+.[0-9]+*` tag pattern to the `on.push.tags` list in `publish-pub-dev.yml`. A test fails if a workspace package has no pattern.
 2. The release run tags `<name>-vX.Y.Z`. The pub.dev publish run sees that the package is not on pub.dev. It skips publishing and prints a notice.
 3. A person who is an admin of the `posthog.com` verified publisher publishes that first version by hand with `dart pub publish` from the tagged commit, because pub.dev cannot publish a new package straight to a verified publisher.
-4. The same person transfers the package to the `posthog.com` publisher on the package's Admin tab ("Transfer to Publisher"). This cannot be undone.
-5. A publisher admin enables automated publishing on the package's Admin tab. Set the repository to `PostHog/posthog-flutter` and the tag pattern to `<name>-v{{version}}`. If the `posthog_flutter` setting requires a GitHub environment, use the same one. After this, each tag push publishes the package.
-6. The first manual version must not depend on an unreleased `posthog_flutter`.
+4. The same person creates the GitHub release by hand, for example `gh release create <name>-vX.Y.Z --title <name>-vX.Y.Z --notes-file <file>`, where the file holds that version's section of the package's `CHANGELOG.md`. The publish run created none.
+5. The same person transfers the package to the `posthog.com` publisher on the package's Admin tab ("Transfer to Publisher"). This cannot be undone.
+6. A publisher admin enables automated publishing on the package's Admin tab. Set the repository to `PostHog/posthog-flutter` and the tag pattern to `<name>-v{{version}}`. If the `posthog_flutter` setting requires a GitHub environment, use the same one. After this, each tag push publishes the package.
+7. The first manual version must not depend on an unreleased `posthog_flutter`.
 
 ## Troubleshooting
 
