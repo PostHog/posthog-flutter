@@ -68,7 +68,7 @@ jobs:
         env:
           PACKAGE_NAME: ${{ steps.resolve.outputs.name }}
         run: |
-          STATUS=$(curl -s -o /dev/null -w '%{http_code}' "https://pub.dev/api/packages/$PACKAGE_NAME")
+          STATUS=$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o /dev/null -w '%{http_code}' "https://pub.dev/api/packages/$PACKAGE_NAME")
           case "$STATUS" in
             200)
               echo "exists=true" >> "$GITHUB_OUTPUT"
