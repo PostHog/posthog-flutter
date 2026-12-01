@@ -1328,26 +1328,29 @@ extension PosthogFlutterPlugin {
                 return
             }
 
-            var request: [String: Any] = [
-                "name": url,
-                "method": method,
-                "timestamp": startMs,
-                "duration": durationMs,
-                "initiatorType": "fetch",
-                "entryType": "resource",
-            ]
-            if let statusCode = (args["statusCode"] as? NSNumber)?.intValue {
-                request["responseStatus"] = statusCode
-            }
-            if let transferSize = (args["transferSize"] as? NSNumber)?.int64Value, transferSize > 0 {
-                request["transferSize"] = transferSize
-            }
+            let statusCode = (args["statusCode"] as? NSNumber)?.intValue
+            let transferSize = (args["transferSize"] as? NSNumber)?.int64Value
 
             dispatchQueue.async {
                 guard PostHogSDK.shared.isSessionReplayNetworkTimingEnabledRemotely(),
                       PostHogSDK.shared.isSessionReplayActive()
                 else {
                     return
+                }
+
+                var request: [String: Any] = [
+                    "name": url,
+                    "method": method,
+                    "timestamp": startMs,
+                    "duration": durationMs,
+                    "initiatorType": "fetch",
+                    "entryType": "resource",
+                ]
+                if let statusCode {
+                    request["responseStatus"] = statusCode
+                }
+                if let transferSize, transferSize > 0 {
+                    request["transferSize"] = transferSize
                 }
 
                 let snapshotData: [String: Any] = [

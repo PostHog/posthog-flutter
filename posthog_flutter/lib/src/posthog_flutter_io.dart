@@ -1331,21 +1331,17 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       return;
     }
 
-    try {
-      _invoke('sendNetworkEvent', {
-        'url': url.toString(),
-        'method': method,
-        if (statusCode != null) 'statusCode': statusCode,
-        'startTimestampMs': startTime.millisecondsSinceEpoch,
-        'durationMs': duration.inMilliseconds,
-        if (transferSize != null && transferSize > 0)
-          'transferSize': transferSize,
-      }).catchError((Object e) {
-        printIfDebug('Exception on captureNetworkRequest: $e');
-      });
-    } catch (e) {
+    _invoke('sendNetworkEvent', {
+      'url': url.toString(),
+      'method': method,
+      if (statusCode != null) 'statusCode': statusCode,
+      'startTimestampMs': startTime.millisecondsSinceEpoch,
+      'durationMs': duration.inMilliseconds,
+      if (transferSize != null && transferSize > 0)
+        'transferSize': transferSize,
+    }).catchError((Object e) {
       printIfDebug('Exception on captureNetworkRequest: $e');
-    }
+    });
   }
 
   @override

@@ -1370,15 +1370,11 @@ class Posthog {
 
   /// Records one network request into the session replay Network tab.
   ///
-  /// Nothing captures requests automatically: call this from a network adapter
-  /// or around your own HTTP client. [statusCode] is null when there was no
-  /// response, [startTime] is when the request began, and [transferSize] is the
-  /// bytes transferred, or null when unknown.
-  ///
-  /// The call is dropped when [PostHogSessionReplayConfig.captureNetworkTelemetry]
-  /// is false, when the project's "Capture network performance" replay setting
-  /// is off, or when session replay is not active. It never throws and does not
-  /// block the caller.
+  /// Call it from a network adapter or around your own HTTP client. Pass a null
+  /// [statusCode] when there was no response, and a null [transferSize] when
+  /// the size is unknown. Dropped when [PostHogSessionReplayConfig.captureNetworkTelemetry]
+  /// or the project's "Capture network performance" setting is off, or when
+  /// session replay is not active. Never throws and does not block the caller.
   ///
   /// **Web, Windows, Linux and macOS:** not supported, the call does nothing.
   void captureNetworkRequest({

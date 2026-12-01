@@ -749,16 +749,6 @@ class PosthogFlutterDesktop extends PosthogFlutterPlatformInterface {
   @override
   Future<bool> isSessionReplayActive() async => false;
 
-  @override
-  void captureNetworkRequest({
-    required Uri url,
-    required String method,
-    int? statusCode,
-    required DateTime startTime,
-    required Duration duration,
-    int? transferSize,
-  }) {}
-
   /// Builds [eventName] on [client] as it would be sent, with the
   /// properties and options the SDK adds, for the beforeSend callbacks.
   /// The SDK's properties come first, then the registered ones, then the

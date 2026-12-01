@@ -822,16 +822,6 @@ class PosthogFlutterWeb extends PosthogFlutterPlatformInterface {
   }
 
   @override
-  void captureNetworkRequest({
-    required Uri url,
-    required String method,
-    int? statusCode,
-    required DateTime startTime,
-    required Duration duration,
-    int? transferSize,
-  }) {}
-
-  @override
   Future<void> addExceptionStep(
     String message, {
     Map<String, Object>? properties,
