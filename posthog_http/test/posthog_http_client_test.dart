@@ -77,6 +77,7 @@ void main() {
   test('records a 200 response', () async {
     final before = DateTime.now();
     await clientReturning(200).get(Uri.parse('https://example.com/a?b=1'));
+    final after = DateTime.now();
 
     expect(platform.calls, hasLength(1));
     final call = platform.calls.single;
@@ -84,6 +85,7 @@ void main() {
     expect(call.method, 'GET');
     expect(call.statusCode, 200);
     expect(call.startTime.isBefore(before), isFalse);
+    expect(call.startTime.add(call.duration).isAfter(after), isFalse);
     expect(call.duration >= const Duration(milliseconds: 20), isTrue);
   });
 
