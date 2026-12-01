@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:posthog_dio/posthog_dio.dart';
+import 'package:posthog_http/posthog_http.dart';
 
 class NetworkScreen extends StatefulWidget {
   const NetworkScreen({super.key});
@@ -11,6 +13,7 @@ class NetworkScreen extends StatefulWidget {
 
 class _NetworkScreenState extends State<NetworkScreen> {
   final Dio _dio = Dio()..interceptors.add(PostHogDioInterceptor());
+  final http.Client _http = PostHogHttpClient();
   String _result = 'No request yet';
 
   Future<void> _dioGet(String url) async {
@@ -23,6 +26,24 @@ class _NetworkScreenState extends State<NetworkScreen> {
     }
     if (!mounted) return;
     setState(() => _result = result);
+  }
+
+  Future<void> _httpGet(String url) async {
+    String result;
+    try {
+      final response = await _http.get(Uri.parse(url));
+      result = 'http: ${response.statusCode}';
+    } on http.ClientException catch (e) {
+      result = 'http error: ${e.message}';
+    }
+    if (!mounted) return;
+    setState(() => _result = result);
+  }
+
+  @override
+  void dispose() {
+    _http.close();
+    super.dispose();
   }
 
   @override
@@ -45,6 +66,21 @@ class _NetworkScreenState extends State<NetworkScreen> {
             ElevatedButton(
               onPressed: () => _dioGet('http://localhost:1'),
               child: const Text('Dio connection error'),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () => _httpGet('https://httpbin.org/status/200'),
+              child: const Text('http 200'),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () => _httpGet('https://httpbin.org/status/500'),
+              child: const Text('http 500'),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () => _httpGet('http://localhost:1'),
+              child: const Text('http connection error'),
             ),
             const SizedBox(height: 16),
             Text(_result),
