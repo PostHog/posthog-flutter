@@ -34,6 +34,7 @@ dependencies:
   cupertino_icons: ^2.0.0
   webview_flutter: ^4.14.1
   google_maps_flutter: ^2.18.1
+  google_maps_flutter_ios_sdk9: ^2.19.1
 
 dev_dependencies:
   flutter_test:

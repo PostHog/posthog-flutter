@@ -87,9 +87,9 @@ jobs:
         if: matrix.language == 'swift'
         working-directory: ./example
         run: |
+          flutter config --enable-swift-package-manager
           flutter build ios --simulator --no-codesign --config-only
           cd ios
-          pod install
           xcodebuild -workspace Runner.xcworkspace -scheme Runner -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' build
 
       - name: Perform CodeQL Analysis
