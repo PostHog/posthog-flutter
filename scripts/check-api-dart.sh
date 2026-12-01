@@ -94,13 +94,13 @@ fi
 
 if [[ ! -f "$SNAPSHOT_FILE" ]]; then
   echo "Missing public API snapshot: $SNAPSHOT_FILE" >&2
-  echo "Run scripts/check-api-dart.sh --update to create it." >&2
+  echo "Run scripts/check-api-dart.sh --update $PACKAGE to create it." >&2
   exit 1
 fi
 
 if diff -u "$SNAPSHOT_FILE" "$GENERATED_API"; then
   echo "$PACKAGE public API snapshot is up to date."
 else
-  echo "$PACKAGE public API changed. Run scripts/check-api-dart.sh --update if intentional." >&2
+  echo "$PACKAGE public API changed. Run scripts/check-api-dart.sh --update $PACKAGE if intentional." >&2
   exit 1
 fi
