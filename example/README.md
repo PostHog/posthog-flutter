@@ -22,7 +22,7 @@ Uploading sourcemaps needs [hog](https://posthog.com/docs/cli/migrating), PostHo
 In GitHub Actions, install hog with the [PostHog/setup-hog](https://github.com/PostHog/setup-hog) action. The job can then upload with its OIDC token instead of a personal API key:
 
 1. Run `hog ci setup --scope error_tracking:write` once in the repository, and have an organization admin approve the request.
-2. Put the `host` and `projectId` that `hog ci setup` prints in `posthog.json`, or set `HOG_HOST` and `HOG_PROJECT_ID` in the job.
+2. Put the `host` and `projectId` that `hog ci setup` prints in `posthog.json`, or set `HOG_HOST` and `HOG_PROJECT_ID` in the job. A self-hosted PostHog needs `HOG_HOST` either way.
 3. Give the job `permissions: id-token: write`.
 
 ```bash
