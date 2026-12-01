@@ -95,8 +95,8 @@ class PosthogFlutterPlugin :
     private val builtEvents = mutableMapOf<String, Pair<PostHogEvent, Long>>()
 
     // Test seam: captures the built config even if setup() throws (mock Context in
-    // unit tests). postHogConfig is only published on success, so production readers
-    // never see an uninstalled config.
+    // unit tests). postHogConfig only tracks the config native accepted, so production
+    // readers never see a rejected one.
     @VisibleForTesting
     internal var lastBuiltConfig: PostHogAndroidConfig? = null
 
@@ -945,8 +945,12 @@ class PosthogFlutterPlugin :
 
         lastBuiltConfig = config
         PostHogAndroid.setup(applicationContext, config)
-        postHogConfig = config
-        cachedReplayIntegration = null
+        // Native ignores setup while an instance is active, so follow the config it actually holds.
+        val activeConfig = PostHog.getConfig<PostHogConfig>() as? PostHogAndroidConfig
+        if (activeConfig !== postHogConfig) {
+            postHogConfig = activeConfig
+            cachedReplayIntegration = null
+        }
         capturePushNotificationOpenedFromLaunchIntent()
     }
 
@@ -1099,7 +1103,8 @@ class PosthogFlutterPlugin :
 
     private var cachedReplayIntegration: PostHogReplayIntegration? = null
 
-    private fun replayIntegration(): PostHogReplayIntegration? {
+    @VisibleForTesting
+    internal fun replayIntegration(): PostHogReplayIntegration? {
         cachedReplayIntegration?.let { return it }
         return postHogConfig
             ?.integrations
