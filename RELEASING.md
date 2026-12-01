@@ -118,6 +118,10 @@ Alerts for the Release workflow reply to the approval thread in the release appr
 
 A pub.dev publish alert names the tag of the run that failed, so you can tell which package to re-run.
 
+### Partly pushed tags
+
+The release workflow pushes each tag on its own. If a later push fails, the release commit is already on `main`, so a re-run cannot recover. Find the release commit, the one titled `chore: release ... [version bump]`. For each tag that is missing, run `git tag -a <tag> -m <tag> <release-commit>` and then `git push origin <tag>`. Each push starts the publish run for that tag.
+
 ### Manual pub.dev publish (emergency only)
 
 In case of automation failure, you can manually publish a package from its directory. This example uses `posthog_flutter`:
