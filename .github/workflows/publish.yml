@@ -128,9 +128,14 @@ jobs:
         env:
           PACKAGES: ${{ steps.apply-changesets.outputs.packages }}
         run: |
+          ROWS=$(jq -r '.[] | [.version, .name] | @tsv' <<< "$PACKAGES")
+          if [ -z "$ROWS" ]; then
+            echo "::error::No package rows to sync."
+            exit 1
+          fi
           while IFS=$'\t' read -r version name; do
             ./scripts/bump-version.sh "$version" "$name"
-          done < <(jq -r '.[] | [.version, .name] | @tsv' <<< "$PACKAGES")
+          done <<< "$ROWS"
 
       - name: Check for version bump changes
         id: check-changes
