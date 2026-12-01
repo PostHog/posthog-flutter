@@ -313,32 +313,20 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
 
   final HttpClientRequest _inner;
   final _Sample _sample;
-  Future<HttpClientResponse>? _observed;
 
   Future<HttpClientResponse> _observe(Future<HttpClientResponse> future) {
-    if (!identical(future, _observed)) {
-      _observed = future;
-      // The handlers complete the derived future normally, so observing adds
-      // no unhandled error; the caller still gets the original future.
-      future.then(_recordResponse, onError: (Object _) => _recordFailure());
-    }
+    // The handlers complete the derived future normally, so observing adds
+    // no unhandled error; the caller still gets the original future.
+    future.then(_record, onError: (Object _) => _record());
     return future;
   }
 
-  void _recordResponse(HttpClientResponse response) {
+  void _record([HttpClientResponse? response]) {
     _sample.record(
       url: () => _inner.uri,
       method: _inner.method,
-      statusCode: response.statusCode,
-      transferSize: _transferSize(response.contentLength),
-    );
-  }
-
-  void _recordFailure() {
-    _sample.record(
-      url: () => _inner.uri,
-      method: _inner.method,
-      transferSize: _transferSize(-1),
+      statusCode: response?.statusCode,
+      transferSize: _transferSize(response?.contentLength ?? -1),
     );
   }
 
@@ -357,7 +345,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   @override
   void abort([Object? exception, StackTrace? stackTrace]) {
     _inner.abort(exception, stackTrace);
-    _recordFailure();
+    _record();
   }
 
   @override
