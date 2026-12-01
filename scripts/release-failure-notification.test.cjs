@@ -26,12 +26,19 @@ test('publish failure names the prefixed package tag', async () => {
     assert.match(payload.text, /\(tag `posthog_dio-v0\.1\.0`, attempt 1\)/);
 });
 
-test('publish failure names the core tag', async () => {
+test('core publish failure keeps the base text without a tag', async () => {
     const payload = await notify(
         { name: 'Publish to pub.dev', head_branch: '6.1.2', conclusion: 'failure' },
         [job('Publish to pub.dev', 'failure')],
     );
-    assert.match(payload.text, /\(tag `6\.1\.2`, attempt 1\)/);
+    assert.equal(
+        payload.text,
+        [
+            '❌ Publish to pub.dev workflow failed or was cancelled for `PostHog/posthog-flutter` (attempt 1).',
+            '• <https://example.test/job/Publish to pub.dev|Publish to pub.dev>: failure',
+            '<https://example.test/run/1|View release logs> (run: failure)',
+        ].join('\n'),
+    );
 });
 
 test('successful publish run sends nothing', async () => {

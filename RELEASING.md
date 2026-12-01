@@ -116,7 +116,7 @@ Job inspection retries transient GitHub API failures up to three times. If inspe
 
 Alerts for the Release workflow reply to the approval thread in the release approvals Slack channel. The release workflow preserves the thread timestamp in a run artifact for 30 days, independently of release approval. Failed-job reruns reuse the latest available thread from the same or an earlier attempt. If the timestamp is missing, invalid, or unavailable, or the failed run is a pub.dev publish, the alert falls back to a new channel message. The completion workflow must be present on the default branch to run.
 
-A pub.dev publish alert names the tag of the run that failed, so you can tell which package to re-run.
+A pub.dev publish alert for a package other than `posthog_flutter` names the tag of the run that failed, so you can tell which package to re-run. The `posthog_flutter` alert has no tag, as before.
 
 ### Partly pushed tags
 

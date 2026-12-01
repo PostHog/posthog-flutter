@@ -32,8 +32,8 @@ module.exports = async function releaseFailureNotification({ github, context, ch
     const run = context.payload.workflow_run;
     const threadTs = readThreadTimestamp(threadDirectory, run.run_attempt);
     const destination = { channel, ...(threadTs ? { thread_ts: threadTs } : {}) };
-    // A tag-push run keeps its tag in head_branch, so a pub.dev failure can name the package.
-    const attempt = run.name === publishJob && run.head_branch
+    // A tag-push run keeps its tag in head_branch. Only a prefixed tag names a non-core package.
+    const attempt = run.name === publishJob && /^[a-z]/.test(run.head_branch ?? '')
         ? `tag \`${run.head_branch}\`, attempt ${run.run_attempt}`
         : `attempt ${run.run_attempt}`;
     let jobs;
