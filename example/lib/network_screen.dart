@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:posthog_dio/posthog_dio.dart';
@@ -35,6 +38,23 @@ class _NetworkScreenState extends State<NetworkScreen> {
       result = 'http: ${response.statusCode}';
     } on http.ClientException catch (e) {
       result = 'http error: ${e.message}';
+    }
+    if (!mounted) return;
+    setState(() => _result = result);
+  }
+
+  Future<void> _ioGet(String url) async {
+    String result;
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      final response = await request.close();
+      await response.drain<void>();
+      result = 'dart:io: ${response.statusCode}';
+    } on IOException catch (e) {
+      result = 'dart:io error: $e';
+    } finally {
+      client.close();
     }
     if (!mounted) return;
     setState(() => _result = result);
@@ -82,6 +102,14 @@ class _NetworkScreenState extends State<NetworkScreen> {
               onPressed: () => _httpGet('http://localhost:1'),
               child: const Text('http connection error'),
             ),
+            const SizedBox(height: 8),
+            if (kIsWeb)
+              const Text('dart:io HttpClient: not on web')
+            else
+              ElevatedButton(
+                onPressed: () => _ioGet('https://httpbin.org/status/200'),
+                child: const Text('dart:io HttpClient 200'),
+              ),
             const SizedBox(height: 16),
             Text(_result),
           ],

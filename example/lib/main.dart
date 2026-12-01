@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:posthog_flutter_example/error_example.dart';
+import 'package:posthog_http/posthog_http.dart';
 
 import 'exception_steps_screen.dart';
 import 'masking_tests_screen.dart';
@@ -19,6 +20,10 @@ const kMaskAllPlatformViews = true;
 PostHogSessionReplayConfig? exampleReplayConfig;
 
 Future<void> main() async {
+  if (const bool.fromEnvironment('POSTHOG_HTTP_OVERRIDES')) {
+    PostHogHttpOverrides.install();
+  }
+
   final config = PostHogConfig(
     'phc_6lqCaCDCBEWdIGieihq5R2dZpPVbAUFISA75vFZow06',
   );
