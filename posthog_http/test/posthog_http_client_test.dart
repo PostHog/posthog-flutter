@@ -41,6 +41,8 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
   }
 }
 
+Never _failInnerSend() => throw http.ClientException('unreachable');
+
 class _ClosingClient extends http.BaseClient {
   bool closed = false;
 
@@ -110,6 +112,21 @@ void main() {
 
     expect(platform.calls, hasLength(1));
     expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('keeps the original stack trace of an inner error', () async {
+    final client = PostHogHttpClient(
+      inner: MockClient((_) async => _failInnerSend()),
+    );
+
+    StackTrace? trace;
+    try {
+      await client.get(Uri.parse('https://example.com'));
+    } on http.ClientException catch (_, st) {
+      trace = st;
+    }
+
+    expect(trace.toString(), contains('_failInnerSend'));
   });
 
   test('a throwing recorder does not break the request', () async {
