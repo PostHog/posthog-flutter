@@ -159,6 +159,30 @@ void main() {
       PosthogFlutterPlatformInterface.instance = PosthogFlutterIO();
     });
 
+    test('forwards every argument to the platform unchanged', () {
+      final platform = _RecordingPlatform();
+      PosthogFlutterPlatformInterface.instance = platform;
+      final url = Uri.parse('https://example.com/api?q=1');
+
+      Posthog().captureNetworkRequest(
+        url: url,
+        method: 'POST',
+        statusCode: 201,
+        startTime: start,
+        duration: const Duration(milliseconds: 250),
+        transferSize: 1024,
+      );
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.url, url);
+      expect(call.method, 'POST');
+      expect(call.statusCode, 201);
+      expect(call.startTime, start);
+      expect(call.duration, const Duration(milliseconds: 250));
+      expect(call.transferSize, 1024);
+    });
+
     test('does not throw when the platform throws', () {
       PosthogFlutterPlatformInterface.instance = _ThrowingPlatform();
 
@@ -173,6 +197,35 @@ void main() {
       );
     });
   });
+}
+
+class _NetworkCall {
+  _NetworkCall(this.url, this.method, this.statusCode, this.startTime,
+      this.duration, this.transferSize);
+
+  final Uri url;
+  final String method;
+  final int? statusCode;
+  final DateTime startTime;
+  final Duration duration;
+  final int? transferSize;
+}
+
+class _RecordingPlatform extends PosthogFlutterPlatformInterface {
+  final calls = <_NetworkCall>[];
+
+  @override
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {
+    calls.add(_NetworkCall(
+        url, method, statusCode, startTime, duration, transferSize));
+  }
 }
 
 class _ThrowingPlatform extends PosthogFlutterPlatformInterface {

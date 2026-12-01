@@ -731,6 +731,8 @@ class PostHogSessionReplayConfig {
   /// this off. Requests are not captured automatically: they need a network
   /// adapter package or a direct call to [Posthog.captureNetworkRequest].
   ///
+  /// This is a Dart-side gate and is not passed to the native SDK.
+  ///
   /// Default: true. Android and iOS only.
   var captureNetworkTelemetry = true;
 

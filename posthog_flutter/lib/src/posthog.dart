@@ -1376,6 +1376,10 @@ class Posthog {
   /// or the project's "Capture network performance" setting is off, or when
   /// session replay is not active. Never throws and does not block the caller.
   ///
+  /// The URL is recorded as given, query string included, so strip secrets
+  /// before passing it. Before remote config first loads, iOS drops requests
+  /// and Android records them.
+  ///
   /// **Web, Windows, Linux and macOS:** not supported, the call does nothing.
   void captureNetworkRequest({
     required Uri url,

@@ -48,6 +48,17 @@ internal class SnapshotSenderTest {
     }
 
     @Test
+    fun buildNetworkEventOnReplayClock_shiftsStartByTheClockOffset() {
+        val sender = SnapshotSender(currentTimeMillis = { 5_000L }, wallClockMillis = { 2_000L })
+
+        val event = sender.buildNetworkEventOnReplayClock("u", "GET", 200, 1_000L, 250L, null)
+
+        val request = (((event.data as Map<*, *>)["payload"] as Map<*, *>)["requests"] as List<*>).single() as Map<*, *>
+        assertEquals(4_000L, request["timestamp"])
+        assertEquals(4_250L, event.timestamp)
+    }
+
+    @Test
     fun buildNetworkEvent_omitsNullStatusAndUnknownTransferSize() {
         listOf(null, 0L).forEach { size ->
             val event = SnapshotSender().buildNetworkEvent("u", "POST", null, 1L, 2L, size)

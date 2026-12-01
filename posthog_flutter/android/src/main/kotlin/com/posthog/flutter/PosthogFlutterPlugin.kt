@@ -175,7 +175,15 @@ class PosthogFlutterPlugin :
     // config.dateProvider, which prefers the network-time clock on API 33+ and
     // can diverge from System.currentTimeMillis. Replay is ordered by
     // timestamp, so Flutter frames must use the same clock.
-    private val snapshotSender = SnapshotSender(::replayTimeMillis)
+    private val snapshotSender = SnapshotSender(currentTimeMillis = ::replayTimeMillis)
+
+    @VisibleForTesting
+    internal var networkCaptureGate: () -> Boolean = { isNetworkCaptureEnabled() }
+
+    @VisibleForTesting
+    internal var networkEventSender: (String, String, Int?, Long, Long, Long?) -> Unit = { url, method, status, start, duration, size ->
+        snapshotSender.sendNetworkEvent(url, method, status, start, duration, size)
+    }
 
     private fun replayTimeMillis(): Long = postHogConfig?.dateProvider?.currentTimeMillis() ?: System.currentTimeMillis()
 
@@ -602,10 +610,22 @@ class PosthogFlutterPlugin :
             val statusCode = call.argument<Number>("statusCode")?.toInt()
             val transferSize = call.argument<Number>("transferSize")?.toLong()
 
-            if (isNetworkCaptureEnabled()) {
-                snapshotSender.sendNetworkEvent(url, method, statusCode, startMs, durationMs, transferSize)
-            }
+            // Dart doesn't await the reply; the work runs on the snapshot executor so it
+            // stays ordered after queued meta and full-snapshot work.
             result.success(null)
+            try {
+                snapshotSendExecutor.execute {
+                    try {
+                        if (networkCaptureGate()) {
+                            networkEventSender(url, method, statusCode, startMs, durationMs, transferSize)
+                        }
+                    } catch (e: Throwable) {
+                        Log.w("PostHog", "Network request dropped: $e")
+                    }
+                }
+            } catch (e: RejectedExecutionException) {
+                Log.w("PostHog", "Network request dropped, executor is shut down: $e")
+            }
         } catch (e: Throwable) {
             result.error("PosthogFlutterException", e.localizedMessage, null)
         }

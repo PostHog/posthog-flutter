@@ -14,6 +14,7 @@ import com.posthog.internal.replay.capture
 internal const val DEFAULT_SCREENSHOT_COMPRESSION_QUALITY = 30
 
 class SnapshotSender(
+    private val wallClockMillis: () -> Long = { System.currentTimeMillis() },
     private val currentTimeMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     fun sendFullSnapshot(
@@ -94,7 +95,20 @@ class SnapshotSender(
         durationMs: Long,
         transferSize: Long?,
     ) {
-        listOf(buildNetworkEvent(url, method, statusCode, startTimestampMs, durationMs, transferSize)).capture()
+        listOf(buildNetworkEventOnReplayClock(url, method, statusCode, startTimestampMs, durationMs, transferSize)).capture()
+    }
+
+    // Dart stamps requests with the wall clock; frames use the replay clock.
+    internal fun buildNetworkEventOnReplayClock(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+    ): RRPluginEvent {
+        val shiftedStart = startTimestampMs + (currentTimeMillis() - wallClockMillis())
+        return buildNetworkEvent(url, method, statusCode, shiftedStart, durationMs, transferSize)
     }
 
     internal fun buildNetworkEvent(
