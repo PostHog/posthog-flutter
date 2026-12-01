@@ -1,0 +1,61 @@
+{
+    "missingEntryPoints": [],
+    "packageApi": {
+        "androidPlatformConstraints": null,
+        "executableDeclarations": [],
+        "fieldDeclarations": [],
+        "interfaceDeclarations": [
+            {
+                "entryPoints": [
+                    "posthog_dio.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [],
+                        "relativePath": "lib/src/posthog_dio_interceptor.dart",
+                        "returnTypeName": "PostHogDioInterceptor",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogDioInterceptor",
+                "relativePath": "lib/src/posthog_dio_interceptor.dart",
+                "superTypeNames": [
+                    "Interceptor",
+                    "Object"
+                ],
+                "typeParameterNames": []
+            }
+        ],
+        "iosPlatformConstraints": null,
+        "minSdkVersion": "3.6.0",
+        "packageDependencies": [
+            {
+                "packageName": "dio",
+                "packageVersion": "^5.0.0"
+            },
+            {
+                "packageName": "posthog_flutter",
+                "packageVersion": "^6.1.1"
+            }
+        ],
+        "packageName": "posthog_dio",
+        "packageVersion": "<version>",
+        "sdkType": "flutter",
+        "semantics": [
+            "containsPlatformConstraints"
+        ],
+        "typeAliasDeclarations": []
+    },
+    "version": 3
+}

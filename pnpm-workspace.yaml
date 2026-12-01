@@ -1,4 +1,5 @@
 packages:
   - posthog_flutter
+  - posthog_dio
 
 minimumReleaseAge: 10080
