@@ -1,0 +1,35 @@
+# posthog_http
+
+An [http](https://pub.dev/packages/http) client that records HTTP requests into [PostHog](https://posthog.com) session replay, so they show up in the Network tab of a recording.
+
+## Install
+
+```bash
+flutter pub add posthog_http
+```
+
+## Usage
+
+```dart
+import 'package:posthog_http/posthog_http.dart';
+
+final client = PostHogHttpClient();
+final response = await client.get(Uri.parse('https://example.com'));
+```
+
+Use `PostHogHttpClient` for the requests you want recorded. Requests sent through other clients are not recorded. To wrap a client you already have, pass it as `inner`:
+
+```dart
+final client = PostHogHttpClient(inner: myClient);
+```
+
+`close()` closes the inner client.
+
+## Notes
+
+- Full URLs are recorded, query strings included. Do not put secrets in query strings.
+- Headers and bodies are not recorded.
+- The recorded duration ends when the response headers arrive.
+- Session replay must be enabled in your PostHog setup.
+- The "Capture network performance" setting must be on in your PostHog project settings.
+- Android and iOS only. On other platforms the call does nothing.

@@ -1,0 +1,175 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+import 'package:posthog_http/posthog_http.dart';
+
+typedef _Call = ({
+  Uri url,
+  String method,
+  int? statusCode,
+  DateTime startTime,
+  Duration duration,
+  int? transferSize,
+});
+
+class _FakePlatform extends PosthogFlutterPlatformInterface {
+  final List<_Call> calls = [];
+  bool throwOnCapture = false;
+
+  @override
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {
+    if (throwOnCapture) throw StateError('recorder failure');
+    calls.add((
+      url: url,
+      method: method,
+      statusCode: statusCode,
+      startTime: startTime,
+      duration: duration,
+      transferSize: transferSize,
+    ));
+  }
+}
+
+class _ClosingClient extends http.BaseClient {
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      throw UnimplementedError();
+
+  @override
+  void close() => closed = true;
+}
+
+void main() {
+  late _FakePlatform platform;
+  late PosthogFlutterPlatformInterface previous;
+
+  setUp(() {
+    previous = PosthogFlutterPlatformInterface.instance;
+    platform = _FakePlatform();
+    PosthogFlutterPlatformInterface.instance = platform;
+  });
+
+  tearDown(() {
+    PosthogFlutterPlatformInterface.instance = previous;
+  });
+
+  PostHogHttpClient clientReturning(int status, {String body = 'ok'}) =>
+      PostHogHttpClient(
+        inner: MockClient((_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return http.Response(body, status);
+        }),
+      );
+
+  test('records a 200 response', () async {
+    final before = DateTime.now();
+    await clientReturning(200).get(Uri.parse('https://example.com/a?b=1'));
+
+    expect(platform.calls, hasLength(1));
+    final call = platform.calls.single;
+    expect(call.url, Uri.parse('https://example.com/a?b=1'));
+    expect(call.method, 'GET');
+    expect(call.statusCode, 200);
+    expect(call.startTime.isBefore(before), isFalse);
+    expect(call.duration >= const Duration(milliseconds: 20), isTrue);
+  });
+
+  test('records a 500 response', () async {
+    final response =
+        await clientReturning(500).post(Uri.parse('https://example.com'));
+
+    expect(response.statusCode, 500);
+    expect(platform.calls.single.statusCode, 500);
+    expect(platform.calls.single.method, 'POST');
+  });
+
+  test('records a client exception with a null status and rethrows it',
+      () async {
+    final error = http.ClientException('unreachable');
+    final client = PostHogHttpClient(inner: MockClient((_) => throw error));
+
+    await expectLater(
+      client.get(Uri.parse('https://example.com')),
+      throwsA(same(error)),
+    );
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('a throwing recorder does not break the request', () async {
+    platform.throwOnCapture = true;
+
+    final response =
+        await clientReturning(200).get(Uri.parse('https://example.com'));
+
+    expect(response.statusCode, 200);
+    expect(platform.calls, isEmpty);
+  });
+
+  test('a throwing recorder does not replace the request error', () async {
+    platform.throwOnCapture = true;
+    final error = http.ClientException('unreachable');
+    final client = PostHogHttpClient(inner: MockClient((_) => throw error));
+
+    await expectLater(
+      client.get(Uri.parse('https://example.com')),
+      throwsA(same(error)),
+    );
+  });
+
+  test('keeps the response body readable and unchanged', () async {
+    final response = await clientReturning(200, body: 'hello body')
+        .get(Uri.parse('https://example.com'));
+
+    expect(response.body, 'hello body');
+  });
+
+  group('transferSize', () {
+    test('sums request and response content lengths', () async {
+      await clientReturning(200, body: 'x' * 30).post(
+        Uri.parse('https://example.com'),
+        body: 'y' * 12,
+      );
+
+      expect(platform.calls.single.transferSize, 42);
+    });
+
+    test('is null when both content lengths are unknown', () async {
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            Stream.value(utf8.encode('ok')),
+            200,
+          ),
+        ),
+      );
+      final request = http.StreamedRequest('GET', Uri.parse('https://e.com'));
+      final sent = client.send(request);
+      request.sink.close();
+      await sent;
+
+      expect(platform.calls.single.transferSize, isNull);
+    });
+  });
+
+  test('close closes the inner client', () {
+    final inner = _ClosingClient();
+    PostHogHttpClient(inner: inner).close();
+
+    expect(inner.closed, isTrue);
+  });
+}
