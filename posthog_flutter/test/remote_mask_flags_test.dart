@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -6,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:posthog_flutter/src/posthog_flutter_io.dart';
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+import 'package:posthog_flutter/src/posthog_internal_events.dart';
+import 'package:posthog_flutter/src/posthog_widget.dart';
 import 'package:posthog_flutter/src/replay/mask/posthog_mask_controller.dart';
 import 'package:posthog_flutter/src/replay/native_communicator.dart';
 import 'package:posthog_flutter/src/replay/screenshot/screenshot_capturer.dart';
@@ -351,6 +354,152 @@ void main() {
       }
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(milliseconds: 1));
+    });
+
+    group('on a screen that never repaints', () {
+      late List<MethodCall> calls;
+
+      Iterable<MethodCall> callsTo(String method) =>
+          calls.where((c) => c.method == method);
+
+      Future<void> startStaticScreen(
+        WidgetTester tester, {
+        bool nativeMasksTexts = false,
+        bool captureNativeScreens = false,
+      }) async {
+        calls = [];
+        nativeState = {...nativeState, 'maskAllTexts': nativeMasksTexts};
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'getSessionReplayState') return nativeState;
+          return null;
+        });
+        final config = PostHogConfig('test_project_token')
+          ..sessionReplay = true
+          ..sessionReplayConfig.maskAllTexts = false
+          ..sessionReplayConfig.maskAllImages = false
+          ..sessionReplayConfig.captureNativeScreens = captureNativeScreens;
+        await Posthog().setup(config);
+        await tester.pumpWidget(Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 100,
+            height: 100,
+            child: PostHogWidget(
+              child: const ColoredBox(color: Color(0xFF00FF00)),
+            ),
+          ),
+        ));
+        await settleUntil(tester, () => callsTo('sendFullSnapshot').isNotEmpty);
+        expect(callsTo('sendFullSnapshot'), isNotEmpty);
+        calls.clear();
+      }
+
+      Future<void> idleTicks(WidgetTester tester, int count) async {
+        for (var i = 0; i < count; i++) {
+          await tester.pump(const Duration(seconds: 1));
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)));
+        }
+      }
+
+      Future<void> unmount(WidgetTester tester) async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+
+      testWidgets('a flag turning on later records a fresh frame',
+          (tester) async {
+        await startStaticScreen(tester);
+
+        nativeState = {...nativeState, 'maskAllTexts': true};
+        await idleTicks(tester, 3);
+        await settleUntil(tester, () => callsTo('sendFullSnapshot').isNotEmpty);
+
+        expect(callsTo('getSessionReplayState'), isNotEmpty);
+        expect(controller.maskAllTexts, isTrue);
+        expect(callsTo('sendMetaEvent'), hasLength(1));
+        expect(callsTo('sendFullSnapshot'), hasLength(1));
+        final methods = calls.map((c) => c.method).toList();
+        expect(methods.indexOf('sendMetaEvent'),
+            lessThan(methods.indexOf('sendFullSnapshot')));
+        await unmount(tester);
+      });
+
+      testWidgets('unchanged flags poll without recording a frame',
+          (tester) async {
+        await startStaticScreen(tester);
+
+        await idleTicks(tester, 5);
+
+        expect(callsTo('getSessionReplayState'), isNotEmpty);
+        expect(callsTo('getSessionReplayState').length, lessThanOrEqualTo(5));
+        expect(callsTo('sendMetaEvent'), isEmpty);
+        expect(callsTo('sendFullSnapshot'), isEmpty);
+        await unmount(tester);
+      });
+
+      testWidgets('a native occlusion episode stops the mask poll',
+          (tester) async {
+        await startStaticScreen(tester, captureNativeScreens: true);
+        final state =
+            tester.state<PostHogWidgetState>(find.byType(PostHogWidget));
+        addTearDown(() {
+          PostHogInternalEvents.nativeOcclusionActive = false;
+          PostHogInternalEvents.nativeOcclusionEpisode = 0;
+          PostHogInternalEvents.nativeBridgeFailed = false;
+        });
+
+        PostHogInternalEvents.nativeOcclusionActive = true;
+        PostHogInternalEvents.nativeOcclusionEpisode = 1;
+        PostHogInternalEvents.nativeOcclusionEvent.value++;
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 300)));
+        await tester.pump();
+        expect(state.debugFlutterCaptureSuppressed, isTrue);
+        calls.clear();
+
+        nativeState = {...nativeState, 'maskAllTexts': true};
+        await idleTicks(tester, 4);
+
+        expect(callsTo('getSessionReplayState'), isEmpty);
+        expect(callsTo('sendFullSnapshot'), isEmpty);
+        expect(controller.maskAllTexts, isFalse);
+        await unmount(tester);
+      });
+
+      testWidgets('a slow native poll is not overlapped by later ticks',
+          (tester) async {
+        await startStaticScreen(tester);
+        final pending = Completer<Map<String, Object?>>();
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'getSessionReplayState') return pending.future;
+          return null;
+        });
+
+        await idleTicks(tester, 4);
+        expect(callsTo('getSessionReplayState'), hasLength(1));
+
+        pending.complete(nativeState);
+        await idleTicks(tester, 1);
+        expect(callsTo('getSessionReplayState').length, greaterThan(1));
+        await unmount(tester);
+      });
+
+      testWidgets('a flag turning off does not record a frame', (tester) async {
+        await startStaticScreen(tester, nativeMasksTexts: true);
+        expect(controller.maskAllTexts, isTrue);
+
+        nativeState = {...nativeState, 'maskAllTexts': false};
+        await idleTicks(tester, 5);
+
+        expect(callsTo('getSessionReplayState'), isNotEmpty);
+        expect(controller.maskAllTexts, isFalse);
+        expect(callsTo('sendMetaEvent'), isEmpty);
+        expect(callsTo('sendFullSnapshot'), isEmpty);
+        await unmount(tester);
+      });
     });
   });
 }

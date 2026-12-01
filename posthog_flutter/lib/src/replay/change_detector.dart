@@ -42,6 +42,13 @@ class ChangeDetector with WidgetsBindingObserver {
   /// foreground, so the owner can defer the sample past a capture in flight.
   final VoidCallback? onResumed;
 
+  /// Called on a poll tick that forces no frame when [onChange] has not run
+  /// since the previous tick. A static screen renders no frame, so this is the
+  /// owner's only chance to notice state that changes without a repaint.
+  final VoidCallback? onIdleTick;
+
+  bool _changedSinceLastTick = false;
+
   bool get isRunning => _isRunning;
 
   /// Creates a [ChangeDetector] with the given [onChange] callback.
@@ -51,6 +58,7 @@ class ChangeDetector with WidgetsBindingObserver {
     this.onChange, {
     this.interval = const Duration(seconds: 1),
     this.onResumed,
+    this.onIdleTick,
   });
 
   /// Starts the change detection process.
@@ -81,7 +89,12 @@ class ChangeDetector with WidgetsBindingObserver {
       if (forceFrame) {
         _forcedTicksLeft--;
       }
+      final idle = !forceFrame && !_changedSinceLastTick;
+      _changedSinceLastTick = false;
       _scheduleFrameCallback(forceFrame: forceFrame);
+      if (idle) {
+        onIdleTick?.call();
+      }
     });
   }
 
@@ -141,6 +154,7 @@ class ChangeDetector with WidgetsBindingObserver {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_isRunning && isAppInForeground) {
+        _changedSinceLastTick = true;
         onChange();
       }
     });
