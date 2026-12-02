@@ -33,8 +33,9 @@ class _OpenTextQuestionState extends State<OpenTextQuestion> {
   String? _response;
 
   bool get _canSubmit {
-    if (widget.optional) return true;
-    return _response?.isNotEmpty == true;
+    final response = _response;
+    if (response == null) return false;
+    return widget.optional ? response.trim().isNotEmpty : response.isNotEmpty;
   }
 
   @override
@@ -102,6 +103,11 @@ class _OpenTextQuestionState extends State<OpenTextQuestion> {
               appearance: widget.appearance,
               enabled: _canSubmit,
             ),
+            if (widget.optional)
+              SurveySkipButton(
+                onPressed: () => widget.onSubmit(''),
+                appearance: widget.appearance,
+              ),
           ],
         );
       },

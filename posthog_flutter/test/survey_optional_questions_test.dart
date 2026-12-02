@@ -39,19 +39,19 @@ Future<List<Object?>> pumpQuestion(
 }
 
 void main() {
-  testWidgets('optional open text can be submitted empty with its button label',
+  testWidgets('optional open text skip submits empty with its own label',
       (tester) async {
     final responses = await pumpQuestion(tester, {
       'type': 'open',
       'question': 'Anything else?',
       'isOptional': true,
-      'buttonText': 'Skip',
+      'buttonText': 'Send it',
     });
 
     final button = tester.widget<ElevatedButton>(
-      find.widgetWithText(ElevatedButton, 'Skip'),
+      find.widgetWithText(ElevatedButton, 'Send it'),
     );
-    expect(button.onPressed, isNotNull);
+    expect(button.onPressed, isNull);
 
     await tester.tap(find.text('Skip'));
     await tester.pumpAndSettle();
@@ -59,7 +59,7 @@ void main() {
     expect(responses, ['']);
   });
 
-  testWidgets('optional rating can be submitted with no selection',
+  testWidgets('optional rating skip submits null with no selection',
       (tester) async {
     final responses = await pumpQuestion(tester, {
       'type': 'rating',
@@ -76,9 +76,9 @@ void main() {
     final button = tester.widget<ElevatedButton>(
       find.widgetWithText(ElevatedButton, 'Next'),
     );
-    expect(button.onPressed, isNotNull);
+    expect(button.onPressed, isNull);
 
-    await tester.tap(find.text('Next'));
+    await tester.tap(find.text('Skip'));
     await tester.pumpAndSettle();
 
     expect(responses, [null]);
