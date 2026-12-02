@@ -201,11 +201,20 @@ class ScreenshotCapturer {
   /// uncovered Flutter tree instead of the cover), the second must not survive
   /// the reset that ended its recording.
   bool sessionStillCurrent(ImageInfo imageInfo) =>
+      _sameSession(imageInfo) && !_maskEpochStale(imageInfo);
+
+  /// True when the frame is stale only because the mask epoch moved, so the
+  /// caller owes a replacement frame.
+  bool maskEpochOnlyStale(ImageInfo imageInfo) =>
+      _sameSession(imageInfo) && _maskEpochStale(imageInfo);
+
+  bool _sameSession(ImageInfo imageInfo) =>
       imageInfo.generation == _sessionGeneration &&
-      (imageInfo.sessionId == null ||
-          _replaySessionId == imageInfo.sessionId) &&
-      (imageInfo.maskEpoch == null ||
-          imageInfo.maskEpoch == PostHogMaskController.instance.maskEpoch);
+      (imageInfo.sessionId == null || _replaySessionId == imageInfo.sessionId);
+
+  bool _maskEpochStale(ImageInfo imageInfo) =>
+      imageInfo.maskEpoch != null &&
+      imageInfo.maskEpoch != PostHogMaskController.instance.maskEpoch;
 
   /// Called when an occlusion episode ends: invalidates the dedup hashes (else
   /// the first Flutter frame matches the placeholder/bridged hash and freezes

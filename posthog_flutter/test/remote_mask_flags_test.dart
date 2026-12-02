@@ -192,6 +192,60 @@ void main() {
       );
     });
 
+    test('maskEpochOnlyStale is true for a same-session frame after a bump',
+        () async {
+      await capturer.captureScreenshot();
+      final older = frame(maskEpoch: controller.maskEpoch);
+      expect(capturer.maskEpochOnlyStale(older), isFalse);
+
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      await capturer.captureScreenshot();
+
+      expect(capturer.maskEpochOnlyStale(older), isTrue);
+      expect(
+        capturer.maskEpochOnlyStale(frame(maskEpoch: controller.maskEpoch)),
+        isFalse,
+      );
+    });
+
+    test('maskEpochOnlyStale is false for a frame with a null epoch', () async {
+      final placeholder = frame();
+      nativeState = {...nativeState, 'maskAllImages': true};
+      await capturer.captureScreenshot();
+
+      expect(capturer.maskEpochOnlyStale(placeholder), isFalse);
+    });
+
+    test('maskEpochOnlyStale is false for a frame from an older generation',
+        () async {
+      await capturer.captureScreenshot();
+      final older = frame(maskEpoch: controller.maskEpoch);
+
+      nativeState = {...nativeState, 'maskAllTexts': true};
+      await capturer.captureScreenshot();
+      capturer.resetSessionStateIfNeeded(null, force: true);
+
+      expect(controller.maskEpoch, isNot(older.maskEpoch));
+      expect(capturer.maskEpochOnlyStale(older), isFalse);
+    });
+
+    test('maskEpochOnlyStale is false for a frame from another replay session',
+        () async {
+      await capturer.captureScreenshot();
+      final older = frame(maskEpoch: controller.maskEpoch);
+
+      nativeState = {
+        ...nativeState,
+        'sessionId': 'session-b',
+        'maskAllTexts': true,
+      };
+      await capturer.captureScreenshot();
+
+      expect(capturer.debugReplaySessionId, 'session-b');
+      expect(controller.maskEpoch, isNot(older.maskEpoch));
+      expect(capturer.maskEpochOnlyStale(older), isFalse);
+    });
+
     test('an unchanged or looser flag does not bump the epoch', () async {
       nativeState = {...nativeState, 'maskAllTexts': true};
       await capturer.captureScreenshot();
@@ -358,6 +412,7 @@ void main() {
 
     group('on a screen that never repaints', () {
       late List<MethodCall> calls;
+      late PostHogConfig startedConfig;
 
       Iterable<MethodCall> callsTo(String method) =>
           calls.where((c) => c.method == method);
@@ -366,12 +421,14 @@ void main() {
         WidgetTester tester, {
         bool nativeMasksTexts = false,
         bool captureNativeScreens = false,
+        Completer<void>? metaGate,
       }) async {
         calls = [];
         nativeState = {...nativeState, 'maskAllTexts': nativeMasksTexts};
         messenger.setMockMethodCallHandler(channel, (call) async {
           calls.add(call);
           if (call.method == 'getSessionReplayState') return nativeState;
+          if (call.method == 'sendMetaEvent') await metaGate?.future;
           return null;
         });
         final config = PostHogConfig('test_project_token')
@@ -379,6 +436,7 @@ void main() {
           ..sessionReplayConfig.maskAllTexts = false
           ..sessionReplayConfig.maskAllImages = false
           ..sessionReplayConfig.captureNativeScreens = captureNativeScreens;
+        startedConfig = config;
         await Posthog().setup(config);
         await tester.pumpWidget(Align(
           alignment: Alignment.topLeft,
@@ -390,6 +448,10 @@ void main() {
             ),
           ),
         ));
+        if (metaGate != null) {
+          await settleUntil(tester, () => callsTo('sendMetaEvent').isNotEmpty);
+          return;
+        }
         await settleUntil(tester, () => callsTo('sendFullSnapshot').isNotEmpty);
         expect(callsTo('sendFullSnapshot'), isNotEmpty);
         calls.clear();
@@ -484,6 +546,42 @@ void main() {
         pending.complete(nativeState);
         await idleTicks(tester, 1);
         expect(callsTo('getSessionReplayState').length, greaterThan(1));
+        await unmount(tester);
+      });
+
+      testWidgets('a repeated setup mid-capture still records a static screen',
+          (tester) async {
+        final metaGate = Completer<void>();
+        await startStaticScreen(tester, metaGate: metaGate);
+        expect(callsTo('sendFullSnapshot'), isEmpty);
+
+        await Posthog().setup(startedConfig);
+        metaGate.complete();
+        await idleTicks(tester, 8);
+
+        expect(callsTo('sendMetaEvent').length, greaterThanOrEqualTo(2));
+        expect(callsTo('sendFullSnapshot'), isNotEmpty);
+        await unmount(tester);
+      });
+
+      testWidgets(
+          'a repeated setup during a changed occlusion episode does not resample',
+          (tester) async {
+        final metaGate = Completer<void>();
+        await startStaticScreen(tester, metaGate: metaGate);
+        addTearDown(() {
+          PostHogInternalEvents.nativeOcclusionActive = false;
+          PostHogInternalEvents.nativeOcclusionEpisode = 0;
+        });
+
+        await Posthog().setup(startedConfig);
+        PostHogInternalEvents.nativeOcclusionActive = true;
+        PostHogInternalEvents.nativeOcclusionEpisode = 1;
+        metaGate.complete();
+        await idleTicks(tester, 8);
+
+        expect(callsTo('sendMetaEvent'), hasLength(1));
+        expect(callsTo('sendFullSnapshot'), isEmpty);
         await unmount(tester);
       });
 

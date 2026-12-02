@@ -313,6 +313,12 @@ class PostHogWidgetState extends State<PostHogWidget> {
         // Keyed on delivery: a frame dropped for belonging to the world it
         // started in must not cancel the retries covering what replaced it.
         _changeDetector?.cancelForcedTicks();
+      } else if (!_disposed &&
+          PostHogInternalEvents.episodeStillCurrent(episode,
+              occluded: occluded) &&
+          (_screenshotCapturer?.maskEpochOnlyStale(imageInfo) ?? false)) {
+        // A static screen never repaints, so nothing else would replace it.
+        _ensureSampleLands();
       }
     } finally {
       _isCapturing = false;
