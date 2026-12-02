@@ -3604,6 +3604,9 @@ Default: true. `PostHogUnmaskWidget` can reveal known-safe Flutter images;
 it overrides explicit masks within the same subtree too. Flutter web
 requires canvas masking to be enabled as described in maskAllTexts.
 
+On iOS and Android, the project's session replay settings can also turn
+this on, never off.
+
 Does not mask images drawn by CustomPainter. Enable maskCustomPaint or
 wrap sensitive custom-painted widgets in PostHogMaskWidget to mask them.
 
@@ -3641,6 +3644,9 @@ bool maskAllTexts
 Enable masking of all text and text input fields.
 Default: true. Wrap known-safe Flutter content in `PostHogUnmaskWidget`
 to reveal it without disabling masking globally.
+
+On iOS and Android, the project's session replay settings can also turn
+this on, never off.
 
 Sensitive Flutter inputs stay masked regardless of this flag, explicit
 masks, or unmask widgets. This includes `obscureText`, password, email,
