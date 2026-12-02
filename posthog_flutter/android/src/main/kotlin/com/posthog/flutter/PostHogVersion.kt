@@ -1,3 +1,3 @@
 package com.posthog.flutter
 
-internal val postHogVersion = "6.2.0"
+internal val postHogVersion = "6.3.0"
