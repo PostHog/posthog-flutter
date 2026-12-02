@@ -95,8 +95,8 @@ class PosthogFlutterPlugin :
     private val builtEvents = mutableMapOf<String, Pair<PostHogEvent, Long>>()
 
     // Test seam: captures the built config even if setup() throws (mock Context in
-    // unit tests). postHogConfig is only published on success, so production readers
-    // never see an uninstalled config.
+    // unit tests). postHogConfig only tracks the config native accepted, so production
+    // readers never see a rejected one.
     @VisibleForTesting
     internal var lastBuiltConfig: PostHogAndroidConfig? = null
 
@@ -527,12 +527,26 @@ class PosthogFlutterPlugin :
     // peekSessionId(), not getSessionId(): the expiring accessor would rotate the
     // session from this read, moving where the idle and maximum-duration bounds
     // are applied. The send still resolves an expiring id, as it always has.
-    private fun getSessionReplayState(): Map<String, Any?> =
-        mapOf(
-            "isActive" to isSessionReplayActive(),
-            "sessionId" to PostHogSessionManager.peekSessionId()?.toString(),
-            "secure" to isWindowSecure(),
-        )
+    private fun getSessionReplayState(): Map<String, Any?> {
+        val state =
+            mutableMapOf<String, Any?>(
+                "isActive" to isSessionReplayActive(),
+                "sessionId" to PostHogSessionManager.peekSessionId()?.toString(),
+                "secure" to isWindowSecure(),
+            )
+        resolvedMaskFlags()?.let { (maskAllTexts, maskAllImages) ->
+            state["maskAllTexts"] = maskAllTexts
+            state["maskAllImages"] = maskAllImages
+        }
+        return state
+    }
+
+    @VisibleForTesting
+    internal var resolvedMaskFlags: () -> Pair<Boolean, Boolean>? = ::resolvedMaskFlagsFromIntegration
+
+    @OptIn(PostHogInternalReplayApi::class)
+    private fun resolvedMaskFlagsFromIntegration(): Pair<Boolean, Boolean>? =
+        replayIntegration()?.let { it.resolvedMaskAllTextInputs() to it.resolvedMaskAllImages() }
 
     private fun isWindowSecure(): Boolean = ((activity?.window?.attributes?.flags ?: 0) and FLAG_SECURE) != 0
 
@@ -738,17 +752,17 @@ class PosthogFlutterPlugin :
                             "rgb565" -> PostHogScreenshotColorMode.RGB_565
                             else -> PostHogScreenshotColorMode.ARGB_8888
                         }
+                    // Unconditional: only bridged captures read these, so a
+                    // runtime bridge toggle honors them.
+                    (replayConfig["maskAllTexts"] as? Boolean)?.let {
+                        this.sessionReplayConfig.maskAllTextInputs = it
+                    }
+                    (replayConfig["maskAllImages"] as? Boolean)?.let {
+                        this.sessionReplayConfig.maskAllImages = it
+                    }
                     if (sessionReplay) {
                         val captureNativeScreens =
                             replayConfig["captureNativeScreens"] as? Boolean ?: false
-                        // Unconditional: only bridged captures read these, so a
-                        // runtime bridge toggle honors them.
-                        (replayConfig["maskAllTexts"] as? Boolean)?.let {
-                            this.sessionReplayConfig.maskAllTextInputs = it
-                        }
-                        (replayConfig["maskAllImages"] as? Boolean)?.let {
-                            this.sessionReplayConfig.maskAllImages = it
-                        }
                         if (captureNativeScreens) {
                             mainHandler.post { startOcclusionDetector() }
                         } else {
@@ -931,8 +945,12 @@ class PosthogFlutterPlugin :
 
         lastBuiltConfig = config
         PostHogAndroid.setup(applicationContext, config)
-        postHogConfig = config
-        cachedReplayIntegration = null
+        // Native ignores setup while an instance is active, so follow the config it actually holds.
+        val activeConfig = PostHog.getConfig<PostHogConfig>() as? PostHogAndroidConfig
+        if (activeConfig !== postHogConfig) {
+            postHogConfig = activeConfig
+            cachedReplayIntegration = null
+        }
         capturePushNotificationOpenedFromLaunchIntent()
     }
 
@@ -1085,7 +1103,8 @@ class PosthogFlutterPlugin :
 
     private var cachedReplayIntegration: PostHogReplayIntegration? = null
 
-    private fun replayIntegration(): PostHogReplayIntegration? {
+    @VisibleForTesting
+    internal fun replayIntegration(): PostHogReplayIntegration? {
         cachedReplayIntegration?.let { return it }
         return postHogConfig
             ?.integrations

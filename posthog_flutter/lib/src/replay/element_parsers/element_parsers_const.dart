@@ -7,14 +7,19 @@ class ElementParsersConst {
   final ElementParserFactory _factory;
   final Map<String, ElementParser> parsersMap = {};
 
-  ElementParsersConst(this._factory, PostHogSessionReplayConfig? config) {
+  ElementParsersConst(
+    this._factory,
+    PostHogSessionReplayConfig? config, {
+    required bool maskAllTexts,
+    required bool maskAllImages,
+  }) {
     if (config?.maskCustomPaint ?? false) {
       registerElementParser<RenderCustomPaint>();
     }
-    if (config?.maskAllImages ?? true) {
+    if (maskAllImages) {
       registerElementParser<RenderImage>();
     }
-    if (config?.maskAllTexts ?? true) {
+    if (maskAllTexts) {
       registerElementParser<RenderParagraph>();
       registerElementParser<RenderTransform>();
       registerElementParser<RenderEditable>();

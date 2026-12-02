@@ -62,9 +62,7 @@ class ElementObjectParser {
 
     // With a policy set, the owning render object element below decides.
     if (element.widget is Text && textMaskPolicy == null) {
-      final maskAllTexts = replayConfig?.maskAllTexts ?? true;
-
-      if (maskAllTexts) {
+      if (PostHogMaskController.instance.maskAllTexts) {
         final elementData = _elementParser.relate(element);
 
         if (elementData != null) {
