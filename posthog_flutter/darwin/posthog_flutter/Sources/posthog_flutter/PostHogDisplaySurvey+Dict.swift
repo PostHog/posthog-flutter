@@ -69,6 +69,9 @@
                 if let submitButtonText = appearance.submitButtonText {
                     appearanceDict["submitButtonText"] = submitButtonText
                 }
+                if let skipButtonText = appearance.skipButtonText {
+                    appearanceDict["skipButtonText"] = skipButtonText
+                }
                 if let submitButtonTextColor = appearance.submitButtonTextColor {
                     appearanceDict["submitButtonTextColor"] = submitButtonTextColor
                 }
