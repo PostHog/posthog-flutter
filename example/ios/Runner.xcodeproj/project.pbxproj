@@ -106,7 +106,6 @@
 				9740EEB11CF90186004384FC /* Flutter */,
 				97C146EF1CF9000F007C117D /* Runner */,
 				331C8082294A63A400263BE5 /* RunnerTests */,
-				AE737D5639978A1371024737 /* Pods */,
 			);
 			sourceTree = "<group>";
 		};
@@ -126,13 +125,6 @@
 				A809B0FB2F61A76C00637A80 /* RunnerTests.xctest */,
 			);
 			path = Runner;
-			sourceTree = "<group>";
-		};
-		AE737D5639978A1371024737 /* Pods */ = {
-			isa = PBXGroup;
-			children = (
-			);
-			path = Pods;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
