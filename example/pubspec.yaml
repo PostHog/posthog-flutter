@@ -8,8 +8,8 @@ version: 1.0.0+1
 resolution: workspace
 
 environment:
-  sdk: '>=3.12.0 <4.0.0'
-  flutter: '>=3.44.0'
+  sdk: '>=3.13.0 <4.0.0'
+  flutter: '>=3.47.0'
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -33,7 +33,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^2.0.0
   webview_flutter: ^4.14.1
-  google_maps_flutter: ^2.18.1
+  google_maps_flutter: ^2.20.0
 
 dev_dependencies:
   flutter_test:
