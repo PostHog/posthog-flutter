@@ -292,7 +292,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# uncomment to upload mapping files to PostHog\n# POSTHOG_INCLUDE_SOURCE=1 \"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/posthog-ios/build-tools/upload-symbols.sh\"\n";
+			shellScript = "# uncomment to upload mapping files to PostHog\n# `flutter build ipa` checks out packages under build/ios, not next to BUILD_DIR, so fall back to that path.\n# P=\"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/posthog-ios/build-tools/upload-symbols.sh\"\n# [ -f \"$P\" ] || P=\"${SRCROOT}/../build/ios/SourcePackages/checkouts/posthog-ios/build-tools/upload-symbols.sh\"\n# POSTHOG_INCLUDE_SOURCE=1 \"$P\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
