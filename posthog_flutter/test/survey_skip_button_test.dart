@@ -27,14 +27,15 @@ Map<String, Object?> choice(
   String type, {
   bool optional = true,
   bool? autoSubmit,
+  bool openChoice = false,
 }) =>
     {
       'type': type,
       'question': 'Question',
       'isOptional': optional,
       if (autoSubmit != null) 'skipSubmitButton': autoSubmit,
-      'choices': ['A', 'B'],
-      'hasOpenChoice': false,
+      'choices': openChoice ? ['A', 'Other'] : ['A', 'B'],
+      'hasOpenChoice': openChoice,
       'shuffleOptions': false,
     };
 
@@ -239,5 +240,99 @@ void main() {
           'Skip');
       expect(SurveyAppearance.fromPostHog(null).skipButtonText, 'Skip');
     });
+  });
+
+  testWidgets('whitespace-only skip label falls back to Skip', (tester) async {
+    await pumpQuestion(tester, openText(),
+        appearance: {'skipButtonText': '   '});
+
+    expect(find.text('Skip'), findsOneWidget);
+  });
+
+  for (final type in ['single_choice', 'multiple_choice']) {
+    group('optional $type with an open choice', () {
+      testWidgets('submit stays disabled until the open choice has text',
+          (tester) async {
+        await pumpQuestion(tester, choice(type, openChoice: true));
+
+        await tester.tap(find.text('Other:'));
+        await tester.pumpAndSettle();
+        expect(isSubmitEnabled(tester), isFalse);
+        expect(find.text('Skip'), findsOneWidget);
+
+        await tester.enterText(find.byType(TextFormField), '   ');
+        await tester.pumpAndSettle();
+        expect(isSubmitEnabled(tester), isFalse);
+
+        await tester.enterText(find.byType(TextFormField), 'Custom');
+        await tester.pumpAndSettle();
+        expect(isSubmitEnabled(tester), isTrue);
+      });
+
+      testWidgets('skip discards the open choice text', (tester) async {
+        final responses =
+            await pumpQuestion(tester, choice(type, openChoice: true));
+
+        await tester.tap(find.text('Other:'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextFormField), 'Custom');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Skip'));
+        await tester.pumpAndSettle();
+
+        expect(responses, [null]);
+      });
+    });
+  }
+
+  testWidgets(
+      'optional auto-submit single choice with an open choice shows submit and skip',
+      (tester) async {
+    await pumpQuestion(
+        tester, choice('single_choice', autoSubmit: true, openChoice: true));
+
+    expect(isSubmitEnabled(tester), isFalse);
+    expect(find.text('Skip'), findsOneWidget);
+  });
+
+  testWidgets('deselecting an optional rating disables submit again',
+      (tester) async {
+    await pumpQuestion(tester, rating());
+
+    await tester.tap(find.text('3'));
+    await tester.pumpAndSettle();
+    expect(isSubmitEnabled(tester), isTrue);
+
+    await tester.tap(find.text('3'));
+    await tester.pumpAndSettle();
+    expect(isSubmitEnabled(tester), isFalse);
+    expect(find.text('Skip'), findsOneWidget);
+  });
+
+  testWidgets('deselecting an optional choice disables submit again',
+      (tester) async {
+    await pumpQuestion(tester, choice('single_choice'));
+
+    await tester.tap(find.text('A'));
+    await tester.pumpAndSettle();
+    expect(isSubmitEnabled(tester), isTrue);
+
+    await tester.tap(find.text('A'));
+    await tester.pumpAndSettle();
+    expect(isSubmitEnabled(tester), isFalse);
+    expect(find.text('Skip'), findsOneWidget);
+  });
+
+  testWidgets('optional link question has no skip button', (tester) async {
+    await pumpQuestion(tester, {
+      'type': 'link',
+      'question': 'Check this out',
+      'isOptional': true,
+      'link': 'https://posthog.com',
+      'buttonText': 'Submit',
+    });
+
+    expect(find.text('Skip'), findsNothing);
+    expect(isSubmitEnabled(tester), isTrue);
   });
 }

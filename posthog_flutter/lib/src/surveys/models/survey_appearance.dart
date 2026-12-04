@@ -129,7 +129,7 @@ class SurveyAppearance {
       backgroundColor: backgroundColor,
       submitButtonColor: submitButtonColor,
       submitButtonText: appearance?.submitButtonText ?? 'Submit',
-      skipButtonText: skipButtonText != null && skipButtonText.isNotEmpty
+      skipButtonText: skipButtonText != null && skipButtonText.trim().isNotEmpty
           ? skipButtonText
           : 'Skip',
       submitButtonTextColor: _colorFromHex(appearance?.submitButtonTextColor) ??
