@@ -10,6 +10,7 @@ class PostHogDisplaySurveyAppearance {
     this.borderColor,
     this.submitButtonColor,
     this.submitButtonText,
+    this.skipButtonText,
     this.submitButtonTextColor,
     this.textColor,
     this.descriptionTextColor,
@@ -37,6 +38,10 @@ class PostHogDisplaySurveyAppearance {
   final String? borderColor;
   final String? submitButtonColor;
   final String? submitButtonText;
+
+  /// Label of the Skip button on optional questions. Null or blank shows
+  /// "Skip".
+  final String? skipButtonText;
   final String? submitButtonTextColor;
   final String? textColor;
   final String? descriptionTextColor;

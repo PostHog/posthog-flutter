@@ -78,7 +78,6 @@ class _ChoiceQuestionWidgetState extends State<ChoiceQuestionWidget> {
       !widget.hasOpenChoice;
 
   bool get _canSubmit {
-    if (widget.optional) return true;
     if (_selectedChoices.isEmpty) return false;
     if (widget.hasOpenChoice &&
         _selectedChoices.contains(widget.choices.last) &&
@@ -208,6 +207,14 @@ class _ChoiceQuestionWidgetState extends State<ChoiceQuestionWidget> {
             appearance: widget.appearance,
           ),
         ],
+        if (widget.optional)
+          Padding(
+            padding: EdgeInsets.only(top: _shouldAutoSubmit ? 16 : 0),
+            child: SurveySkipButton(
+              onPressed: () => widget.onSubmit(null),
+              appearance: widget.appearance,
+            ),
+          ),
       ],
     );
   }

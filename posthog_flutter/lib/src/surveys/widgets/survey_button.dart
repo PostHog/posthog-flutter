@@ -1,6 +1,42 @@
 import 'package:flutter/material.dart';
 import '../models/survey_appearance.dart';
 
+class SurveySkipButton extends StatelessWidget {
+  const SurveySkipButton({
+    super.key,
+    required this.onPressed,
+    this.appearance = SurveyAppearance.defaultAppearance,
+  });
+
+  final VoidCallback onPressed;
+  final SurveyAppearance appearance;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: appearance.questionTextColor,
+        minimumSize: const Size.fromHeight(44),
+      ),
+      child: Opacity(
+        opacity: 0.7,
+        child: Text(
+          appearance.skipButtonText,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            color: appearance.questionTextColor,
+            fontFamily: appearance.fontFamily,
+            decoration: TextDecoration.underline,
+            decorationColor: appearance.questionTextColor,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class SurveyButton extends StatelessWidget {
   const SurveyButton({
     super.key,
