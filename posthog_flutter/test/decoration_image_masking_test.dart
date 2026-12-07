@@ -33,6 +33,16 @@ class _TestImageProvider extends ImageProvider<_TestImageProvider> {
       );
 }
 
+class _RuntimeBundle extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) async =>
+      throw FlutterError('Unable to load asset: $key');
+}
+
+class _CustomAssetImage extends AssetImage {
+  const _CustomAssetImage(super.assetName);
+}
+
 void main() {
   const targetKey = ValueKey('decorated');
   const red = Color(0xffff0000);
@@ -271,6 +281,202 @@ void main() {
     expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
 
     await tester.pumpAndSettle();
+
+    expect(maskRects(), isEmpty);
+  });
+
+  const asset = AssetImage('assets/background.png');
+  DecorationImage assetImage() =>
+      DecorationImage(image: asset, onError: (_, __) {});
+
+  final bundled = <String, Widget Function()>{
+    'ShapeDecoration': () => Container(
+          width: 80,
+          height: 60,
+          decoration: ShapeDecoration(
+            shape: const RoundedRectangleBorder(),
+            image: assetImage(),
+          ),
+        ),
+    'CircleAvatar': () => CircleAvatar(
+          radius: 30,
+          backgroundImage: asset,
+          onBackgroundImageError: (_, __) {},
+        ),
+    'Ink': () => Ink(
+          width: 80,
+          height: 60,
+          decoration: BoxDecoration(image: assetImage()),
+        ),
+    'a Table row': () => SizedBox(
+          width: 80,
+          child: Table(children: [
+            TableRow(
+              decoration: BoxDecoration(image: assetImage()),
+              children: const [SizedBox(height: 60)],
+            ),
+          ]),
+        ),
+    'a DecoratedSliver': () => SizedBox(
+          width: 80,
+          height: 60,
+          child: CustomScrollView(slivers: [
+            DecoratedSliver(
+              decoration: BoxDecoration(image: assetImage()),
+              sliver: const SliverToBoxAdapter(child: SizedBox(height: 60)),
+            ),
+          ]),
+        ),
+  };
+
+  for (final entry in bundled.entries) {
+    testWidgets('leaves a bundled asset visible in ${entry.key}',
+        (tester) async {
+      await setup();
+      await pumpTree(tester, entry.value());
+
+      expect(maskRects(), isEmpty);
+    });
+  }
+
+  final notBundled = <String, Widget Function()>{
+    'an asset from another bundle': () =>
+        withImage(AssetImage('photo.png', bundle: _RuntimeBundle())),
+    'an exact asset from another bundle': () =>
+        withImage(ExactAssetImage('photo.png', bundle: _RuntimeBundle())),
+    'an asset under a DefaultAssetBundle override': () => DefaultAssetBundle(
+          bundle: _RuntimeBundle(),
+          child: withImage(const AssetImage('photo.png')),
+        ),
+    'a subclass of an asset provider': () =>
+        withImage(const _CustomAssetImage('photo.png')),
+  };
+
+  for (final entry in notBundled.entries) {
+    testWidgets('masks ${entry.key}', (tester) async {
+      await setup();
+      await pumpTree(tester, entry.value());
+
+      expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
+    });
+  }
+
+  testWidgets('masks a Table when one row has a bundled asset and one an image',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      SizedBox(
+        key: targetKey,
+        width: 80,
+        child: Table(children: [
+          TableRow(
+            decoration: BoxDecoration(image: assetImage()),
+            children: const [SizedBox(height: 30)],
+          ),
+          TableRow(
+            decoration: BoxDecoration(image: decorationImage()),
+            children: const [SizedBox(height: 30)],
+          ),
+        ]),
+      ),
+    );
+
+    expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
+  });
+
+  Widget scrolled({
+    required double offset,
+    Axis direction = Axis.vertical,
+    bool reverse = false,
+    Clip clip = Clip.hardEdge,
+    double leading = 0,
+  }) {
+    final scroll = ScrollController(initialScrollOffset: offset);
+    addTearDown(scroll.dispose);
+    final horizontal = direction == Axis.horizontal;
+    Widget box(double extent) => SizedBox(
+          width: horizontal ? extent : null,
+          height: horizontal ? null : extent,
+        );
+    return SizedBox(
+      width: horizontal ? 100 : 80,
+      height: horizontal ? 80 : 100,
+      child: CustomScrollView(
+        controller: scroll,
+        scrollDirection: direction,
+        reverse: reverse,
+        clipBehavior: clip,
+        slivers: [
+          if (leading > 0) SliverToBoxAdapter(child: box(leading)),
+          DecoratedSliver(
+            decoration: BoxDecoration(image: decorationImage()),
+            sliver: SliverToBoxAdapter(child: box(300)),
+          ),
+          SliverToBoxAdapter(child: box(300)),
+        ],
+      ),
+    );
+  }
+
+  testWidgets('masks the visible part of a horizontal DecoratedSliver',
+      (tester) async {
+    await setup();
+    await pumpTree(tester, scrolled(offset: 250, direction: Axis.horizontal));
+
+    expect(maskRects(), [const Rect.fromLTWH(0, 0, 50, 80)]);
+  });
+
+  testWidgets('masks the visible part of a reversed DecoratedSliver',
+      (tester) async {
+    await setup();
+    await pumpTree(tester, scrolled(offset: 250, reverse: true));
+
+    expect(maskRects(), [const Rect.fromLTRB(0, 50, 80, 100)]);
+  });
+
+  testWidgets('does not mask a DecoratedSliver that is scrolled away',
+      (tester) async {
+    await setup();
+    await pumpTree(tester, scrolled(offset: 320));
+
+    expect(maskRects(), isEmpty);
+  });
+
+  testWidgets(
+      'masks the whole DecoratedSliver in a viewport that does not clip',
+      (tester) async {
+    await setup();
+    await pumpTree(tester, scrolled(offset: 0, clip: Clip.none, leading: 60));
+
+    expect(maskRects(), [const Rect.fromLTWH(0, 60, 80, 300)]);
+  });
+
+  testWidgets('masks an Ink with padding and no size', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Ink(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(image: decorationImage()),
+        child: const SizedBox(width: 40, height: 40),
+      ),
+    );
+
+    expect(maskRects(), [const Rect.fromLTWH(0, 0, 60, 60)]);
+  });
+
+  testWidgets('does not mask a decoration image on a box with no area',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Container(
+        width: 0,
+        height: 60,
+        decoration: BoxDecoration(image: decorationImage()),
+      ),
+    );
 
     expect(maskRects(), isEmpty);
   });

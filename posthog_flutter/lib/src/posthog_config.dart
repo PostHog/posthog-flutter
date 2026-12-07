@@ -765,10 +765,13 @@ class PostHogSessionReplayConfig {
   /// An image painted through a decoration (a `Container` or `DecoratedBox`
   /// decoration image, a `CircleAvatar` image, `Ink.image`) masks the full
   /// bounds of the decorated widget, children included. A decoration image
-  /// bundled with the app (`AssetImage`, `ExactAssetImage`) is not masked.
+  /// loaded from the app's default asset bundle (`AssetImage`,
+  /// `ExactAssetImage`) is not masked. An `Image` widget is masked whatever
+  /// its source.
   ///
-  /// Does not mask images drawn by CustomPainter. Enable [maskCustomPaint] or
-  /// wrap sensitive custom-painted widgets in PostHogMaskWidget to mask them.
+  /// Does not mask images drawn by CustomPainter or by a custom `Decoration`
+  /// subclass. Enable [maskCustomPaint] for custom painters, or wrap those
+  /// widgets in PostHogMaskWidget to mask them.
   var maskAllImages = true;
 
   /// Mask the full bounds of CustomPaint widgets with a painter or
