@@ -607,6 +607,34 @@ void main() {
     });
   }
 
+  testWidgets('covers every image pixel of a Table row taller than the table', (
+    tester,
+  ) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Padding(
+        padding: const EdgeInsets.all(250),
+        child: SizedBox(
+          width: 80,
+          height: 40,
+          child: Table(children: [
+            const TableRow(children: [SizedBox(height: 30)]),
+            TableRow(
+              decoration: BoxDecoration(
+                image: DecorationImage(image: provider, fit: BoxFit.fill),
+              ),
+              children: const [SizedBox(height: 80)],
+            ),
+          ]),
+        ),
+      ),
+    );
+    tester.takeException();
+
+    await expectEveryImagePixelMasked(tester);
+  });
+
   testWidgets('a captured frame paints the mask over a decoration image', (
     tester,
   ) async {

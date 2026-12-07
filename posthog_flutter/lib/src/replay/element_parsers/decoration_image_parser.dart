@@ -38,8 +38,20 @@ class DecorationImageParser extends ElementParser {
     if (renderObject is! RenderSliver) {
       final box = super.buildElementData(element);
       if (box == null) return null;
+      var rect = box.rect;
+      if (renderObject is RenderTable) {
+        // A row paints its decoration at its full height, also past the
+        // height the table itself is given.
+        final decorations = renderObject.rowDecorations;
+        for (var row = 0; row < decorations.length; row++) {
+          final decoration = decorations[row];
+          if (decoration != null && _imageOf(decoration) != null) {
+            rect = rect.expandToInclude(renderObject.getRowBox(row));
+          }
+        }
+      }
       return (
-        rect: _withMisalignedImages(box.rect, element),
+        rect: _withMisalignedImages(rect, element),
         transform: box.transform
       );
     }
