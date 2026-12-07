@@ -1,0 +1,418 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:posthog_flutter/posthog_flutter.dart';
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+import 'package:posthog_flutter/src/replay/mask/posthog_mask_controller.dart';
+import 'package:posthog_flutter/src/replay/screenshot/screenshot_capturer.dart'
+    as replay;
+
+import 'posthog_flutter_platform_interface_fake.dart';
+import 'replay_capture_settle.dart';
+
+class _TestImageProvider extends ImageProvider<_TestImageProvider> {
+  _TestImageProvider(this.image);
+
+  final ui.Image image;
+
+  @override
+  Future<_TestImageProvider> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _TestImageProvider key,
+    ImageDecoderCallback decode,
+  ) =>
+      OneFrameImageStreamCompleter(
+        SynchronousFuture(ImageInfo(image: image.clone())),
+      );
+}
+
+void main() {
+  const targetKey = ValueKey('decorated');
+  const red = Color(0xffff0000);
+  final controller = PostHogMaskController.instance;
+  late ui.Image image;
+  late ImageProvider provider;
+
+  setUp(() {
+    PosthogFlutterPlatformInterface.instance = PosthogFlutterPlatformFake();
+    final recorder = ui.PictureRecorder();
+    Canvas(
+      recorder,
+    ).drawRect(const Rect.fromLTWH(0, 0, 20, 20), Paint()..color = red);
+    final picture = recorder.endRecording();
+    image = picture.toImageSync(20, 20);
+    picture.dispose();
+    provider = _TestImageProvider(image);
+  });
+
+  tearDown(() async {
+    image.dispose();
+    controller.refreshParsers(null);
+    await Posthog().close();
+  });
+
+  Future<void> setup({bool images = true}) async {
+    final config = PostHogConfig('test_project_token');
+    config.sessionReplayConfig
+      ..maskAllTexts = false
+      ..maskAllImages = images;
+    await Posthog().setup(config);
+    controller.refreshParsers(config.sessionReplayConfig);
+  }
+
+  Future<void> pumpTree(WidgetTester tester, Widget child) async {
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: controller.containerKey,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          home: Material(
+            color: Colors.white,
+            child: Align(alignment: Alignment.topLeft, child: child),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  List<Rect> maskRects() {
+    final elements = controller.getMaskElements(includeAllWidgets: true);
+    expect(elements, isNotNull);
+    return elements!
+        .map(
+          (element) => element.transform == null
+              ? element.rect
+              : MatrixUtils.transformRect(element.transform!, element.rect),
+        )
+        .toList();
+  }
+
+  Rect boundsOf(WidgetTester tester, Finder finder) {
+    final renderObject = tester.renderObject<RenderBox>(finder);
+    return MatrixUtils.transformRect(
+      renderObject.getTransformTo(
+        controller.containerKey.currentContext!.findRenderObject(),
+      ),
+      renderObject.paintBounds,
+    );
+  }
+
+  DecorationImage decorationImage() => DecorationImage(image: provider);
+
+  final decorated = <String, Widget Function()>{
+    'BoxDecoration.image': () => Container(
+          key: targetKey,
+          width: 80,
+          height: 60,
+          decoration: BoxDecoration(image: decorationImage()),
+        ),
+    'a foreground BoxDecoration.image': () => Container(
+          key: targetKey,
+          width: 80,
+          height: 60,
+          foregroundDecoration: BoxDecoration(image: decorationImage()),
+        ),
+    'ShapeDecoration.image': () => Container(
+          key: targetKey,
+          width: 80,
+          height: 60,
+          decoration: ShapeDecoration(
+            shape: const RoundedRectangleBorder(),
+            image: decorationImage(),
+          ),
+        ),
+    'CircleAvatar.backgroundImage': () =>
+        CircleAvatar(key: targetKey, radius: 30, backgroundImage: provider),
+    'CircleAvatar.foregroundImage': () =>
+        CircleAvatar(key: targetKey, radius: 30, foregroundImage: provider),
+    'Ink.image': () =>
+        Ink.image(key: targetKey, image: provider, width: 80, height: 60),
+    'Ink with a decoration image': () => Ink(
+          key: targetKey,
+          width: 80,
+          height: 60,
+          decoration: BoxDecoration(image: decorationImage()),
+        ),
+    'a Table row decoration image': () => SizedBox(
+          key: targetKey,
+          width: 80,
+          child: Table(
+            children: [
+              TableRow(
+                decoration: BoxDecoration(image: decorationImage()),
+                children: const [SizedBox(height: 60)],
+              ),
+            ],
+          ),
+        ),
+    'a DecoratedSliver image': () => SizedBox(
+          key: targetKey,
+          width: 80,
+          height: 60,
+          child: CustomScrollView(
+            slivers: [
+              DecoratedSliver(
+                decoration: BoxDecoration(image: decorationImage()),
+                sliver: const SliverToBoxAdapter(child: SizedBox(height: 60)),
+              ),
+            ],
+          ),
+        ),
+  };
+
+  for (final entry in decorated.entries) {
+    testWidgets('masks ${entry.key}', (tester) async {
+      await setup();
+      await pumpTree(tester, entry.value());
+
+      expect(find.byType(RawImage), findsNothing);
+      expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
+    });
+
+    testWidgets('leaves ${entry.key} visible when maskAllImages is off', (
+      tester,
+    ) async {
+      await setup(images: false);
+      await pumpTree(tester, entry.value());
+
+      expect(maskRects(), isEmpty);
+    });
+
+    testWidgets('unmask reveals ${entry.key}', (tester) async {
+      await setup();
+      await pumpTree(tester, PostHogUnmaskWidget(child: entry.value()));
+
+      final bounds = boundsOf(tester, find.byKey(targetKey));
+      expect(maskRects().any((rect) => rect.overlaps(bounds)), isFalse);
+    });
+  }
+
+  testWidgets('masks only the visible part of a scrolled DecoratedSliver',
+      (tester) async {
+    await setup();
+    final scroll = ScrollController(initialScrollOffset: 250);
+    addTearDown(scroll.dispose);
+    await pumpTree(
+      tester,
+      SizedBox(
+        width: 80,
+        height: 100,
+        child: CustomScrollView(controller: scroll, slivers: [
+          DecoratedSliver(
+            decoration: BoxDecoration(image: decorationImage()),
+            sliver: const SliverToBoxAdapter(child: SizedBox(height: 300)),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 300)),
+        ]),
+      ),
+    );
+
+    expect(maskRects(), [const Rect.fromLTWH(0, 0, 80, 50)]);
+  });
+
+  Widget withImage(ImageProvider image) => Container(
+        key: targetKey,
+        width: 80,
+        height: 60,
+        decoration: BoxDecoration(
+          image: DecorationImage(image: image, onError: (_, __) {}),
+        ),
+      );
+
+  for (final entry in <String, ImageProvider>{
+    'AssetImage': const AssetImage('assets/background.png'),
+    'ExactAssetImage': const ExactAssetImage('assets/background.png'),
+  }.entries) {
+    testWidgets('leaves a bundled ${entry.key} decoration visible',
+        (tester) async {
+      await setup();
+      await pumpTree(tester, withImage(entry.value));
+
+      expect(maskRects(), isEmpty);
+    });
+  }
+
+  testWidgets('masks a wrapped asset provider', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      withImage(
+        const ResizeImage(AssetImage('assets/background.png'), width: 10),
+      ),
+    );
+
+    expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
+  });
+
+  testWidgets('masks a decoration animating from an image to a bundled asset',
+      (tester) async {
+    await setup();
+    Widget animated(ImageProvider image) => AnimatedContainer(
+          key: targetKey,
+          duration: const Duration(seconds: 1),
+          width: 80,
+          height: 60,
+          decoration: BoxDecoration(
+            image: DecorationImage(image: image, onError: (_, __) {}),
+          ),
+        );
+    await pumpTree(tester, animated(provider));
+    await pumpTree(tester, animated(const AssetImage('assets/background.png')));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
+
+    await tester.pumpAndSettle();
+
+    expect(maskRects(), isEmpty);
+  });
+
+  testWidgets('a server maskAllImages masks a decoration image', (
+    tester,
+  ) async {
+    await setup(images: false);
+    controller.applyNativeMask(null, true);
+    await pumpTree(tester, decorated['BoxDecoration.image']!());
+
+    expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
+  });
+
+  testWidgets('does not mask a decoration without an image', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 80,
+            height: 60,
+            decoration: const BoxDecoration(color: red),
+            foregroundDecoration: const ShapeDecoration(
+              shape: RoundedRectangleBorder(),
+              color: red,
+            ),
+          ),
+          const CircleAvatar(radius: 30, child: Text('AB')),
+          Ink(width: 80, height: 60, color: red),
+          Table(
+            children: const [
+              TableRow(
+                decoration: BoxDecoration(color: red),
+                children: [SizedBox(height: 60)],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    expect(maskRects(), isEmpty);
+  });
+
+  testWidgets('unmask excludes only its region from a decoration image', (
+    tester,
+  ) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Container(
+        key: targetKey,
+        width: 200,
+        height: 100,
+        alignment: Alignment.topLeft,
+        decoration: BoxDecoration(image: decorationImage()),
+        child: const PostHogUnmaskWidget(
+          child: SizedBox(width: 40, height: 40),
+        ),
+      ),
+    );
+
+    final rects = maskRects();
+    expect(rects.any((rect) => rect.contains(const Offset(20, 20))), isFalse);
+    expect(rects.any((rect) => rect.contains(const Offset(150, 80))), isTrue);
+  });
+
+  testWidgets('a captured frame paints the mask over a decoration image', (
+    tester,
+  ) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Container(
+        key: targetKey,
+        width: 80,
+        height: 60,
+        decoration: BoxDecoration(
+          image: DecorationImage(image: provider, fit: BoxFit.fill),
+        ),
+      ),
+    );
+    final boundary = controller.containerKey.currentContext!.findRenderObject()
+        as RenderRepaintBoundary;
+    final center = boundsOf(tester, find.byKey(targetKey)).center;
+
+    Future<int> pixelAt(ui.Image frame) async {
+      final data = (await frame.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      final ratio = frame.width / boundary.size.width;
+      final x = (center.dx * ratio).floor();
+      final y = (center.dy * ratio).floor();
+      return data.getUint32((y * frame.width + x) * 4);
+    }
+
+    await tester.runAsync(() async {
+      final raw = await boundary.toImage();
+      try {
+        expect(
+          await pixelAt(raw),
+          0xff0000ff,
+          reason: 'The decoration image is painted in the raw frame',
+        );
+      } finally {
+        raw.dispose();
+      }
+    });
+
+    const channel = MethodChannel('posthog_flutter');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getSessionReplayState') {
+        return {'isActive': true, 'sessionId': 'decoration-image-session'};
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final capturer = replay.ScreenshotCapturer(Posthog().config!);
+    addTearDown(capturer.cancel);
+    var completed = false;
+    final capture = capturer.captureScreenshot().whenComplete(() {
+      completed = true;
+    });
+    await settleUntil(tester, () => completed);
+    expect(completed, isTrue);
+    final captured = await capture;
+    expect(captured, isNotNull);
+
+    await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(captured!.imageBytes);
+      final frame = (await codec.getNextFrame()).image;
+      try {
+        expect(await pixelAt(frame), 0x000000ff);
+      } finally {
+        frame.dispose();
+        codec.dispose();
+      }
+    });
+  }, skip: kIsWeb);
+}

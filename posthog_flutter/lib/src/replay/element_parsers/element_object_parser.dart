@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
+import 'package:posthog_flutter/src/replay/element_parsers/decoration_image_parser.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_data.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_parser.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/render_editable_parser.dart';
@@ -15,6 +16,7 @@ class ElementObjectParser {
   final RenderEditableParser _renderEditableParser = RenderEditableParser();
   final UnmaskElementParser _unmaskParser = UnmaskElementParser();
   final TextMaskPolicyParser _textMaskPolicyParser = TextMaskPolicyParser();
+  final DecorationImageParser _decorationImageParser = DecorationImageParser();
 
   ElementData? relateRenderObject(
     ElementData activeElementData,
@@ -69,6 +71,15 @@ class ElementObjectParser {
           activeElementData.addChildren(elementData);
           return elementData;
         }
+      }
+    }
+
+    if (PostHogMaskController.instance.maskAllImages &&
+        DecorationImageParser.paintsImage(element)) {
+      final elementData = _decorationImageParser.relate(element);
+      if (elementData != null) {
+        activeElementData.addChildren(elementData);
+        return elementData;
       }
     }
 
