@@ -91,7 +91,7 @@ Future<void> answer(WidgetTester tester, String type) async {
 
 void main() {
   final cases = <(String, Map<String, Object?>, Object?)>[
-    ('open', openText(), ''),
+    ('open', openText(), null),
     ('rating', rating(), null),
     ('single_choice', choice('single_choice'), null),
     ('multiple_choice', choice('multiple_choice'), null),

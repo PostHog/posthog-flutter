@@ -39,7 +39,7 @@ Future<List<Object?>> pumpQuestion(
 }
 
 void main() {
-  testWidgets('optional open text skip submits empty with its own label',
+  testWidgets('optional open text skip submits null with its own label',
       (tester) async {
     final responses = await pumpQuestion(tester, {
       'type': 'open',
@@ -56,7 +56,7 @@ void main() {
     await tester.tap(find.text('Skip'));
     await tester.pumpAndSettle();
 
-    expect(responses, ['']);
+    expect(responses, [null]);
   });
 
   testWidgets('optional rating skip submits null with no selection',
