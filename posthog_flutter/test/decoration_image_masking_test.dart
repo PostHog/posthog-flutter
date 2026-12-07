@@ -391,6 +391,9 @@ void main() {
     bool reverse = false,
     Clip clip = Clip.hardEdge,
     double leading = 0,
+    double extent = 300,
+    double trailing = 300,
+    Widget? sliver,
   }) {
     final scroll = ScrollController(initialScrollOffset: offset);
     addTearDown(scroll.dispose);
@@ -413,9 +416,9 @@ void main() {
             decoration: BoxDecoration(
               image: DecorationImage(image: provider, fit: BoxFit.fill),
             ),
-            sliver: SliverToBoxAdapter(child: box(300)),
+            sliver: sliver ?? SliverToBoxAdapter(child: box(extent)),
           ),
-          SliverToBoxAdapter(child: box(300)),
+          if (trailing > 0) SliverToBoxAdapter(child: box(trailing)),
         ],
       ),
     );
@@ -454,6 +457,39 @@ void main() {
     expect(maskRects(), [const Rect.fromLTRB(0, -200, 80, 360)]);
   });
 
+  Future<void> expectEveryImagePixelMasked(WidgetTester tester) async {
+    final rects = maskRects();
+    final boundary = controller.containerKey.currentContext!.findRenderObject()
+        as RenderRepaintBoundary;
+
+    var imagePixels = 0;
+    final uncovered = <Offset>[];
+    await tester.runAsync(() async {
+      final frame = await boundary.toImage(pixelRatio: 1);
+      try {
+        final data =
+            (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        for (var y = 0; y < frame.height; y++) {
+          for (var x = 0; x < frame.width; x++) {
+            if (data.getUint32((y * frame.width + x) * 4) != 0xff0000ff) {
+              continue;
+            }
+            imagePixels++;
+            final point = Offset(x + 0.5, y + 0.5);
+            if (!rects.any((rect) => rect.contains(point))) {
+              uncovered.add(point);
+            }
+          }
+        }
+      } finally {
+        frame.dispose();
+      }
+    });
+
+    expect(imagePixels, greaterThan(0));
+    expect(uncovered, isEmpty);
+  }
+
   for (final (name, direction, reverse) in [
     ('vertical', Axis.vertical, false),
     ('reversed vertical', Axis.vertical, true),
@@ -483,38 +519,49 @@ void main() {
             ),
           ),
         );
-        final rects = maskRects();
-        final boundary = controller.containerKey.currentContext!
-            .findRenderObject() as RenderRepaintBoundary;
-
-        var imagePixels = 0;
-        final uncovered = <Offset>[];
-        await tester.runAsync(() async {
-          final frame = await boundary.toImage(pixelRatio: 1);
-          try {
-            final data =
-                (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-            for (var y = 0; y < frame.height; y++) {
-              for (var x = 0; x < frame.width; x++) {
-                if (data.getUint32((y * frame.width + x) * 4) != 0xff0000ff) {
-                  continue;
-                }
-                imagePixels++;
-                final point = Offset(x + 0.5, y + 0.5);
-                if (!rects.any((rect) => rect.contains(point))) {
-                  uncovered.add(point);
-                }
-              }
-            }
-          } finally {
-            frame.dispose();
-          }
-        });
-
-        expect(imagePixels, greaterThan(0));
-        expect(uncovered, isEmpty);
+        await expectEveryImagePixelMasked(tester);
       });
     }
+  }
+
+  for (final clip in [Clip.none, Clip.hardEdge]) {
+    testWidgets(
+        'covers every image pixel of a DecoratedSliver that fits the viewport '
+        'with $clip', (tester) async {
+      await setup();
+      await pumpTree(
+        tester,
+        Padding(
+          padding: const EdgeInsets.all(250),
+          child: scrolled(offset: 0, clip: clip, extent: 40, trailing: 0),
+        ),
+      );
+
+      await expectEveryImagePixelMasked(tester);
+    });
+
+    testWidgets(
+        'covers every image pixel of a DecoratedSliver around a narrower '
+        'sliver with $clip', (tester) async {
+      await setup();
+      await pumpTree(
+        tester,
+        Padding(
+          padding: const EdgeInsets.all(250),
+          child: scrolled(
+            offset: 0,
+            clip: clip,
+            trailing: 0,
+            sliver: const SliverConstrainedCrossAxis(
+              maxExtent: 30,
+              sliver: SliverToBoxAdapter(child: SizedBox(height: 40)),
+            ),
+          ),
+        ),
+      );
+
+      await expectEveryImagePixelMasked(tester);
+    });
   }
 
   testWidgets('masks an Ink with padding and no size', (tester) async {

@@ -123,8 +123,12 @@ class DecorationImageParser extends ElementParser {
     }
     final hidden =
         constraints.scrollOffset + math.max(0.0, extent - geometry.paintExtent);
-    final crossAxisExtent =
-        geometry.crossAxisExtent ?? constraints.crossAxisExtent;
+    // Before Flutter 3.44 the decoration paints over the cross axis extent of
+    // the constraints, also when the child sliver is narrower.
+    final crossAxisExtent = math.max(
+      geometry.crossAxisExtent ?? 0.0,
+      constraints.crossAxisExtent,
+    );
     return switch (constraints.axis) {
       Axis.horizontal => Rect.fromLTRB(
           -hidden, 0, geometry.paintExtent + hidden, crossAxisExtent),
