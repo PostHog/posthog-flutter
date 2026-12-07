@@ -78,6 +78,8 @@ class ElementObjectParser {
         DecorationImageParser.paintsImage(element)) {
       final elementData = _decorationImageParser.relate(element);
       if (elementData != null) {
+        // An unmasked child shares its pixels with the image behind it.
+        elementData.ignoresUnmask = true;
         activeElementData.addChildren(elementData);
         return elementData;
       }

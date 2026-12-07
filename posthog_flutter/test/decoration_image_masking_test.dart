@@ -675,7 +675,7 @@ void main() {
     expect(maskRects(), isEmpty);
   });
 
-  testWidgets('unmask excludes only its region from a decoration image', (
+  testWidgets('keeps the decoration image mask whole under an unmasked child', (
     tester,
   ) async {
     await setup();
@@ -693,9 +693,27 @@ void main() {
       ),
     );
 
-    final rects = maskRects();
-    expect(rects.any((rect) => rect.contains(const Offset(20, 20))), isFalse);
-    expect(rects.any((rect) => rect.contains(const Offset(150, 80))), isTrue);
+    expect(maskRects(), [boundsOf(tester, find.byKey(targetKey))]);
+  });
+
+  testWidgets('keeps Ink.image masked under an unmasked child that fills it', (
+    tester,
+  ) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Ink.image(
+        key: targetKey,
+        image: provider,
+        width: 80,
+        height: 60,
+        child: PostHogUnmaskWidget(
+          child: InkWell(onTap: () {}, child: const SizedBox.expand()),
+        ),
+      ),
+    );
+
+    expect(maskRects(), [const Rect.fromLTWH(0, 0, 80, 60)]);
   });
 
   testWidgets('a captured frame paints the mask over a decoration image', (
