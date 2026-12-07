@@ -394,6 +394,7 @@ void main() {
     double extent = 300,
     double trailing = 300,
     Widget? sliver,
+    Widget? header,
   }) {
     final scroll = ScrollController(initialScrollOffset: offset);
     addTearDown(scroll.dispose);
@@ -411,6 +412,7 @@ void main() {
         reverse: reverse,
         clipBehavior: clip,
         slivers: [
+          if (header != null) header,
           if (leading > 0) SliverToBoxAdapter(child: box(leading)),
           DecoratedSliver(
             decoration: BoxDecoration(
@@ -523,6 +525,24 @@ void main() {
       });
     }
   }
+
+  testWidgets(
+      'covers every image pixel of a DecoratedSliver scrolled under a pinned '
+      'header', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Padding(
+        padding: const EdgeInsets.all(250),
+        child: scrolled(
+          offset: 150,
+          header: const PinnedHeaderSliver(child: SizedBox(height: 30)),
+        ),
+      ),
+    );
+
+    await expectEveryImagePixelMasked(tester);
+  });
 
   for (final clip in [Clip.none, Clip.hardEdge]) {
     testWidgets(
