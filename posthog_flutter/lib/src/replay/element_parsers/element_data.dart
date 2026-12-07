@@ -11,6 +11,9 @@ class ElementData {
   bool isSensitiveText;
   bool isUnmask;
 
+  /// A descendant unmask region does not cut this mask.
+  bool ignoresUnmask;
+
   ElementData({
     required this.rect,
     required this.type,
@@ -19,6 +22,7 @@ class ElementData {
     this.transform,
     this.isSensitiveText = false,
     this.isUnmask = false,
+    this.ignoresUnmask = false,
   });
 
   void addChildren(ElementData elementData) {
