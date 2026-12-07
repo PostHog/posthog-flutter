@@ -39,6 +39,20 @@ class _RuntimeBundle extends CachingAssetBundle {
       throw FlutterError('Unable to load asset: $key');
 }
 
+class _ServingBundle extends CachingAssetBundle {
+  _ServingBundle(this.image);
+
+  final ui.Image image;
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (key == 'AssetManifest.bin') {
+      return const StandardMessageCodec().encodeMessage(<String, Object?>{})!;
+    }
+    return (await image.toByteData(format: ui.ImageByteFormat.png))!;
+  }
+}
+
 class _CustomAssetImage extends AssetImage {
   const _CustomAssetImage(super.assetName);
 }
@@ -714,6 +728,82 @@ void main() {
     );
 
     expect(maskRects(), [const Rect.fromLTWH(0, 0, 80, 60)]);
+  });
+
+  for (final (name, fit, alignment) in <(String, BoxFit, AlignmentGeometry)>[
+    ('to the right', BoxFit.none, const Alignment(2, 0)),
+    ('up and left', BoxFit.none, const Alignment(-3, -2)),
+    ('below', BoxFit.none, const Alignment(0, 2.5)),
+    (
+      'by a directional alignment',
+      BoxFit.scaleDown,
+      const AlignmentDirectional(2, 2)
+    ),
+  ]) {
+    testWidgets(
+        'covers every pixel of a decoration image aligned outside its box '
+        '$name', (tester) async {
+      await setup();
+      await pumpTree(
+        tester,
+        Padding(
+          padding: const EdgeInsets.all(250),
+          child: Container(
+            width: 80,
+            height: 60,
+            decoration: BoxDecoration(
+              image: DecorationImage(
+                image: provider,
+                fit: fit,
+                alignment: alignment,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await expectEveryImagePixelMasked(tester);
+    });
+  }
+
+  testWidgets(
+      'keeps a decoration masked when its asset bundle changes to the default '
+      'one', (tester) async {
+    await setup();
+    final served = _ServingBundle(image);
+    Widget tree(AssetBundle bundle) => Padding(
+          padding: const EdgeInsets.all(250),
+          child: DefaultAssetBundle(
+            bundle: bundle,
+            child: Container(
+              width: 80,
+              height: 60,
+              decoration: const BoxDecoration(
+                image: DecorationImage(
+                  image: AssetImage('private.png'),
+                  fit: BoxFit.fill,
+                ),
+              ),
+            ),
+          ),
+        );
+    await tester.runAsync(() async {
+      await pumpTree(tester, tree(served));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await tester.pump();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await tester.pump();
+    });
+    expect(maskRects(), hasLength(1));
+
+    await tester.runAsync(() async {
+      await pumpTree(tester, tree(rootBundle));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await tester.pump();
+    });
+    tester.takeException();
+
+    await expectEveryImagePixelMasked(tester);
   });
 
   testWidgets('a captured frame paints the mask over a decoration image', (
