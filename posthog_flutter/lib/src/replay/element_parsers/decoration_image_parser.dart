@@ -2,31 +2,15 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_parser.dart';
 import 'package:posthog_flutter/src/replay/mask/posthog_mask_controller.dart';
 import 'package:posthog_flutter/src/replay/size_extension.dart';
 
 /// Masks the full bounds of an element that paints an image through a
-/// [Decoration], which never creates a [RenderImage]. Images bundled with the
-/// app are left visible.
+/// [Decoration], which never creates a [RenderImage].
 class DecorationImageParser extends ElementParser {
-  /// The decorations that each element last masked. A painter keeps the
-  /// pixels of an equal decoration, also after the bundle that served them
-  /// changed, so such a decoration stays masked.
-  static final _masked = Expando<List<Decoration>>();
-
-  static bool paintsImage(Element element) {
-    final decorations = _decorationsOf(element);
-    if (decorations.isEmpty) return false;
-    final previous = _masked[element] ?? const <Decoration>[];
-    final masked = [
-      for (final decoration in decorations)
-        if (_paintsMaskableImage(decoration, element, previous)) decoration,
-    ];
-    _masked[element] = masked.isEmpty ? null : masked;
-    return masked.isNotEmpty;
-  }
+  static bool paintsImage(Element element) =>
+      _decorationsOf(element).any((decoration) => _imageOf(decoration) != null);
 
   static List<Decoration> _decorationsOf(Element element) {
     final widget = element.widget;
@@ -47,38 +31,6 @@ class DecorationImageParser extends ElementParser {
         ShapeDecoration(:final image) => image,
         _ => null,
       };
-
-  static bool _paintsMaskableImage(
-    Decoration decoration,
-    Element element,
-    List<Decoration> previous,
-  ) {
-    final image = _imageOf(decoration);
-    if (image == null) return false;
-    return !_isBundledWithApp(image, element) || previous.contains(decoration);
-  }
-
-  static bool _isBundledWithApp(DecorationImage image, Element element) {
-    // A decoration that is animating between two images reports only the
-    // image it animates to, so only a plain DecorationImage can be exempt.
-    if (image.runtimeType != DecorationImage) return false;
-
-    // Exact types only: a subclass, or another asset bundle, can serve bytes
-    // that did not ship with the app.
-    final provider = image.image;
-    final AssetBundle? bundle;
-    if (provider.runtimeType == AssetImage) {
-      bundle = (provider as AssetImage).bundle;
-    } else if (provider.runtimeType == ExactAssetImage) {
-      bundle = (provider as ExactAssetImage).bundle;
-    } else {
-      return false;
-    }
-    final resolved = bundle ??
-        element.getInheritedWidgetOfExactType<DefaultAssetBundle>()?.bundle ??
-        rootBundle;
-    return identical(resolved, rootBundle);
-  }
 
   @override
   ElementGeometry? buildElementData(Element element) {

@@ -33,30 +33,6 @@ class _TestImageProvider extends ImageProvider<_TestImageProvider> {
       );
 }
 
-class _RuntimeBundle extends CachingAssetBundle {
-  @override
-  Future<ByteData> load(String key) async =>
-      throw FlutterError('Unable to load asset: $key');
-}
-
-class _ServingBundle extends CachingAssetBundle {
-  _ServingBundle(this.image);
-
-  final ui.Image image;
-
-  @override
-  Future<ByteData> load(String key) async {
-    if (key == 'AssetManifest.bin') {
-      return const StandardMessageCodec().encodeMessage(<String, Object?>{})!;
-    }
-    return (await image.toByteData(format: ui.ImageByteFormat.png))!;
-  }
-}
-
-class _CustomAssetImage extends AssetImage {
-  const _CustomAssetImage(super.assetName);
-}
-
 void main() {
   const targetKey = ValueKey('decorated');
   const red = Color(0xffff0000);
@@ -242,162 +218,27 @@ void main() {
     expect(maskRects(), [const Rect.fromLTWH(0, 0, 80, 50)]);
   });
 
-  Widget withImage(ImageProvider image) => Container(
-        key: targetKey,
-        width: 80,
-        height: 60,
-        decoration: BoxDecoration(
-          image: DecorationImage(image: image, onError: (_, __) {}),
-        ),
-      );
-
   for (final entry in <String, ImageProvider>{
     'AssetImage': const AssetImage('assets/background.png'),
     'ExactAssetImage': const ExactAssetImage('assets/background.png'),
   }.entries) {
-    testWidgets('leaves a bundled ${entry.key} decoration visible',
-        (tester) async {
+    testWidgets('masks a bundled ${entry.key} decoration', (tester) async {
       await setup();
-      await pumpTree(tester, withImage(entry.value));
-
-      expect(maskRects(), isEmpty);
-    });
-  }
-
-  testWidgets('masks a wrapped asset provider', (tester) async {
-    await setup();
-    await pumpTree(
-      tester,
-      withImage(
-        const ResizeImage(AssetImage('assets/background.png'), width: 10),
-      ),
-    );
-
-    expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
-  });
-
-  testWidgets('masks a decoration animating from an image to a bundled asset',
-      (tester) async {
-    await setup();
-    Widget animated(ImageProvider image) => AnimatedContainer(
+      await pumpTree(
+        tester,
+        Container(
           key: targetKey,
-          duration: const Duration(seconds: 1),
           width: 80,
           height: 60,
           decoration: BoxDecoration(
-            image: DecorationImage(image: image, onError: (_, __) {}),
-          ),
-        );
-    await pumpTree(tester, animated(provider));
-    await pumpTree(tester, animated(const AssetImage('assets/background.png')));
-    await tester.pump(const Duration(milliseconds: 500));
-
-    expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
-
-    await tester.pumpAndSettle();
-
-    expect(maskRects(), isEmpty);
-  });
-
-  const asset = AssetImage('assets/background.png');
-  DecorationImage assetImage() =>
-      DecorationImage(image: asset, onError: (_, __) {});
-
-  final bundled = <String, Widget Function()>{
-    'ShapeDecoration': () => Container(
-          width: 80,
-          height: 60,
-          decoration: ShapeDecoration(
-            shape: const RoundedRectangleBorder(),
-            image: assetImage(),
+            image: DecorationImage(image: entry.value, onError: (_, __) {}),
           ),
         ),
-    'CircleAvatar': () => CircleAvatar(
-          radius: 30,
-          backgroundImage: asset,
-          onBackgroundImageError: (_, __) {},
-        ),
-    'Ink': () => Ink(
-          width: 80,
-          height: 60,
-          decoration: BoxDecoration(image: assetImage()),
-        ),
-    'a Table row': () => SizedBox(
-          width: 80,
-          child: Table(children: [
-            TableRow(
-              decoration: BoxDecoration(image: assetImage()),
-              children: const [SizedBox(height: 60)],
-            ),
-          ]),
-        ),
-    'a DecoratedSliver': () => SizedBox(
-          width: 80,
-          height: 60,
-          child: CustomScrollView(slivers: [
-            DecoratedSliver(
-              decoration: BoxDecoration(image: assetImage()),
-              sliver: const SliverToBoxAdapter(child: SizedBox(height: 60)),
-            ),
-          ]),
-        ),
-  };
+      );
 
-  for (final entry in bundled.entries) {
-    testWidgets('leaves a bundled asset visible in ${entry.key}',
-        (tester) async {
-      await setup();
-      await pumpTree(tester, entry.value());
-
-      expect(maskRects(), isEmpty);
+      expect(maskRects(), [boundsOf(tester, find.byKey(targetKey))]);
     });
   }
-
-  final notBundled = <String, Widget Function()>{
-    'an asset from another bundle': () =>
-        withImage(AssetImage('photo.png', bundle: _RuntimeBundle())),
-    'an exact asset from another bundle': () =>
-        withImage(ExactAssetImage('photo.png', bundle: _RuntimeBundle())),
-    'an asset under a DefaultAssetBundle override': () => DefaultAssetBundle(
-          bundle: _RuntimeBundle(),
-          child: withImage(const AssetImage('photo.png')),
-        ),
-    'a subclass of an asset provider': () =>
-        withImage(const _CustomAssetImage('photo.png')),
-  };
-
-  for (final entry in notBundled.entries) {
-    testWidgets('masks ${entry.key}', (tester) async {
-      await setup();
-      await pumpTree(tester, entry.value());
-
-      expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
-    });
-  }
-
-  testWidgets('masks a Table when one row has a bundled asset and one an image',
-      (tester) async {
-    await setup();
-    await pumpTree(
-      tester,
-      SizedBox(
-        key: targetKey,
-        width: 80,
-        child: Table(children: [
-          TableRow(
-            decoration: BoxDecoration(image: assetImage()),
-            children: const [SizedBox(height: 30)],
-          ),
-          TableRow(
-            decoration: BoxDecoration(image: decorationImage()),
-            children: const [SizedBox(height: 30)],
-          ),
-        ]),
-      ),
-    );
-
-    expect(maskRects(), contains(boundsOf(tester, find.byKey(targetKey))));
-  });
 
   Widget scrolled({
     required double offset,
@@ -765,46 +606,6 @@ void main() {
       await expectEveryImagePixelMasked(tester);
     });
   }
-
-  testWidgets(
-      'keeps a decoration masked when its asset bundle changes to the default '
-      'one', (tester) async {
-    await setup();
-    final served = _ServingBundle(image);
-    Widget tree(AssetBundle bundle) => Padding(
-          padding: const EdgeInsets.all(250),
-          child: DefaultAssetBundle(
-            bundle: bundle,
-            child: Container(
-              width: 80,
-              height: 60,
-              decoration: const BoxDecoration(
-                image: DecorationImage(
-                  image: AssetImage('private.png'),
-                  fit: BoxFit.fill,
-                ),
-              ),
-            ),
-          ),
-        );
-    await tester.runAsync(() async {
-      await pumpTree(tester, tree(served));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await tester.pump();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await tester.pump();
-    });
-    expect(maskRects(), hasLength(1));
-
-    await tester.runAsync(() async {
-      await pumpTree(tester, tree(rootBundle));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await tester.pump();
-    });
-    tester.takeException();
-
-    await expectEveryImagePixelMasked(tester);
-  });
 
   testWidgets('a captured frame paints the mask over a decoration image', (
     tester,
