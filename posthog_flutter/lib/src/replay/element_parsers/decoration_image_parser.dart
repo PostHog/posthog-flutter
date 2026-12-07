@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -64,9 +65,7 @@ class DecorationImageParser extends ElementParser {
 
     final geometry = renderObject.geometry;
     if (geometry == null || !geometry.visible) return null;
-    final rect = _clipsToViewport(renderObject)
-        ? renderObject.paintBounds
-        : _maxPaintRect(renderObject, geometry);
+    final rect = _paintedRect(renderObject, geometry);
     if (!rect.size.isValidSize) return null;
 
     final ancestor = PostHogMaskController.instance.containerKey.currentContext
@@ -74,55 +73,63 @@ class DecorationImageParser extends ElementParser {
     return (rect: rect, transform: renderObject.getTransformTo(ancestor));
   }
 
-  static bool _clipsToViewport(RenderSliver sliver) {
+  /// Where a sliver decoration can be visible, in the sliver's coordinates.
+  ///
+  /// The decoration paints over the sliver's whole extent and the viewport
+  /// clips it to the visible part, which is [RenderSliver.paintBounds]. Two
+  /// cases need the wider [_fullExtentRect]: a viewport that does not clip,
+  /// and a reversed axis, where the painted position depends on the Flutter
+  /// version.
+  static Rect _paintedRect(RenderSliver sliver, SliverGeometry geometry) {
     RenderObject? ancestor = sliver.parent;
     while (ancestor != null && ancestor is! RenderViewportBase) {
       ancestor = ancestor.parent;
     }
-    return ancestor is RenderViewportBase && ancestor.clipBehavior != Clip.none;
+    final viewport = ancestor;
+    if (viewport is! RenderViewportBase ||
+        viewport.clipBehavior == Clip.none ||
+        // The viewport clips only when it has overflow, and no public member
+        // reports that.
+        // ignore: invalid_use_of_protected_member
+        !viewport.hasVisualOverflow) {
+      return _fullExtentRect(sliver, geometry);
+    }
+
+    final constraints = sliver.constraints;
+    final reversed = axisDirectionIsReversed(
+      applyGrowthDirectionToAxisDirection(
+        constraints.axisDirection,
+        constraints.growthDirection,
+      ),
+    );
+    if (!reversed) return sliver.paintBounds;
+
+    final viewportRect = MatrixUtils.inverseTransformRect(
+      sliver.getTransformTo(viewport),
+      Offset.zero & viewport.size,
+    );
+    return _fullExtentRect(sliver, geometry).intersect(viewportRect);
   }
 
-  /// The rect a sliver decoration paints into, which extends past the visible
-  /// part of the sliver. Mirrors the protected [RenderSliver.getMaxPaintRect].
-  static Rect _maxPaintRect(RenderSliver sliver, SliverGeometry geometry) {
+  /// The visible part of the sliver, extended on both sides by the extent
+  /// that is scrolled out of view.
+  static Rect _fullExtentRect(RenderSliver sliver, SliverGeometry geometry) {
     final constraints = sliver.constraints;
-    var maxPaintExtent = geometry.maxPaintExtent;
-    if (maxPaintExtent.isInfinite) {
-      maxPaintExtent = constraints.scrollOffset +
+    var extent = math.max(geometry.maxPaintExtent, geometry.scrollExtent);
+    if (extent.isInfinite) {
+      extent = geometry.paintExtent +
           geometry.cacheExtent +
-          constraints.cacheOrigin;
+          constraints.cacheOrigin.abs();
     }
-    final paintExtent = geometry.paintExtent;
-    final leadingOffset = clampDouble(
-      constraints.scrollOffset,
-      0.0,
-      geometry.scrollExtent - geometry.maxScrollObstructionExtent,
-    );
+    final hidden =
+        constraints.scrollOffset + math.max(0.0, extent - geometry.paintExtent);
     final crossAxisExtent =
         geometry.crossAxisExtent ?? constraints.crossAxisExtent;
-    final rect = switch (constraints.axis) {
-      Axis.horizontal =>
-        Rect.fromLTWH(-leadingOffset, 0.0, maxPaintExtent, crossAxisExtent),
-      Axis.vertical =>
-        Rect.fromLTWH(0.0, -leadingOffset, crossAxisExtent, maxPaintExtent),
-    };
-    return switch (applyGrowthDirectionToAxisDirection(
-      constraints.axisDirection,
-      constraints.growthDirection,
-    )) {
-      AxisDirection.right || AxisDirection.down => rect,
-      AxisDirection.left => Rect.fromLTRB(
-          paintExtent - rect.right,
-          rect.top,
-          paintExtent - rect.left,
-          rect.bottom,
-        ),
-      AxisDirection.up => Rect.fromLTRB(
-          rect.left,
-          paintExtent - rect.bottom,
-          rect.right,
-          paintExtent - rect.top,
-        ),
+    return switch (constraints.axis) {
+      Axis.horizontal => Rect.fromLTRB(
+          -hidden, 0, geometry.paintExtent + hidden, crossAxisExtent),
+      Axis.vertical => Rect.fromLTRB(
+          0, -hidden, crossAxisExtent, geometry.paintExtent + hidden),
     };
   }
 }

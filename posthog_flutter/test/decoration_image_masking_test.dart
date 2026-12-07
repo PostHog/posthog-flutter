@@ -410,7 +410,9 @@ void main() {
         slivers: [
           if (leading > 0) SliverToBoxAdapter(child: box(leading)),
           DecoratedSliver(
-            decoration: BoxDecoration(image: decorationImage()),
+            decoration: BoxDecoration(
+              image: DecorationImage(image: provider, fit: BoxFit.fill),
+            ),
             sliver: SliverToBoxAdapter(child: box(300)),
           ),
           SliverToBoxAdapter(child: box(300)),
@@ -427,12 +429,12 @@ void main() {
     expect(maskRects(), [const Rect.fromLTWH(0, 0, 50, 80)]);
   });
 
-  testWidgets('masks the visible part of a reversed DecoratedSliver',
+  testWidgets('masks the whole viewport for a reversed DecoratedSliver',
       (tester) async {
     await setup();
     await pumpTree(tester, scrolled(offset: 250, reverse: true));
 
-    expect(maskRects(), [const Rect.fromLTRB(0, 50, 80, 100)]);
+    expect(maskRects(), [const Rect.fromLTWH(0, 0, 80, 100)]);
   });
 
   testWidgets('does not mask a DecoratedSliver that is scrolled away',
@@ -449,8 +451,71 @@ void main() {
     await setup();
     await pumpTree(tester, scrolled(offset: 0, clip: Clip.none, leading: 60));
 
-    expect(maskRects(), [const Rect.fromLTWH(0, 60, 80, 300)]);
+    expect(maskRects(), [const Rect.fromLTRB(0, -200, 80, 360)]);
   });
+
+  for (final (name, direction, reverse) in [
+    ('vertical', Axis.vertical, false),
+    ('reversed vertical', Axis.vertical, true),
+    ('horizontal', Axis.horizontal, false),
+    ('reversed horizontal', Axis.horizontal, true),
+  ]) {
+    for (final (offset, clip) in [
+      (0.0, Clip.none),
+      (250.0, Clip.none),
+      (0.0, Clip.hardEdge),
+      (250.0, Clip.hardEdge),
+    ]) {
+      testWidgets(
+          'covers every image pixel of a $name DecoratedSliver at offset '
+          '$offset with $clip', (tester) async {
+        await setup();
+        await pumpTree(
+          tester,
+          Padding(
+            padding: const EdgeInsets.all(250),
+            child: scrolled(
+              offset: offset,
+              direction: direction,
+              reverse: reverse,
+              clip: clip,
+              leading: 60,
+            ),
+          ),
+        );
+        final rects = maskRects();
+        final boundary = controller.containerKey.currentContext!
+            .findRenderObject() as RenderRepaintBoundary;
+
+        var imagePixels = 0;
+        final uncovered = <Offset>[];
+        await tester.runAsync(() async {
+          final frame = await boundary.toImage(pixelRatio: 1);
+          try {
+            final data =
+                (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+            for (var y = 0; y < frame.height; y++) {
+              for (var x = 0; x < frame.width; x++) {
+                if (data.getUint32((y * frame.width + x) * 4) != 0xff0000ff) {
+                  continue;
+                }
+                imagePixels++;
+                final point = Offset(x + 0.5, y + 0.5);
+                if (!rects.any((rect) => rect.contains(point))) {
+                  uncovered.add(point);
+                }
+              }
+            }
+          } finally {
+            frame.dispose();
+          }
+        });
+
+        expect(imagePixels, greaterThan(0));
+        expect(uncovered, isEmpty);
+      });
+    }
+  }
 
   testWidgets('masks an Ink with padding and no size', (tester) async {
     await setup();
