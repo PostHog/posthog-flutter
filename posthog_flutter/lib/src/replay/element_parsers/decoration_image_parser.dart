@@ -75,11 +75,10 @@ class DecorationImageParser extends ElementParser {
 
   /// Where a sliver decoration can be visible, in the sliver's coordinates.
   ///
-  /// The decoration paints over the sliver's whole extent and the viewport
-  /// clips it to the visible part, which is [RenderSliver.paintBounds]. Two
-  /// cases need the wider [_fullExtentRect]: a viewport that does not clip,
-  /// and a reversed axis, where the painted position depends on the Flutter
-  /// version.
+  /// The decoration paints over the sliver's whole extent, also outside
+  /// [RenderSliver.paintBounds], and only a viewport that clips cuts it. On a
+  /// reversed axis the side the hidden extent paints on depends on the
+  /// Flutter version, so the rect extends on both sides.
   static Rect _paintedRect(RenderSliver sliver, SliverGeometry geometry) {
     RenderObject? ancestor = sliver.parent;
     while (ancestor != null && ancestor is! RenderViewportBase) {
@@ -102,18 +101,22 @@ class DecorationImageParser extends ElementParser {
         constraints.growthDirection,
       ),
     );
-    if (!reversed) return sliver.paintBounds;
-
     final viewportRect = MatrixUtils.inverseTransformRect(
       sliver.getTransformTo(viewport),
       Offset.zero & viewport.size,
     );
-    return _fullExtentRect(sliver, geometry).intersect(viewportRect);
+    return _fullExtentRect(sliver, geometry, bothSides: reversed)
+        .intersect(viewportRect);
   }
 
-  /// The visible part of the sliver, extended on both sides by the extent
-  /// that is scrolled out of view.
-  static Rect _fullExtentRect(RenderSliver sliver, SliverGeometry geometry) {
+  /// The visible part of the sliver, extended by the extent that is scrolled
+  /// out of view: on each side by its own part, or with [bothSides] on both
+  /// sides by the whole of it.
+  static Rect _fullExtentRect(
+    RenderSliver sliver,
+    SliverGeometry geometry, {
+    bool bothSides = true,
+  }) {
     final constraints = sliver.constraints;
     var extent = math.max(geometry.maxPaintExtent, geometry.scrollExtent);
     if (extent.isInfinite) {
@@ -121,8 +124,13 @@ class DecorationImageParser extends ElementParser {
           geometry.cacheExtent +
           constraints.cacheOrigin.abs();
     }
-    final hidden =
-        constraints.scrollOffset + math.max(0.0, extent - geometry.paintExtent);
+    final before = constraints.scrollOffset;
+    final after = bothSides
+        ? math.max(0.0, extent - geometry.paintExtent)
+        : math.max(0.0, extent - before - geometry.paintExtent);
+    final leading = bothSides ? before + after : before;
+    final trailing =
+        geometry.paintExtent + (bothSides ? before + after : after);
     // Before Flutter 3.44 the decoration paints over the cross axis extent of
     // the constraints, also when the child sliver is narrower.
     final crossAxisExtent = math.max(
@@ -130,10 +138,8 @@ class DecorationImageParser extends ElementParser {
       constraints.crossAxisExtent,
     );
     return switch (constraints.axis) {
-      Axis.horizontal => Rect.fromLTRB(
-          -hidden, 0, geometry.paintExtent + hidden, crossAxisExtent),
-      Axis.vertical => Rect.fromLTRB(
-          0, -hidden, crossAxisExtent, geometry.paintExtent + hidden),
+      Axis.horizontal => Rect.fromLTRB(-leading, 0, trailing, crossAxisExtent),
+      Axis.vertical => Rect.fromLTRB(0, -leading, crossAxisExtent, trailing),
     };
   }
 }

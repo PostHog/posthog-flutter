@@ -544,6 +544,25 @@ void main() {
     await expectEveryImagePixelMasked(tester);
   });
 
+  testWidgets(
+      'covers every image pixel of a decorated pinned header under another '
+      'pinned header', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Padding(
+        padding: const EdgeInsets.all(250),
+        child: scrolled(
+          offset: 45,
+          header: const PinnedHeaderSliver(child: SizedBox(height: 30)),
+          sliver: const PinnedHeaderSliver(child: SizedBox(height: 30)),
+        ),
+      ),
+    );
+
+    await expectEveryImagePixelMasked(tester);
+  });
+
   for (final clip in [Clip.none, Clip.hardEdge]) {
     testWidgets(
         'covers every image pixel of a DecoratedSliver that fits the viewport '
