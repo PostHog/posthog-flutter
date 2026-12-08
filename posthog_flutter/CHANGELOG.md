@@ -1,5 +1,15 @@
 ## Next
 
+## 6.4.0
+
+### Minor Changes
+
+- eac540d: Optional open text, rating, single choice and multiple choice survey questions now show a separate Skip button below Submit, and Submit stays disabled until the question is answered. Skip records no answer for every question type and discards any answer already entered. Optional questions that submit automatically also show Skip. The Skip label comes from the survey's `skipButtonText` appearance setting and defaults to "Skip".
+
+### Patch Changes
+
+- eac540d: Surveys rendered natively on iOS and Android now pass the `skipButtonText` appearance field to Flutter, so a custom or translated Skip label set in PostHog is used. Requires posthog-ios 4.3.0 and posthog-android 4.2.8 or later.
+
 ## 6.3.1
 
 ### Patch Changes
