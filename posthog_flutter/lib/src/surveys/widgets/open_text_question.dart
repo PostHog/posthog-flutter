@@ -23,7 +23,7 @@ class OpenTextQuestion extends StatefulWidget {
   final String buttonText;
   final bool optional;
   final SurveyAppearance appearance;
-  final void Function(String) onSubmit;
+  final void Function(String?) onSubmit;
 
   @override
   State<OpenTextQuestion> createState() => _OpenTextQuestionState();
@@ -105,7 +105,7 @@ class _OpenTextQuestionState extends State<OpenTextQuestion> {
             ),
             if (widget.optional)
               SurveySkipButton(
-                onPressed: () => widget.onSubmit(''),
+                onPressed: () => widget.onSubmit(null),
                 appearance: widget.appearance,
               ),
           ],

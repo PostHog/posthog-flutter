@@ -39,7 +39,7 @@ class PostHogDisplaySurveyAppearance {
   final String? submitButtonColor;
   final String? submitButtonText;
 
-  /// Label of the Skip button on optional questions. Null or empty shows
+  /// Label of the Skip button on optional questions. Null or blank shows
   /// "Skip".
   final String? skipButtonText;
   final String? submitButtonTextColor;
