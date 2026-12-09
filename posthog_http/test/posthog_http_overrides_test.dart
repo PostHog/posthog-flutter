@@ -159,6 +159,16 @@ class _ThrowingAfterCloseRequest implements HttpClientRequest {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ChainingOverrides extends HttpOverrides {
+  _ChainingOverrides(this.previous);
+
+  final HttpOverrides previous;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      previous.createHttpClient(context);
+}
+
 typedef _Handler = Future<void> Function(HttpRequest request);
 
 void main() {
@@ -307,6 +317,97 @@ void main() {
     expect(platform.calls, hasLength(1));
   });
 
+  test('forwards client members to the inner client', () async {
+    final inner = _FakeClient();
+    Future<bool> authenticate(Uri url, String scheme, String? realm) async =>
+        true;
+    Future<ConnectionTask<Socket>> connectionFactory(
+      Uri url,
+      String? proxyHost,
+      int? proxyPort,
+    ) =>
+        Socket.startConnect('localhost', 1);
+    String findProxy(Uri url) => 'DIRECT';
+    Future<bool> authenticateProxy(
+      String host,
+      int port,
+      String scheme,
+      String? realm,
+    ) async =>
+        true;
+    bool badCertificateCallback(X509Certificate cert, String host, int port) =>
+        false;
+    void keyLog(String line) {}
+    final credentials = HttpClientBasicCredentials('user', 'pass');
+    final credentialsUrl = Uri.parse('http://h/');
+
+    await withHook(
+      () async {
+        final client = HttpClient()
+          ..idleTimeout = const Duration(seconds: 3)
+          ..connectionTimeout = const Duration(seconds: 4)
+          ..maxConnectionsPerHost = 5
+          ..autoUncompress = false
+          ..userAgent = 'agent'
+          ..authenticate = authenticate
+          ..connectionFactory = connectionFactory
+          ..findProxy = findProxy
+          ..authenticateProxy = authenticateProxy
+          ..badCertificateCallback = badCertificateCallback
+          ..keyLog = keyLog;
+        client.addCredentials(credentialsUrl, 'realm', credentials);
+        client.addProxyCredentials('proxy', 8080, 'proxy-realm', credentials);
+
+        expect(client.idleTimeout, const Duration(seconds: 3));
+        expect(client.connectionTimeout, const Duration(seconds: 4));
+        expect(client.maxConnectionsPerHost, 5);
+        expect(client.autoUncompress, isFalse);
+        expect(client.userAgent, 'agent');
+
+        client.close(force: true);
+      },
+      previous: _ClientOverrides(inner),
+    );
+
+    expect(inner.values, {
+      'idleTimeout': const Duration(seconds: 3),
+      'connectionTimeout': const Duration(seconds: 4),
+      'maxConnectionsPerHost': 5,
+      'autoUncompress': false,
+      'userAgent': 'agent',
+      'authenticate': same(authenticate),
+      'connectionFactory': same(connectionFactory),
+      'findProxy': same(findProxy),
+      'authenticateProxy': same(authenticateProxy),
+      'badCertificateCallback': same(badCertificateCallback),
+      'keyLog': same(keyLog),
+    });
+    Invocation called(String name) =>
+        inner.invocations.singleWhere((i) => _memberName(i.memberName) == name);
+    expect(
+      called('addCredentials').positionalArguments,
+      [credentialsUrl, 'realm', same(credentials)],
+    );
+    expect(
+      called('addProxyCredentials').positionalArguments,
+      ['proxy', 8080, 'proxy-realm', same(credentials)],
+    );
+    expect(called('close').namedArguments, {#force: true});
+    for (final getter in [
+      'idleTimeout',
+      'connectionTimeout',
+      'maxConnectionsPerHost',
+      'autoUncompress',
+      'userAgent',
+    ]) {
+      expect(
+        inner.invocations
+            .where((i) => i.isGetter && _memberName(i.memberName) == getter),
+        hasLength(1),
+      );
+    }
+  });
+
   test('install twice wraps once', () async {
     await withHook(() => send((c) => c.getUrl(url('/'))), installs: 2);
 
@@ -326,17 +427,35 @@ void main() {
     }
   });
 
+  test('install through a chaining override wraps once', () async {
+    try {
+      PostHogHttpOverrides.install();
+      HttpOverrides.runWithHttpOverrides(
+        PostHogHttpOverrides.install,
+        _ChainingOverrides(HttpOverrides.current!),
+      );
+
+      await send((c) => c.getUrl(url('/')));
+    } finally {
+      HttpOverrides.global = globalBefore;
+    }
+
+    expect(platform.calls, hasLength(1));
+  });
+
   test('an override set after install replaces the hook', () async {
     final hook = installedHook();
+    final replacing = _PreviousOverrides();
 
     await HttpOverrides.runWithHttpOverrides(
       () => HttpOverrides.runWithHttpOverrides(
         () => send((c) => c.getUrl(url('/'))),
-        _PreviousOverrides(),
+        replacing,
       ),
       hook,
     );
 
+    expect(replacing.created, 1);
     expect(platform.calls, isEmpty);
   });
 
@@ -630,6 +749,22 @@ void main() {
       );
 
       expect(platform.calls.single.transferSize, 30);
+    });
+
+    test('uses the request length when the response length is unknown',
+        () async {
+      respondWith('x' * 30, knownLength: false);
+
+      await withHook(
+        () => send((c) async {
+          final request = await c.postUrl(url('/'));
+          request.contentLength = 12;
+          request.write('y' * 12);
+          return request;
+        }),
+      );
+
+      expect(platform.calls.single.transferSize, 12);
     });
 
     test('is null when both content lengths are unknown', () async {

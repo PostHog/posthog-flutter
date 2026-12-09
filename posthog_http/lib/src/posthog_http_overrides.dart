@@ -19,6 +19,11 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 ///   HTTP/2 adapters, and gRPC.
 /// * Each isolate needs its own [install].
 /// * An [HttpOverrides] that the app sets after [install] replaces this one.
+/// * [install] sets the global override only. Inside an
+///   [HttpOverrides.runZoned] zone that sets its own `createHttpClient`,
+///   requests are not recorded.
+/// * Redirects followed by hand with [HttpClientResponse.redirect] record only
+///   the first request.
 ///
 /// Use this hook or a client adapter such as `PostHogHttpClient`, not both:
 /// with both, a request is recorded twice. The exception is an adapter over a
@@ -45,6 +50,7 @@ class PostHogHttpOverrides extends HttpOverrides {
     final inner = previous != null
         ? previous.createHttpClient(context)
         : super.createHttpClient(context);
+    if (inner is _RecordingHttpClient) return inner;
     return _RecordingHttpClient(inner);
   }
 

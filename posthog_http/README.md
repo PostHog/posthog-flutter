@@ -57,6 +57,8 @@ Limits:
 - `cupertino_http`, `cronet_http`, the Dio native adapter, the Dio HTTP/2 adapter, and gRPC are not recorded.
 - Each isolate needs its own `install()`.
 - An `HttpOverrides` your app sets after `install()` replaces this one.
+- `install()` sets the global override only. Inside an `HttpOverrides.runZoned` zone that sets its own `createHttpClient`, requests are not recorded.
+- Redirects followed by hand with `HttpClientResponse.redirect()` record only the first request.
 - Full URLs are recorded, query strings included.
 - Redirects that `dart:io` follows inside one request count as one request.
 
