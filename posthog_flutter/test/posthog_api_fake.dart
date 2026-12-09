@@ -361,6 +361,12 @@ class _InProcessHeaders implements HttpHeaders {
   String? value(String name) => values[name.toLowerCase()];
 
   @override
+  List<String>? operator [](String name) {
+    final value = values[name.toLowerCase()];
+    return value == null ? null : [value];
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

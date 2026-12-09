@@ -633,6 +633,34 @@ class FileEventQueue {
     return events;
   }
 
+  /// The serialized size of the queued event [id], or null while it is
+  /// unmeasured or when it is not queued.
+  int? sizeOf(String id) => _sizes[id];
+
+  /// Replaces the queued event [id] with [event], keeping its place in the
+  /// queue, once it is written. An event that is no longer queued is left
+  /// alone.
+  Future<void> replace(String id, Map<String, Object?> event) {
+    if (!_ids.contains(id)) return SynchronousFuture(null);
+    final path = _directory.isEmpty ? null : _pathOf(id);
+    void done(QueueWriteResult result) {
+      // Removed while the worker wrote it: the deletion comes after.
+      if (!_ids.contains(id)) return;
+      _untrack(id);
+      _track(id, result.bytes ?? 0);
+      if (path == null || result.error != null) {
+        _unwritten[id] = event;
+      } else {
+        _unwritten.remove(id);
+      }
+    }
+
+    return _job(_worker.write(path, event)).then(
+      done,
+      onError: (Object e) => done((bytes: null, tooLarge: false, error: '$e')),
+    );
+  }
+
   /// Removes the events with the given [ids]; unknown ids are ignored.
   void remove(Iterable<String> ids) {
     final removed = ids.toSet();

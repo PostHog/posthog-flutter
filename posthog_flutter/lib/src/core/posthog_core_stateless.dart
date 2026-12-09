@@ -206,9 +206,9 @@ abstract class PostHogCoreStateless {
     final aiMaxQueueSize = config.captureAiMaxQueueSize ?? 0;
     final aiTimeout = config.captureAiTimeout ?? Duration.zero;
     final aiMaxEventBytes = config.captureAiMaxEventBytes ?? 0;
-    if (aiMaxEventBytes > captureAiMaxEventBytes) {
+    if (aiMaxEventBytes > captureAiCapCeilingBytes) {
       logger.warn('captureAiMaxEventBytes $aiMaxEventBytes is over the '
-          '$captureAiMaxEventBytes byte ceiling, using the ceiling.');
+          '$captureAiCapCeilingBytes byte ceiling, using the ceiling.');
     }
     _ai = _CaptureLane(
       path: captureV1AiPath,
@@ -219,12 +219,15 @@ abstract class PostHogCoreStateless {
           aiMaxQueueSize > 0 ? aiMaxQueueSize : captureAiDefaultMaxQueueSize,
       compression: config.captureAiCompression ?? PostHogCompression.gzip,
       timeout: aiTimeout > Duration.zero ? aiTimeout : captureAiDefaultTimeout,
-      maxEventBytes:
-          aiMaxEventBytes > 0 && aiMaxEventBytes < captureAiMaxEventBytes
-              ? aiMaxEventBytes
-              : captureAiMaxEventBytes,
+      aiLimit: _AiEventLimit(
+        option: aiMaxEventBytes > 0
+            ? min(aiMaxEventBytes, captureAiCapCeilingBytes)
+            : null,
+        learnedCap: inCaptureAiCapRange(_storedAiCaps[_apiKey]),
+      ),
       maxQueueBytes: captureAiMaxQueueBytes,
     );
+    _warnIfCapBelowOption(_ai.aiLimit!);
 
     for (final lane in [_analytics, _ai]) {
       final queue = lane.queue;
@@ -568,10 +571,42 @@ abstract class PostHogCoreStateless {
     });
   }
 
+  /// The AI event caps capture reported, by project token.
+  ///
+  /// Read back from JSON, so only entries that are integers are kept.
+  Map<String, int> get _storedAiCaps => {
+        if (storage
+                .getProperty<Map>(PostHogPersistedProperty.captureAiEventCaps)
+            case final Map stored)
+          for (final MapEntry(:key, :value) in stored.entries)
+            if (key is String && value is int) key: value,
+      };
+
+  /// Learns [cap], when it is valid, as the AI event cap of this project:
+  /// it replaces the one learned before, raising or lowering it, and is kept
+  /// for the next run.
+  void _observeAiCap(_AiEventLimit limit, int? cap) {
+    if (cap == null || cap == limit.learnedCap) return;
+    limit.learnedCap = cap;
+    storage.setProperty(PostHogPersistedProperty.captureAiEventCaps,
+        {..._storedAiCaps, _apiKey: cap});
+    _warnIfCapBelowOption(limit);
+  }
+
+  void _warnIfCapBelowOption(_AiEventLimit limit) {
+    final option = limit.option;
+    final cap = limit.learnedCap;
+    if (option == null || cap == null || cap >= option || limit.warned) return;
+    limit.warned = true;
+    logger.warn('captureAiMaxEventBytes is $option bytes but this project\'s '
+        'cap is $cap; larger AI events lose their content.');
+  }
+
   /// Queues [message] on [lane], with [uuid] or a new one, and returns its
-  /// uuid, with whether the queue keeps it: the AI queue drops an event over
-  /// its size limit. Its capture v1 [options] are queued with it; the legacy
-  /// option properties are converted only when the request is built, see
+  /// uuid, with whether the queue keeps it: the AI queue removes the content
+  /// of an event over its size limit, and drops it when none is left to
+  /// remove. Its capture v1 [options] are queued with it; the legacy option
+  /// properties are converted only when the request is built, see
   /// [captureV1Event].
   ({String uuid, Future<bool> queued}) _enqueue(
     _CaptureLane lane,
@@ -581,6 +616,8 @@ abstract class PostHogCoreStateless {
     String? timestamp,
     String? uuid,
   }) {
+    final eventTimestamp = timestamp ?? currentISOTime();
+    final eventUuid = uuid ?? generateUuidV7();
     final prepared = <String, Object?>{
       ...message,
       if (message['properties'] case final Map properties)
@@ -590,8 +627,8 @@ abstract class PostHogCoreStateless {
       'type': type,
       'library': postHogFlutterSdkName,
       'library_version': postHogFlutterVersion,
-      'timestamp': timestamp ?? currentISOTime(),
-      'uuid': uuid ?? generateUuidV7(),
+      'timestamp': eventTimestamp,
+      'uuid': eventUuid,
     };
 
     final queue = lane.queue;
@@ -599,10 +636,19 @@ abstract class PostHogCoreStateless {
     // An event that can still be dropped for its size makes room only once
     // it is kept, so that it never displaces an older one for nothing.
     if (maxEventBytes == null) _makeRoom(lane, queued: queue.length + 1);
-    final queued = queue.add(prepared, maxBytes: maxEventBytes).then((result) {
+    final queued =
+        queue.add(prepared, maxBytes: maxEventBytes).then<bool>((result) {
       if (result == queueWriteEvicted) return false;
       if (result.tooLarge) {
         // Name and size only: AI properties can hold prompts and media.
+        if (hasAiContent(prepared)) {
+          _warnContentRemoved(message['event'], result.bytes,
+              'over the $maxEventBytes byte limit');
+          return _sentPropertiesBytes(prepared).then((bytes) => _enqueue(
+                  lane, type, withoutAiContent(prepared, bytesBefore: bytes)!,
+                  timestamp: eventTimestamp, uuid: eventUuid)
+              .queued);
+        }
         logger.warn('Dropping AI event ${message['event']} of '
             '${result.bytes} bytes, over the $maxEventBytes byte limit.');
         return false;
@@ -760,14 +806,61 @@ abstract class PostHogCoreStateless {
   /// retry keeps its request id and `created_at`; otherwise the next batch
   /// from the front of the queue. Once one of the events to retry is gone,
   /// e.g. dropped to make room, the request starts over as a new one.
+  ///
+  /// The events of the AI lane are sized against the cap as it is now, so a
+  /// cap learned while they were queued applies to them.
   Future<List<PostHogQueuedEvent>> _nextBatch(_CaptureLane lane) async {
     final retryIds = lane.retryIds;
     lane.retryIds = null;
     if (retryIds != null) {
       final retry = await lane.queue.peekIds(retryIds);
-      if (retry != null) return retry;
+      if (retry != null) {
+        final fitted = await _fitToLimit(lane, retry);
+        if (fitted.isNotEmpty) return fitted;
+      }
     }
-    return lane.queue.peek(lane.maxBatchSize, maxBytes: captureV1MaxBatchBytes);
+    while (true) {
+      final batch = await lane.queue
+          .peek(lane.maxBatchSize, maxBytes: captureV1MaxBatchBytes);
+      final fitted = await _fitToLimit(lane, batch);
+      // A batch left empty only lost events that were dropped, the ones
+      // behind them are still to be sent.
+      if (fitted.isNotEmpty || batch.isEmpty) return fitted;
+    }
+  }
+
+  /// The events of [batch] that are within the size limit of [lane]. The
+  /// others lose their AI content in the queue, or are dropped when they
+  /// have none or are still too large.
+  Future<List<PostHogQueuedEvent>> _fitToLimit(
+    _CaptureLane lane,
+    List<PostHogQueuedEvent> batch,
+  ) async {
+    final limit = lane.maxEventBytes;
+    if (limit == null) return batch;
+    final queue = lane.queue;
+    final fitted = <PostHogQueuedEvent>[];
+    for (final queued in batch) {
+      final size = queue.sizeOf(queued.id) ?? 0;
+      if (size <= limit) {
+        fitted.add(queued);
+        continue;
+      }
+      // Name and size only: AI properties can hold prompts and media.
+      final name = queued.event['event'];
+      final stripped =
+          await _stripQueued(lane, queued, 'over the $limit byte limit');
+      if (stripped != null) {
+        if ((queue.sizeOf(queued.id) ?? 0) <= limit) {
+          fitted.add((id: queued.id, event: stripped));
+          continue;
+        }
+      }
+      logger.warn('Dropping queued AI event $name of $size bytes, over the '
+          '$limit byte limit.');
+      queue.remove([queued.id]);
+    }
+    return fitted;
   }
 
   /// Sends [batch] to capture v1 and removes from the queue the events that
@@ -785,9 +878,11 @@ abstract class PostHogCoreStateless {
   ) async {
     final queue = lane.queue;
     final Set<String> retryUuids;
+    final Set<String> resendUuids;
     final Duration? retryAfter;
     try {
-      (:retryUuids, :retryAfter) = await _postCaptureV1(lane, batch);
+      (:retryUuids, :resendUuids, :retryAfter) =
+          await _postCaptureV1(lane, batch);
     } catch (e) {
       if (_closed) rethrow;
       if (e is PostHogFetchHttpError &&
@@ -831,7 +926,9 @@ abstract class PostHogCoreStateless {
 
     final delivered = [
       for (final queued in batch)
-        if (!retryUuids.contains(queued.event['uuid'])) queued,
+        if (!retryUuids.contains(queued.event['uuid']) &&
+            !resendUuids.contains(queued.event['uuid']))
+          queued,
     ];
     // Removed by id: the queue may have changed while the batch was in
     // flight, e.g. its oldest events dropped to make room.
@@ -846,20 +943,63 @@ abstract class PostHogCoreStateless {
       return true;
     }
 
+    for (final queued in batch) {
+      if (resendUuids.contains(queued.event['uuid'])) {
+        await _stripQueued(lane, queued, 'refused by capture for its size');
+      }
+    }
     lane.retryIds = [
       for (final queued in batch)
-        if (retryUuids.contains(queued.event['uuid'])) queued.id,
+        if (retryUuids.contains(queued.event['uuid']) ||
+            resendUuids.contains(queued.event['uuid']))
+          queued.id,
     ];
+    // Events refused for their size go out again right away, unless others
+    // of the batch wait for a retry: they travel with those.
+    if (retryUuids.isEmpty) return true;
     // Counts only: uuids and server details can identify users.
-    logger.info('Capture asked to retry ${batch.length - delivered.length} '
+    logger.info('Capture asked to retry ${retryUuids.length} '
         'of ${batch.length} events.');
     _backOff(lane, retryAfter);
     return false;
   }
 
+  /// Whether [batch] is one AI event that still has content to remove.
+  bool _isStrippableSingle(_CaptureLane lane, List<PostHogQueuedEvent> batch) =>
+      lane.ai && batch.length == 1 && hasAiContent(batch.single.event);
+
+  /// Removes the AI content of [queued] in the queue, and returns the event
+  /// as it is now, or null when it has none to remove. Name and size only
+  /// are logged: AI properties can hold prompts and media.
+  Future<Map<String, Object?>?> _stripQueued(
+    _CaptureLane lane,
+    PostHogQueuedEvent queued,
+    String reason,
+  ) async {
+    if (!hasAiContent(queued.event)) return null;
+    final stripped = withoutAiContent(queued.event,
+        bytesBefore: await _sentPropertiesBytes(queued.event));
+    if (stripped == null) return null;
+    _warnContentRemoved(
+        queued.event['event'], lane.queue.sizeOf(queued.id), reason);
+    await lane.queue.replace(queued.id, stripped);
+    return stripped;
+  }
+
+  /// The size of the properties of [event] as capture receives them, which
+  /// is what it limits an AI event by.
+  Future<int> _sentPropertiesBytes(Map<String, Object?> event) =>
+      storage.worker.propertiesBytes(captureV1Event(event, logger));
+
+  void _warnContentRemoved(Object? name, int? bytes, String reason) {
+    logger.warn('Removing the content of AI event $name of $bytes bytes, '
+        '$reason.');
+  }
+
   /// Posts [batch] to capture v1 and returns the uuids of the events the
-  /// server asked to retry, with its `Retry-After`. Every other event was
-  /// delivered or dropped for good.
+  /// server asked to retry, with its `Retry-After`, and of the AI events it
+  /// refused for their size that still have content to remove. Every other
+  /// event was delivered or dropped for good.
   ///
   /// A 2xx whose per-event results cannot be read, also when the response
   /// fails after its status arrived, fails the whole batch for good. It
@@ -868,7 +1008,12 @@ abstract class PostHogCoreStateless {
   ///
   /// Throws [PostHogFetchHttpError] for a non-2xx status or an unreadable
   /// 2xx, and [PostHogFetchNetworkError] for a transport failure.
-  Future<({Set<String> retryUuids, Duration? retryAfter})> _postCaptureV1(
+  Future<
+      ({
+        Set<String> retryUuids,
+        Set<String> resendUuids,
+        Duration? retryAfter
+      })> _postCaptureV1(
     _CaptureLane lane,
     List<PostHogQueuedEvent> batch,
   ) async {
@@ -903,8 +1048,25 @@ abstract class PostHogCoreStateless {
 
     // A transport failure keeps the identity, so the resend reuses it.
     final response = await _fetchCaptureV1(lane, body, headers);
+    final aiLimit = lane.aiLimit;
+    if (aiLimit != null) {
+      _observeAiCap(aiLimit,
+          response.maxEventBytes?.map(parseCaptureAiCap).nonNulls.firstOrNull);
+    }
 
     if (response.status < 200 || response.status >= 300) {
+      // The only event of the request is too large: it goes out again
+      // without its content, which is not a failure.
+      if (response.status == HttpStatus.requestEntityTooLarge &&
+          _isStrippableSingle(lane, batch) &&
+          eventUuids.length == 1) {
+        lane.pendingIdentity = identity.withUuids(uuids);
+        return (
+          retryUuids: <String>{},
+          resendUuids: uuids,
+          retryAfter: response.retryAfter,
+        );
+      }
       if (!isRetriableCaptureV1Status(response.status)) {
         lane.pendingIdentity = null;
         // A multi-event 413 halves the batch and resends it instead.
@@ -931,13 +1093,34 @@ abstract class PostHogCoreStateless {
           'good.');
       throw PostHogFetchHttpError(response.status, '', body.length);
     }
+    final resendUuids = {
+      for (final queued in batch)
+        if (aiLimit != null)
+          if (queued.event['uuid'] case final String uuid
+              when results.tooBig.contains(uuid) && hasAiContent(queued.event))
+            uuid,
+    };
+    if (aiLimit != null) {
+      for (final limit in results.limits) {
+        _observeAiCap(aiLimit, limit);
+      }
+    }
+    // An event sent again without its content is not dropped.
+    final drops = {...results.drops};
+    if (drops[captureAiTooBigDetails] case final int tooBig) {
+      final remaining = tooBig - resendUuids.length;
+      if (remaining > 0) {
+        drops[captureAiTooBigDetails] = remaining;
+      } else {
+        drops.remove(captureAiTooBigDetails);
+      }
+    }
     // Counts and the server's opaque reasons only, one line per batch:
     // uuids and event content can identify users.
-    final dropped = results.drops.values.fold(0, (sum, n) => sum + n);
+    final dropped = drops.values.fold(0, (sum, n) => sum + n);
     if (dropped > 0 || results.duplicates > 0) {
       final reasons = [
-        for (final MapEntry(:key, :value) in results.drops.entries)
-          '$key: $value',
+        for (final MapEntry(:key, :value) in drops.entries) '$key: $value',
       ].join(', ');
       logger.warn('Capture ${lane.path} dropped $dropped of '
           '${batch.length} events for good'
@@ -945,17 +1128,21 @@ abstract class PostHogCoreStateless {
           ' and ${results.duplicates} repeated-uuid copies.');
     }
     final retryUuids = results.retry;
+    final unfinished = {...retryUuids, ...resendUuids};
     lane.pendingIdentity =
-        retryUuids.isEmpty ? null : identity.withUuids(retryUuids);
-    return (retryUuids: retryUuids, retryAfter: response.retryAfter);
+        unfinished.isEmpty ? null : identity.withUuids(unfinished);
+    return (
+      retryUuids: retryUuids,
+      resendUuids: resendUuids,
+      retryAfter: response.retryAfter,
+    );
   }
 
   /// Posts a capture v1 [body], following only 307 and 308 redirects to the
   /// origin of the configured host, at most [_maxCaptureRedirects] times,
   /// with the same body and headers. Any other redirect is returned as it
   /// is, and is terminal.
-  Future<({int status, String? body, Duration? retryAfter, String? location})>
-      _fetchCaptureV1(
+  Future<_Response> _fetchCaptureV1(
     _CaptureLane lane,
     EncodedBody body,
     Map<String, String> headers,
@@ -1019,13 +1206,7 @@ abstract class PostHogCoreStateless {
   /// [PostHogFetchNetworkError], except, with [deliveredOnBodyFailure], one
   /// that happens after a 2xx status arrived: the response is then returned
   /// without a body.
-  Future<
-      ({
-        int status,
-        String? body,
-        Duration? retryAfter,
-        String? location,
-      })> _fetchOnce(
+  Future<_Response> _fetchOnce(
     Uri url,
     EncodedBody body, {
     Map<String, String> headers = const {},
@@ -1047,6 +1228,7 @@ abstract class PostHogCoreStateless {
           body: null,
           retryAfter: attempt.retryAfter,
           location: null,
+          maxEventBytes: attempt.maxEventBytes,
         );
       }
       throw PostHogFetchNetworkError(e);
@@ -1081,13 +1263,7 @@ abstract class PostHogCoreStateless {
     return delay > Duration.zero ? delay : null;
   }
 
-  Future<
-      ({
-        int status,
-        String? body,
-        Duration? retryAfter,
-        String? location,
-      })> _fetch(
+  Future<_Response> _fetch(
     Uri url,
     EncodedBody body,
     _FetchAttempt attempt,
@@ -1127,13 +1303,15 @@ abstract class PostHogCoreStateless {
         _parseRetryAfter(response.headers.value(HttpHeaders.retryAfterHeader));
     attempt
       ..status = response.statusCode
-      ..retryAfter = retryAfter;
+      ..retryAfter = retryAfter
+      ..maxEventBytes = response.headers[captureAiMaxEventBytesHeader];
     final responseBody = await attempt.readBody(response);
     return (
       status: response.statusCode,
       body: responseBody,
       retryAfter: retryAfter,
       location: response.headers.value(HttpHeaders.locationHeader),
+      maxEventBytes: attempt.maxEventBytes,
     );
   }
 
@@ -1174,7 +1352,7 @@ class _CaptureLane {
     required this.maxQueueSize,
     required this.compression,
     required this.timeout,
-    this.maxEventBytes,
+    this.aiLimit,
     this.maxQueueBytes,
   });
 
@@ -1193,8 +1371,13 @@ class _CaptureLane {
   /// by the HTTP client's connection timeout, shared by every endpoint.
   final Duration timeout;
 
+  /// The size limit of the AI lane's events; null on the other lanes.
+  final _AiEventLimit? aiLimit;
+
+  bool get ai => aiLimit != null;
+
   /// The largest serialized event queued; null for no limit.
-  final int? maxEventBytes;
+  int? get maxEventBytes => aiLimit?.maxEventBytes;
 
   /// The most serialized event bytes kept queued; null for no limit.
   final int? maxQueueBytes;
@@ -1227,6 +1410,15 @@ class _CaptureLane {
   }
 }
 
+/// What a request to capture or `/flags` got back.
+typedef _Response = ({
+  int status,
+  String? body,
+  Duration? retryAfter,
+  String? location,
+  List<String>? maxEventBytes,
+});
+
 class _FetchAttempt {
   _FetchAttempt(this._idleTimeout, this._bodyTimeout);
 
@@ -1239,9 +1431,11 @@ class _FetchAttempt {
 
   HttpClientRequest? _request;
 
-  /// The status and `Retry-After` of the response, once it has arrived.
+  /// The status, `Retry-After` and AI event cap header of the response, once
+  /// it has arrived.
   int? status;
   Duration? retryAfter;
+  List<String>? maxEventBytes;
   StreamSubscription<String>? _responseSubscription;
   Completer<String>? _responseBody;
   bool _cancelled = false;
@@ -1329,5 +1523,36 @@ class _FetchAttempt {
     }
     final body = _responseBody;
     if (body != null && !body.isCompleted) body.completeError(timeout);
+  }
+}
+
+/// What bounds the size of an AI event: the `captureAiMaxEventBytes` option
+/// and the cap capture reported for the project.
+class _AiEventLimit {
+  _AiEventLimit({this.option, this.learnedCap});
+
+  /// The properties size the app wants to send at most.
+  final int? option;
+
+  /// The AI event properties cap capture reported for this project, null
+  /// until it does.
+  int? learnedCap;
+
+  /// Whether this client already warned that the cap is below the option.
+  bool warned = false;
+
+  /// The largest serialized event: the effective limit, plus headroom for
+  /// what the properties leave out. Until capture reports a cap the limit is
+  /// the option, or the starting cap without one; after it, the smaller of
+  /// the option, if set, and the cap.
+  int get maxEventBytes {
+    final option = this.option;
+    final cap = learnedCap;
+    final limit = cap == null
+        ? option ?? captureAiStartingCapBytes
+        : option == null
+            ? cap
+            : min(option, cap);
+    return limit + captureAiEventHeadroomBytes;
   }
 }

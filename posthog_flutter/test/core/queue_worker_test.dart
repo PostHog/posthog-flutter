@@ -586,8 +586,10 @@ void main() {
 
       final kept = client.captureAiPrepared(
           r'$ai_span', client.prepareEvent(r'$ai_span')!);
-      final oversized = client.captureAiPrepared(r'$ai_span',
-          client.prepareEvent(r'$ai_span', properties: {'input': 'x' * 2000})!);
+      final oversized = client.captureAiPrepared(
+          r'$ai_span',
+          client
+              .prepareEvent(r'$ai_span', properties: {'input': 'x' * 70000})!);
 
       final uuid = await kept;
       expect(uuid, isNotNull);
@@ -884,7 +886,7 @@ void main() {
       final dropped = posthog.captureAiPrepared(
           r'$ai_span',
           posthog
-              .prepareEvent(r'$ai_span', properties: {'input': 'x' * 2000})!);
+              .prepareEvent(r'$ai_span', properties: {'input': 'x' * 70000})!);
       final kept = posthog.captureAiPrepared(
           r'$ai_trace', posthog.prepareEvent(r'$ai_trace')!);
       final flush = posthog.flush();

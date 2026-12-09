@@ -269,16 +269,32 @@ class PostHogConfig {
   /// Defaults to `null`, which keeps the SDK default.
   Duration? captureAiTimeout;
 
-  /// Maximum size, in bytes, of a [Posthog.captureAi] event. The SDK drops a
-  /// larger event and [Posthog.captureAi] returns `null`.
+  /// The largest size, in bytes, of the serialized `properties` of a
+  /// [Posthog.captureAi] event that you want to send. PostHog may lower it:
+  /// the SDK learns your project's AI event cap from PostHog and never sends
+  /// a larger event than that cap allows, however high this value is.
   ///
-  /// Use it to lower the limit. PostHog drops AI events whose properties are
-  /// over 8 MiB, so a larger value, or a value of `0` or less, uses the
-  /// default. By default the SDK drops a serialized event over 8 MiB plus
-  /// 64 KiB for the rest of the event, measured before compression. A set
-  /// value limits the whole serialized event.
+  /// The SDK measures the whole serialized event, so it allows 64 KiB more
+  /// than this value for the rest of the event. Before this version the
+  /// value limited the whole event, so a small value now lets up to 64 KiB
+  /// more through.
   ///
-  /// Not applied on web, where [Posthog.captureAi] sends nothing.
+  /// An AI event over the limit is not lost: its content (`$ai_input`,
+  /// `$ai_output`, `$ai_output_choices`, `$ai_input_state`,
+  /// `$ai_output_state` and `$ai_tools`) is removed and the rest is sent,
+  /// with `$ai_content_removal_reason` and `$ai_event_bytes_before_removal`
+  /// set. An event with no such content is dropped, and [Posthog.captureAi]
+  /// returns `null`.
+  ///
+  /// Until PostHog reports the cap, the limit is this value, or the default
+  /// cap of 12,000,000 bytes when it is not set. Once it is reported, the
+  /// limit is the smaller of this value and the cap. Values over 48,000,000
+  /// use 48,000,000, and `0` or less uses the default. A cap from PostHog
+  /// below 1,000,000 bytes is ignored.
+  ///
+  /// Applied by the SDK on Windows and Linux, and passed to the native SDKs
+  /// on iOS, macOS and Android. Not applied on web, where
+  /// [Posthog.captureAi] sends nothing.
   ///
   /// Defaults to `null`, which keeps the SDK default.
   int? captureAiMaxEventBytes;

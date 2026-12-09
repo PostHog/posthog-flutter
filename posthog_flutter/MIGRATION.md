@@ -167,7 +167,8 @@ If you send events through your own reverse proxy, update it before you upgrade:
 - **Forward both routes.** Forward `/i/v1/analytics/events` and `/i/v1/ai/events`.
 - **Pass the headers through unchanged.** Pass `Authorization`, every `PostHog-*` header, `Content-Type`, `Content-Encoding`, and `User-Agent`. `Authorization` holds the project token, sent as `Bearer <token>`. PostHog answers `401` without `Authorization` and `400` without the others, and the batch is dropped.
 - **Keep PostHog's credentials.** If your proxy strips other credentials, keep `Authorization` values that start with `Bearer phc_`, `Bearer phs_`, or `Bearer phx_`. Also keep the exact `Bearer <key>` of an older key without a prefix.
-- **Accept request bodies up to 20 MB.** AI requests are often larger than 1 MB, the default limit in nginx and ingress-nginx.
+- **Accept large request bodies.** On `/i/v1/ai/events`, accept bodies of at least 52,800,000 bytes: 48,000,000 bytes of properties plus the rest of the event and the request, capture's own AI body limit. AI requests are often larger than 1 MB, the default limit in nginx and ingress-nginx.
+- **Pass through the `PostHog-Max-Event-Bytes` response header.** The SDK learns the AI event cap of your project from it.
 - **Pass the response through unchanged.** Return PostHog's status code, response body, and `Retry-After` header. A 2xx response whose body isn't PostHog's `{"results": {...}}` drops the events instead of retrying them, and the SDK waits as long as `Retry-After` asks, up to 30 seconds, before it resends.
 - **Forward the client IP.** Forward it in `X-Forwarded-For`, or PostHog geolocates every event to your proxy.
 
@@ -756,7 +757,7 @@ On web, `captureAi` sends nothing and returns `null`.
 On Windows and Linux, AI events have their own queue:
 
 - **The queue.** `captureAi` events have their own on-disk queue of up to `captureAiMaxQueueSize` events (100 by default) and 50 MiB. The oldest are dropped first. `maxQueueSize` doesn't apply.
-- **Large events.** An event over `captureAiMaxEventBytes` (8 MiB plus 64 KiB by default) is dropped, and `captureAi` returns `null`. You can only lower the limit.
+- **Large events.** The SDK learns your project's AI event cap from PostHog (12,000,000 bytes of properties until it does) and applies it, raising or lowering the limit. An event over it, or one PostHog refuses for its size, loses its content and is sent with its metadata; an event without content is dropped, and `captureAi` returns `null`. `captureAiMaxEventBytes` lowers the limit, or is used until the cap is learned.
 - **Compression.** AI requests are gzipped unless you set `captureAiCompression` to `PostHogCompression.none`. `compression` doesn't apply.
 - **Timeouts.** AI requests time out after 60 seconds without progress, or `captureAiTimeout`.
 - **Batches.** AI events use `flushAt` and `maxBatchSize`, like other events.
