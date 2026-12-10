@@ -133,7 +133,9 @@ class WidgetElementsDecipher {
     // An overlay paints its onstage entries and their portals' overlay
     // children, the same set [RenderObject.visitChildrenForSemantics] visits.
     theater.visitChildrenForSemantics((child) {
-      if (!entries.contains(child)) _unparsedOverlayChildren.add(child);
+      if (!entries.contains(child) && (child is! RenderBox || child.hasSize)) {
+        _unparsedOverlayChildren.add(child);
+      }
     });
   }
 
@@ -197,10 +199,7 @@ class WidgetElementsDecipher {
     });
   }
 
-  bool _isPaintedOverlayChild(Element element) {
-    if (element is! RenderObjectElement) return false;
-    final child = element.renderObject;
-    return _unparsedOverlayChildren.contains(child) &&
-        (child is! RenderBox || child.hasSize);
-  }
+  bool _isPaintedOverlayChild(Element element) =>
+      element is RenderObjectElement &&
+      _unparsedOverlayChildren.contains(element.renderObject);
 }
