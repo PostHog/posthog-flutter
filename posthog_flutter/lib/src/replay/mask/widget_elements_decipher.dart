@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/decoration_image_parser.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_data.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_data_factory.dart';
@@ -72,13 +71,6 @@ class WidgetElementsDecipher {
     });
 
     if (unmaskSubtree || !PostHogMaskController.instance.maskAllImages) return;
-    // Ink in a list's cache extent can paint past the list's edge. Hidden
-    // routes, overlay entries and IndexedStack children cannot.
-    if (element is! RenderObjectElement) return;
-    final renderObject = element.renderObject;
-    if (renderObject is! RenderSliver && renderObject is! RenderViewportBase) {
-      return;
-    }
     var children = 0;
     element.visitChildren((_) => children++);
     if (children == onstageChildren) return;

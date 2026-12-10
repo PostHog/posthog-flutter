@@ -543,6 +543,32 @@ void main() {
     expect(maskRects(), isEmpty);
   });
 
+  testWidgets(
+      'masks Ink.image on a covered route that paints on a Material above '
+      'the Navigator', (tester) async {
+    await setup();
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: controller.containerKey,
+        child: MaterialApp(
+          builder: (_, child) => Material(child: child),
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: Ink.image(image: provider, width: 80, height: 60),
+          ),
+        ),
+      ),
+    );
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    navigator.push(
+      PageRouteBuilder<void>(pageBuilder: (_, __, ___) => const SizedBox()),
+    );
+    await tester.pumpAndSettle();
+
+    expect(await imagePixelCount(tester), greaterThan(0));
+    expect(maskRects(), [const Rect.fromLTWH(0, 0, 80, 60)]);
+  });
+
   testWidgets('masks Ink.image in the cache extent above a deep-linked route',
       (tester) async {
     await setup();
