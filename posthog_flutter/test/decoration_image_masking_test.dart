@@ -450,6 +450,21 @@ void main() {
   });
 
   testWidgets(
+      'masks Ink.image in the cache extent of a masked list when maskAllImages '
+      'is off', (tester) async {
+    await setup(images: false);
+    await pumpTree(
+      tester,
+      PostHogMaskWidget(
+        child: listWith(Ink.image(image: provider, width: 80, height: 60)),
+      ),
+    );
+
+    expect(maskRects(), contains(const Rect.fromLTWH(0, 200, 80, 60)));
+    await expectEveryImagePixelMasked(tester);
+  });
+
+  testWidgets(
       'does not mask Ink.image in the cache extent that paints on the item '
       'Material', (tester) async {
     await setup();

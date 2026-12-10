@@ -5,6 +5,7 @@ import 'package:posthog_flutter/src/replay/element_parsers/element_data_factory.
 import 'package:posthog_flutter/src/replay/element_parsers/element_object_parser.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/root_element_provider.dart';
 import 'package:posthog_flutter/src/replay/mask/posthog_mask_controller.dart';
+import 'package:posthog_flutter/src/replay/mask/posthog_mask_widget.dart';
 import 'package:posthog_flutter/src/replay/mask/posthog_unmask_widget.dart';
 import 'package:posthog_flutter/src/replay/mask/sensitive_text_input.dart';
 
@@ -46,8 +47,9 @@ class WidgetElementsDecipher {
   }
 
   void _parseAllElements(ElementData activeElementData, Element element,
-      {bool unmask = false, bool sensitiveText = false}) {
+      {bool unmask = false, bool sensitiveText = false, bool masked = false}) {
     final unmaskSubtree = unmask || element.widget is PostHogUnmaskWidget;
+    final maskedSubtree = masked || element.widget is PostHogMaskWidget;
     final sensitiveSubtree =
         sensitiveText || isSensitiveTextInput(element.widget);
     ElementData? newElementData = _elementObjectParser.relateRenderObject(
@@ -67,10 +69,15 @@ class WidgetElementsDecipher {
     element.debugVisitOnstageChildren((childElement) {
       onstageChildren++;
       _parseAllElements(parentData, childElement,
-          unmask: unmaskSubtree, sensitiveText: sensitiveSubtree);
+          unmask: unmaskSubtree,
+          sensitiveText: sensitiveSubtree,
+          masked: maskedSubtree);
     });
 
-    if (unmaskSubtree || !PostHogMaskController.instance.maskAllImages) return;
+    if (unmaskSubtree ||
+        !(maskedSubtree || PostHogMaskController.instance.maskAllImages)) {
+      return;
+    }
     var children = 0;
     element.visitChildren((_) => children++);
     if (children == onstageChildren) return;
@@ -86,9 +93,14 @@ class WidgetElementsDecipher {
 
   void _parseOffstageInk(ElementData activeElementData, Element element) {
     if (element.widget is PostHogUnmaskWidget) return;
-    if (element is RenderObjectElement &&
-        !DecorationImageParser.isPaintedByParent(element.renderObject)) {
-      return;
+    if (element is RenderObjectElement) {
+      final renderObject = element.renderObject;
+      // Ink below this Material paints on it, and an offstage Material never
+      // paints.
+      if (renderObject is MaterialInkController ||
+          !DecorationImageParser.isPaintedByParent(renderObject)) {
+        return;
+      }
     }
     _elementObjectParser.relateOffstageInk(
       activeElementData,
