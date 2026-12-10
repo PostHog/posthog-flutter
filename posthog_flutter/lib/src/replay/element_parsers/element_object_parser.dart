@@ -163,12 +163,26 @@ class ElementObjectParser {
   void relateOffstageInk(
     ElementData activeElementData,
     Element element,
-    Set<RenderObject> paintedMaterials,
-  ) {
-    if (DecorationImageParser.paintsImage(element) &&
-        DecorationImageParser.paintsInkOnto(element, paintedMaterials)) {
-      _relateDecorationImage(activeElementData, element);
-    }
+    Set<RenderObject> paintedMaterials, {
+    required bool explicitMask,
+  }) {
+    if (!DecorationImageParser.paintsImage(element)) return;
+    final material =
+        DecorationImageParser.inkMaterialOf(element, paintedMaterials);
+    final box = element.renderObject;
+    if (material == null || box is! RenderBox) return;
+    final elementData = _decorationImageParser.relate(element);
+    if (elementData == null) return;
+    // A Material clips its ink features to its own bounds.
+    elementData.rect = elementData.rect.intersect(
+      MatrixUtils.inverseTransformRect(
+        box.getTransformTo(material),
+        Offset.zero & material.size,
+      ),
+    );
+    if (elementData.rect.isEmpty) return;
+    elementData.isExplicitMask = explicitMask;
+    _addDecorationImage(activeElementData, elementData);
   }
 
   ElementData? _relateDecorationImage(
@@ -177,9 +191,16 @@ class ElementObjectParser {
   ) {
     final elementData = _decorationImageParser.relate(element);
     if (elementData == null) return null;
+    _addDecorationImage(activeElementData, elementData);
+    return elementData;
+  }
+
+  void _addDecorationImage(
+    ElementData activeElementData,
+    ElementData elementData,
+  ) {
     // An unmasked child shares its pixels with the image behind it.
     elementData.ignoresUnmask = true;
     activeElementData.addChildren(elementData);
-    return elementData;
   }
 }

@@ -74,10 +74,7 @@ class WidgetElementsDecipher {
           masked: maskedSubtree);
     });
 
-    if (unmaskSubtree ||
-        !(maskedSubtree || PostHogMaskController.instance.maskAllImages)) {
-      return;
-    }
+    if (unmaskSubtree) return;
     var children = 0;
     element.visitChildren((_) => children++);
     if (children == onstageChildren) return;
@@ -86,13 +83,18 @@ class WidgetElementsDecipher {
     element.debugVisitOnstageChildren(onstage.add);
     element.visitChildren((childElement) {
       if (!onstage.contains(childElement)) {
-        _parseOffstageInk(parentData, childElement);
+        _parseOffstageInk(parentData, childElement, masked: maskedSubtree);
       }
     });
   }
 
-  void _parseOffstageInk(ElementData activeElementData, Element element) {
+  void _parseOffstageInk(
+    ElementData activeElementData,
+    Element element, {
+    required bool masked,
+  }) {
     if (element.widget is PostHogUnmaskWidget) return;
+    final maskedSubtree = masked || element.widget is PostHogMaskWidget;
     if (element is RenderObjectElement) {
       final renderObject = element.renderObject;
       // Ink below this Material paints on it, and an offstage Material never
@@ -102,13 +104,20 @@ class WidgetElementsDecipher {
         return;
       }
     }
-    _elementObjectParser.relateOffstageInk(
-      activeElementData,
-      element,
-      _paintedMaterials,
-    );
+    if (maskedSubtree || PostHogMaskController.instance.maskAllImages) {
+      _elementObjectParser.relateOffstageInk(
+        activeElementData,
+        element,
+        _paintedMaterials,
+        explicitMask: maskedSubtree,
+      );
+    }
     element.visitChildren(
-      (childElement) => _parseOffstageInk(activeElementData, childElement),
+      (childElement) => _parseOffstageInk(
+        activeElementData,
+        childElement,
+        masked: maskedSubtree,
+      ),
     );
   }
 }

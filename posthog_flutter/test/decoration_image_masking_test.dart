@@ -83,8 +83,9 @@ void main() {
     await tester.pump();
   }
 
-  List<Rect> maskRects() {
-    final elements = controller.getMaskElements(includeAllWidgets: true);
+  List<Rect> maskRects({bool includeAllWidgets = true}) {
+    final elements =
+        controller.getMaskElements(includeAllWidgets: includeAllWidgets);
     expect(elements, isNotNull);
     return elements!
         .map(
@@ -314,8 +315,11 @@ void main() {
     expect(maskRects(), [const Rect.fromLTRB(0, -200, 80, 360)]);
   });
 
-  Future<void> expectEveryImagePixelMasked(WidgetTester tester) async {
-    final rects = maskRects();
+  Future<void> expectEveryImagePixelMasked(
+    WidgetTester tester, {
+    bool includeAllWidgets = true,
+  }) async {
+    final rects = maskRects(includeAllWidgets: includeAllWidgets);
     final boundary = controller.containerKey.currentContext!.findRenderObject()
         as RenderRepaintBoundary;
 
@@ -449,18 +453,89 @@ void main() {
     expect(maskRects(), isEmpty);
   });
 
+  for (final includeAllWidgets in [true, false]) {
+    testWidgets(
+        'masks Ink.image in the cache extent of a masked list when maskAllImages '
+        'is off (includeAllWidgets: $includeAllWidgets)', (tester) async {
+      await setup(images: false);
+      await pumpTree(
+        tester,
+        PostHogMaskWidget(
+          child: listWith(Ink.image(image: provider, width: 80, height: 60)),
+        ),
+      );
+
+      expect(
+        maskRects(includeAllWidgets: includeAllWidgets),
+        contains(const Rect.fromLTWH(0, 200, 80, 60)),
+      );
+      await expectEveryImagePixelMasked(
+        tester,
+        includeAllWidgets: includeAllWidgets,
+      );
+    });
+
+    testWidgets(
+        'masks a masked Ink.image in the cache extent when maskAllImages is off '
+        '(includeAllWidgets: $includeAllWidgets)', (tester) async {
+      await setup(images: false);
+      await pumpTree(
+        tester,
+        listWith(
+          PostHogMaskWidget(
+            child: Ink.image(image: provider, width: 80, height: 60),
+          ),
+        ),
+      );
+
+      expect(
+        maskRects(includeAllWidgets: includeAllWidgets),
+        contains(const Rect.fromLTWH(0, 200, 80, 60)),
+      );
+      await expectEveryImagePixelMasked(
+        tester,
+        includeAllWidgets: includeAllWidgets,
+      );
+    });
+  }
+
+  Widget inBoundedMaterial(Widget item) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Material(child: listWith(item)),
+          const SizedBox(key: targetKey, width: 200, height: 100),
+        ],
+      );
+
   testWidgets(
-      'masks Ink.image in the cache extent of a masked list when maskAllImages '
-      'is off', (tester) async {
-    await setup(images: false);
+      'does not mask Ink.image in the cache extent outside its Material',
+      (tester) async {
+    await setup();
     await pumpTree(
       tester,
-      PostHogMaskWidget(
-        child: listWith(Ink.image(image: provider, width: 80, height: 60)),
+      inBoundedMaterial(Ink.image(image: provider, width: 80, height: 60)),
+    );
+
+    final sibling = boundsOf(tester, find.byKey(targetKey));
+    expect(maskRects().where((rect) => rect.overlaps(sibling)), isEmpty);
+    expect(await imagePixelCount(tester), 0);
+  });
+
+  testWidgets(
+      'clips Ink.image in the cache extent to the Material it paints on',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      inBoundedMaterial(
+        Transform.translate(
+          offset: const Offset(0, -30),
+          child: Ink.image(image: provider, width: 80, height: 60),
+        ),
       ),
     );
 
-    expect(maskRects(), contains(const Rect.fromLTWH(0, 200, 80, 60)));
+    expect(maskRects(), [const Rect.fromLTWH(0, 170, 80, 30)]);
     await expectEveryImagePixelMasked(tester);
   });
 
