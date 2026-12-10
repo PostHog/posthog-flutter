@@ -529,6 +529,49 @@ void main() {
     expect(await imagePixelCount(tester), 0);
   });
 
+  testWidgets(
+      'leaves Ink.image in the cache extent visible under an unmasked list',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      PostHogUnmaskWidget(
+        child: listWith(Ink.image(image: provider, width: 80, height: 60)),
+      ),
+    );
+
+    expect(maskRects(), isEmpty);
+  });
+
+  testWidgets('masks Ink.image in the cache extent above a deep-linked route',
+      (tester) async {
+    await setup();
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: controller.containerKey,
+        child: MaterialApp(
+          initialRoute: '/a/b',
+          onGenerateRoute: (settings) => PageRouteBuilder<void>(
+            settings: settings,
+            pageBuilder: (_, __, ___) => Material(
+              child: settings.name == '/a'
+                  ? const FittedBox(child: Text('lower route'))
+                  : Align(
+                      alignment: Alignment.topLeft,
+                      child: listWith(
+                        Ink.image(image: provider, width: 80, height: 60),
+                      ),
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(maskRects(), [const Rect.fromLTWH(0, 200, 80, 60)]);
+  });
+
   for (final (name, direction, reverse) in [
     ('vertical', Axis.vertical, false),
     ('reversed vertical', Axis.vertical, true),

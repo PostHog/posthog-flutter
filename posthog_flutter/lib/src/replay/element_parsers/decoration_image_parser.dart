@@ -12,6 +12,17 @@ class DecorationImageParser extends ElementParser {
   static bool paintsImage(Element element) =>
       _decorationsOf(element).any((decoration) => _imageOf(decoration) != null);
 
+  /// Whether the parent of [child] paints it. A box that was never laid out,
+  /// such as one in a route below a deep-linked route, paints nothing, and
+  /// asking its parent would throw.
+  static bool isPaintedByParent(RenderObject child) {
+    final parent = child.parent;
+    if (parent == null) return false;
+    if (child is RenderBox && !child.hasSize) return false;
+    if (parent is RenderBox && !parent.hasSize) return false;
+    return parent.paintsChild(child);
+  }
+
   /// Whether [element] is an [Ink] that paints on one of [paintedMaterials].
   ///
   /// An ink feature paints only when every render object from its box up to
@@ -28,9 +39,8 @@ class DecorationImageParser extends ElementParser {
     if (material == null) return false;
     RenderObject? node = element.renderObject;
     while (node != null && !identical(node, material)) {
-      final parent = node.parent;
-      if (parent == null || !parent.paintsChild(node)) return false;
-      node = parent;
+      if (!isPaintedByParent(node)) return false;
+      node = node.parent;
     }
     return node != null;
   }
