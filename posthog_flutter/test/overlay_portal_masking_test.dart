@@ -137,9 +137,14 @@ void main() {
     );
   }
 
-  Widget withOverlay(Widget overlay, {Widget Function(Widget)? wrap}) =>
+  Widget withOverlay(
+    Widget overlay, {
+    Widget Function(Widget)? wrap,
+    OverlayChildLocation overlayLocation = OverlayChildLocation.nearestOverlay,
+  }) =>
       OverlayPortal(
         controller: portal,
+        overlayLocation: overlayLocation,
         overlayChildBuilder: (_) => Positioned(
           left: 100,
           top: 300,
@@ -148,16 +153,37 @@ void main() {
         child: const SizedBox(width: 10, height: 10),
       );
 
-  Widget inkOverlay() => withOverlay(
-        Material(
-          child: Ink.image(
-            key: overlayKey,
-            image: provider,
-            width: 80,
-            height: 60,
+  Widget inkImage() =>
+      Ink.image(key: overlayKey, image: provider, width: 80, height: 60);
+
+  Widget inkOverlay({
+    OverlayChildLocation overlayLocation = OverlayChildLocation.nearestOverlay,
+  }) =>
+      withOverlay(
+        Material(child: inkImage()),
+        overlayLocation: overlayLocation,
+      );
+
+  Widget nestedNavigator(GlobalKey<NavigatorState> key, Widget page) =>
+      SizedBox(
+        width: 400,
+        height: 400,
+        child: Material(
+          child: Navigator(
+            key: key,
+            onGenerateRoute: (_) => PageRouteBuilder<void>(
+              pageBuilder: (_, __, ___) => page,
+            ),
           ),
         ),
       );
+
+  Future<void> cover(WidgetTester tester, NavigatorState navigator) async {
+    navigator.push(
+      PageRouteBuilder<void>(pageBuilder: (_, __, ___) => const SizedBox()),
+    );
+    await tester.pumpAndSettle();
+  }
 
   Widget listWith(Widget item) => SizedBox(
         width: 200,
@@ -291,23 +317,8 @@ void main() {
         child: Navigator(
           key: navigator,
           onGenerateRoute: (_) => MaterialPageRoute<void>(
-            builder: (_) => OverlayPortal(
-              controller: portal,
-              overlayLocation: OverlayChildLocation.rootOverlay,
-              overlayChildBuilder: (_) => Positioned(
-                left: 100,
-                top: 300,
-                child: Material(
-                  child: Ink.image(
-                    key: overlayKey,
-                    image: provider,
-                    width: 80,
-                    height: 60,
-                  ),
-                ),
-              ),
-              child: const SizedBox(width: 10, height: 10),
-            ),
+            builder: (_) =>
+                inkOverlay(overlayLocation: OverlayChildLocation.rootOverlay),
           ),
         ),
       ),
@@ -318,6 +329,116 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+
+    await expectEveryImagePixelMasked(tester);
+  });
+
+  testWidgets(
+      'masks Ink.image in the overlay of a portal on a covered route that '
+      'paints on a Material above the Navigator', (tester) async {
+    await setup();
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: controller.containerKey,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          builder: (_, child) => Material(color: Colors.white, child: child),
+          home: Align(
+            alignment: Alignment.topLeft,
+            child: withOverlay(inkImage()),
+          ),
+        ),
+      ),
+    );
+    portal.show();
+    await tester.pump();
+    await cover(tester, tester.state<NavigatorState>(find.byType(Navigator)));
+
+    await expectEveryImagePixelMasked(tester);
+  });
+
+  testWidgets(
+      'masks Ink.image in the overlay of a portal on a covered route of a '
+      'nested navigator that paints on a Material above it', (tester) async {
+    await setup();
+    final navigator = GlobalKey<NavigatorState>();
+    await pumpTree(tester, nestedNavigator(navigator, withOverlay(inkImage())));
+    await cover(tester, navigator.currentState!);
+
+    await expectEveryImagePixelMasked(tester);
+  });
+
+  final unmaskOrders = <String, Widget Function(Widget)>{
+    'under an unmasked list': (item) => PostHogUnmaskWidget(
+          child: listWith(item),
+        ),
+    'unmasked in a list item': (item) =>
+        listWith(PostHogUnmaskWidget(child: item)),
+  };
+
+  for (final MapEntry(key: order, value: wrap) in unmaskOrders.entries) {
+    testWidgets(
+        'masks an obscured TextField in the overlay of a portal in the cache '
+        'extent $order', (tester) async {
+      await setup(images: false);
+      await pumpTree(
+        tester,
+        wrap(
+          withOverlay(
+            const SizedBox(width: 80, child: TextField(obscureText: true)),
+          ),
+        ),
+      );
+
+      final field =
+          boundsOf(tester, find.byType(EditableText, skipOffstage: false));
+      expect(maskRects().where((rect) => rect.overlaps(field)), isNotEmpty);
+    });
+  }
+
+  testWidgets(
+      'does not mask the overlay of a portal on a covered route of a nested '
+      'navigator', (tester) async {
+    await setup();
+    final navigator = GlobalKey<NavigatorState>();
+    await pumpTree(tester, nestedNavigator(navigator, inkOverlay()));
+    await cover(tester, navigator.currentState!);
+
+    expect(find.byKey(overlayKey, skipOffstage: false), findsOneWidget);
+    expect(maskRects(), isEmpty);
+    expect(await imagePixels(tester), isEmpty);
+  });
+
+  testWidgets(
+      'does not mask the overlay of a portal in a nested navigator in an '
+      'Offstage', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Offstage(child: nestedNavigator(GlobalKey(), inkOverlay())),
+    );
+
+    expect(find.byKey(overlayKey, skipOffstage: false), findsOneWidget);
+    expect(maskRects(), isEmpty);
+    expect(await imagePixels(tester), isEmpty);
+  });
+
+  testWidgets('masks the overlay of a portal in a hidden IndexedStack child',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      SizedBox(
+        width: 200,
+        height: 200,
+        child: IndexedStack(
+          children: [
+            const SizedBox(),
+            withOverlay(Image(image: provider, width: 80, height: 60)),
+          ],
+        ),
+      ),
+    );
 
     await expectEveryImagePixelMasked(tester);
   });
