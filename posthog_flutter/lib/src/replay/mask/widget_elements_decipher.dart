@@ -3,11 +3,13 @@ import 'package:posthog_flutter/src/replay/element_parsers/element_data.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_data_factory.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_object_parser.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/root_element_provider.dart';
+import 'package:posthog_flutter/src/replay/mask/posthog_mask_controller.dart';
 import 'package:posthog_flutter/src/replay/mask/posthog_unmask_widget.dart';
 import 'package:posthog_flutter/src/replay/mask/sensitive_text_input.dart';
 
 class WidgetElementsDecipher {
   late ElementData _rootElementData;
+  final Set<RenderObject> _paintedMaterials = Set.identity();
 
   final ElementDataFactory _elementDataFactory;
   final ElementObjectParser _elementObjectParser;
@@ -33,7 +35,11 @@ class WidgetElementsDecipher {
 
     _rootElementData = rootElementData;
 
-    _parseAllElements(_rootElementData, rootElement);
+    try {
+      _parseAllElements(_rootElementData, rootElement);
+    } finally {
+      _paintedMaterials.clear();
+    }
 
     return _rootElementData;
   }
@@ -50,9 +56,49 @@ class WidgetElementsDecipher {
       sensitiveText: sensitiveSubtree,
     );
 
+    if (element is RenderObjectElement &&
+        element.renderObject is MaterialInkController) {
+      _paintedMaterials.add(element.renderObject);
+    }
+
+    final parentData = newElementData ?? activeElementData;
+    var onstageChildren = 0;
     element.debugVisitOnstageChildren((childElement) {
-      _parseAllElements(newElementData ?? activeElementData, childElement,
+      onstageChildren++;
+      _parseAllElements(parentData, childElement,
           unmask: unmaskSubtree, sensitiveText: sensitiveSubtree);
     });
+
+    if (unmaskSubtree || !PostHogMaskController.instance.maskAllImages) return;
+    var children = 0;
+    element.visitChildren((_) => children++);
+    if (children == onstageChildren) return;
+
+    final onstage = Set<Element>.identity();
+    element.debugVisitOnstageChildren(onstage.add);
+    element.visitChildren((childElement) {
+      if (!onstage.contains(childElement)) {
+        _parseOffstageInk(parentData, childElement);
+      }
+    });
+  }
+
+  void _parseOffstageInk(ElementData activeElementData, Element element) {
+    if (element.widget is PostHogUnmaskWidget) return;
+    if (element is RenderObjectElement) {
+      final renderObject = element.renderObject;
+      final parent = renderObject.parent;
+      // Nothing below a render object that is not painted can paint, ink
+      // included.
+      if (parent == null || !parent.paintsChild(renderObject)) return;
+    }
+    _elementObjectParser.relateOffstageInk(
+      activeElementData,
+      element,
+      _paintedMaterials,
+    );
+    element.visitChildren(
+      (childElement) => _parseOffstageInk(activeElementData, childElement),
+    );
   }
 }

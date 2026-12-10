@@ -347,6 +347,188 @@ void main() {
     expect(uncovered, isEmpty);
   }
 
+  Widget listWith(
+    Widget item, {
+    Axis direction = Axis.vertical,
+    int index = 2,
+  }) =>
+      SizedBox(
+        width: 200,
+        height: 200,
+        child: ListView.builder(
+          scrollDirection: direction,
+          itemExtent: 100,
+          itemCount: 10,
+          itemBuilder: (context, i) => i == index
+              ? Align(alignment: Alignment.topLeft, child: item)
+              : const SizedBox.shrink(),
+        ),
+      );
+
+  Future<int> imagePixelCount(WidgetTester tester) async {
+    final boundary = controller.containerKey.currentContext!.findRenderObject()
+        as RenderRepaintBoundary;
+    var count = 0;
+    await tester.runAsync(() async {
+      final frame = await boundary.toImage(pixelRatio: 1);
+      try {
+        final data =
+            (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+        for (var i = 0; i < frame.width * frame.height; i++) {
+          if (data.getUint32(i * 4) == 0xff0000ff) count++;
+        }
+      } finally {
+        frame.dispose();
+      }
+    });
+    return count;
+  }
+
+  for (final (name, direction, rect) in [
+    ('vertical', Axis.vertical, const Rect.fromLTWH(0, 200, 80, 60)),
+    ('horizontal', Axis.horizontal, const Rect.fromLTWH(200, 0, 80, 60)),
+  ]) {
+    testWidgets('masks Ink.image in the cache extent of a $name list',
+        (tester) async {
+      await setup();
+      await pumpTree(
+        tester,
+        listWith(
+          Ink.image(image: provider, width: 80, height: 60),
+          direction: direction,
+        ),
+      );
+
+      expect(maskRects(), [rect]);
+      await expectEveryImagePixelMasked(tester);
+    });
+  }
+
+  testWidgets('masks an Ink decoration image in the cache extent of a list',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      listWith(
+        Ink(
+          width: 80,
+          height: 60,
+          decoration: BoxDecoration(image: decorationImage()),
+        ),
+      ),
+    );
+
+    expect(maskRects(), [const Rect.fromLTWH(0, 200, 80, 60)]);
+    await expectEveryImagePixelMasked(tester);
+  });
+
+  testWidgets('leaves Ink.image in the cache extent visible when unmasked',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      listWith(
+        PostHogUnmaskWidget(
+          child: Ink.image(image: provider, width: 80, height: 60),
+        ),
+      ),
+    );
+
+    expect(maskRects(), isEmpty);
+  });
+
+  testWidgets(
+      'does not mask Ink.image in the cache extent when maskAllImages is off',
+      (tester) async {
+    await setup(images: false);
+    await pumpTree(
+      tester,
+      listWith(Ink.image(image: provider, width: 80, height: 60)),
+    );
+
+    expect(maskRects(), isEmpty);
+  });
+
+  testWidgets(
+      'does not mask Ink.image in the cache extent that paints on the item '
+      'Material', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      listWith(
+        Material(child: Ink.image(image: provider, width: 80, height: 60)),
+      ),
+    );
+
+    expect(maskRects(), isEmpty);
+    expect(await imagePixelCount(tester), 0);
+  });
+
+  testWidgets('does not mask an Offstage Ink.image', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Offstage(child: Ink.image(image: provider, width: 80, height: 60)),
+    );
+
+    expect(maskRects(), isEmpty);
+    expect(await imagePixelCount(tester), 0);
+  });
+
+  testWidgets('does not mask Ink.image on a route covered by another route',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Ink.image(key: targetKey, image: provider, width: 80, height: 60),
+    );
+    Navigator.of(tester.element(find.byKey(targetKey))).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ColoredBox(color: Colors.white),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(targetKey, skipOffstage: false), findsOneWidget);
+    expect(maskRects(), isEmpty);
+    expect(await imagePixelCount(tester), 0);
+  });
+
+  testWidgets('does not mask a kept alive Ink.image scrolled out of the list',
+      (tester) async {
+    await setup();
+    final scrollController = ScrollController();
+    addTearDown(scrollController.dispose);
+    await pumpTree(
+      tester,
+      SizedBox(
+        width: 200,
+        height: 200,
+        child: ListView.builder(
+          controller: scrollController,
+          itemExtent: 100,
+          itemCount: 20,
+          itemBuilder: (context, i) => i == 0
+              ? _KeptAlive(
+                  child: Ink.image(
+                    key: targetKey,
+                    image: provider,
+                    width: 80,
+                    height: 60,
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ),
+    );
+    scrollController.jumpTo(1000);
+    await tester.pump();
+
+    expect(find.byKey(targetKey, skipOffstage: false), findsOneWidget);
+    expect(maskRects(), isEmpty);
+    expect(await imagePixelCount(tester), 0);
+  });
+
   for (final (name, direction, reverse) in [
     ('vertical', Axis.vertical, false),
     ('reversed vertical', Axis.vertical, true),
@@ -709,4 +891,25 @@ void main() {
       }
     });
   }, skip: kIsWeb);
+}
+
+class _KeptAlive extends StatefulWidget {
+  const _KeptAlive({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeptAlive> createState() => _KeptAliveState();
+}
+
+class _KeptAliveState extends State<_KeptAlive>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
 }

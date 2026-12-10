@@ -12,6 +12,29 @@ class DecorationImageParser extends ElementParser {
   static bool paintsImage(Element element) =>
       _decorationsOf(element).any((decoration) => _imageOf(decoration) != null);
 
+  /// Whether [element] is an [Ink] that paints on one of [paintedMaterials].
+  ///
+  /// An ink feature paints only when every render object from its box up to
+  /// its [Material] paints the next one, so this applies the same check.
+  static bool paintsInkOnto(
+    Element element,
+    Set<RenderObject> paintedMaterials,
+  ) {
+    if (element.widget is! Ink) return false;
+    final material = switch (Material.maybeOf(element)) {
+      final RenderObject box when paintedMaterials.contains(box) => box,
+      _ => null,
+    };
+    if (material == null) return false;
+    RenderObject? node = element.renderObject;
+    while (node != null && !identical(node, material)) {
+      final parent = node.parent;
+      if (parent == null || !parent.paintsChild(node)) return false;
+      node = parent;
+    }
+    return node != null;
+  }
+
   static List<Decoration> _decorationsOf(Element element) {
     final widget = element.widget;
     // Ink paints on the nearest Material, at the bounds of its own box.

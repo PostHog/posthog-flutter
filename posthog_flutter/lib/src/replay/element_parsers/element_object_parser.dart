@@ -76,13 +76,8 @@ class ElementObjectParser {
 
     if (PostHogMaskController.instance.maskAllImages &&
         DecorationImageParser.paintsImage(element)) {
-      final elementData = _decorationImageParser.relate(element);
-      if (elementData != null) {
-        // An unmasked child shares its pixels with the image behind it.
-        elementData.ignoresUnmask = true;
-        activeElementData.addChildren(elementData);
-        return elementData;
-      }
+      final elementData = _relateDecorationImage(activeElementData, element);
+      if (elementData != null) return elementData;
     }
 
     // Component elements can forward a descendant's render object before an
@@ -160,5 +155,31 @@ class ElementObjectParser {
     }
 
     return null;
+  }
+
+  /// Masks an [Ink] image under an element that is laid out but not on
+  /// stage, such as a list item in the cache extent. The ink paints on a
+  /// [Material] outside that element, so it can show where the element can't.
+  void relateOffstageInk(
+    ElementData activeElementData,
+    Element element,
+    Set<RenderObject> paintedMaterials,
+  ) {
+    if (DecorationImageParser.paintsImage(element) &&
+        DecorationImageParser.paintsInkOnto(element, paintedMaterials)) {
+      _relateDecorationImage(activeElementData, element);
+    }
+  }
+
+  ElementData? _relateDecorationImage(
+    ElementData activeElementData,
+    Element element,
+  ) {
+    final elementData = _decorationImageParser.relate(element);
+    if (elementData == null) return null;
+    // An unmasked child shares its pixels with the image behind it.
+    elementData.ignoresUnmask = true;
+    activeElementData.addChildren(elementData);
+    return elementData;
   }
 }
