@@ -13,6 +13,9 @@ class WidgetElementsDecipher {
   late ElementData _rootElementData;
   final Set<RenderObject> _paintedMaterials = Set.identity();
 
+  /// Onstage overlays, each mapped to whether it is a root overlay.
+  final Map<RenderObject, bool> _onstageOverlays = Map.identity();
+
   final ElementDataFactory _elementDataFactory;
   final ElementObjectParser _elementObjectParser;
   final RootElementProvider _rootElementProvider;
@@ -41,6 +44,7 @@ class WidgetElementsDecipher {
       _parseAllElements(_rootElementData, rootElement);
     } finally {
       _paintedMaterials.clear();
+      _onstageOverlays.clear();
     }
 
     return _rootElementData;
@@ -63,6 +67,7 @@ class WidgetElementsDecipher {
         element.renderObject is MaterialInkController) {
       _paintedMaterials.add(element.renderObject);
     }
+    if (element.widget is Overlay) _addOnstageOverlay(element);
 
     final parentData = newElementData ?? activeElementData;
     var onstageChildren = 0;
@@ -81,30 +86,58 @@ class WidgetElementsDecipher {
 
     final onstage = Set<Element>.identity();
     element.debugVisitOnstageChildren(onstage.add);
+    // Portals on a covered root-overlay entry never paint their overlay child.
+    final findOverlays = !(element is RenderObjectElement &&
+        _onstageOverlays[element.renderObject] == true);
     element.visitChildren((childElement) {
       if (!onstage.contains(childElement)) {
-        _parseOffstageInk(parentData, childElement, masked: maskedSubtree);
+        _parseOffstage(
+          parentData,
+          childElement,
+          masked: maskedSubtree,
+          sensitiveText: sensitiveSubtree,
+          findInk: true,
+          findOverlays: findOverlays,
+        );
       }
     });
   }
 
-  void _parseOffstageInk(
+  void _addOnstageOverlay(Element overlay) {
+    final theater = overlay.renderObject;
+    if (theater == null) return;
+    _onstageOverlays[theater] =
+        overlay.findAncestorStateOfType<OverlayState>() == null;
+  }
+
+  /// Walks an element that is not on stage. It does not paint itself, but
+  /// [Ink] and [OverlayPortal] overlay children in it can paint outside it.
+  void _parseOffstage(
     ElementData activeElementData,
     Element element, {
     required bool masked,
+    required bool sensitiveText,
+    required bool findInk,
+    required bool findOverlays,
   }) {
     if (element.widget is PostHogUnmaskWidget) return;
     final maskedSubtree = masked || element.widget is PostHogMaskWidget;
+    final sensitiveSubtree =
+        sensitiveText || isSensitiveTextInput(element.widget);
+    var findsInk = findInk;
+    RenderObject? renderObject;
     if (element is RenderObjectElement) {
-      final renderObject = element.renderObject;
-      // Ink below this Material paints on it, and an offstage Material never
-      // paints.
+      renderObject = element.renderObject;
+      // Ink below a Material paints on it, and an offstage Material never
+      // paints, so stop looking for ink here.
       if (renderObject is MaterialInkController ||
           !DecorationImageParser.isPaintedByParent(renderObject)) {
-        return;
+        findsInk = false;
       }
     }
-    if (maskedSubtree || PostHogMaskController.instance.maskAllImages) {
+    if (!findsInk && !findOverlays) return;
+    if (findsInk &&
+        (maskedSubtree || PostHogMaskController.instance.maskAllImages)) {
       _elementObjectParser.relateOffstageInk(
         activeElementData,
         element,
@@ -112,12 +145,46 @@ class WidgetElementsDecipher {
         explicitMask: maskedSubtree,
       );
     }
-    element.visitChildren(
-      (childElement) => _parseOffstageInk(
-        activeElementData,
-        childElement,
-        masked: maskedSubtree,
-      ),
-    );
+    element.visitChildren((childElement) {
+      final overlay = _overlayOf(renderObject, childElement);
+      if (overlay == null) {
+        _parseOffstage(
+          activeElementData,
+          childElement,
+          masked: maskedSubtree,
+          sensitiveText: sensitiveSubtree,
+          findInk: findsInk,
+          findOverlays: findOverlays,
+        );
+      } else if (findOverlays &&
+          _paintsOverlayChild(overlay, childElement.renderObject!)) {
+        _parseAllElements(
+          activeElementData,
+          childElement,
+          sensitiveText: sensitiveSubtree,
+          masked: maskedSubtree,
+        );
+      }
+    });
+  }
+
+  /// The overlay that paints [child] when it is an [OverlayPortal]'s overlay
+  /// child, whose render object is attached outside its parent element's.
+  static RenderObject? _overlayOf(RenderObject? parent, Element child) {
+    if (parent == null || child is! RenderObjectElement) return null;
+    final overlay = child.renderObject.parent;
+    return overlay == null || identical(overlay, parent) ? null : overlay;
+  }
+
+  /// An overlay paints only its onstage entries and their overlay children,
+  /// the same set [RenderObject.visitChildrenForSemantics] visits.
+  bool _paintsOverlayChild(RenderObject overlay, RenderObject child) {
+    if (!_onstageOverlays.containsKey(overlay)) return false;
+    if (child is RenderBox && !child.hasSize) return false;
+    var painted = false;
+    overlay.visitChildrenForSemantics((visited) {
+      painted = painted || identical(visited, child);
+    });
+    return painted;
   }
 }
