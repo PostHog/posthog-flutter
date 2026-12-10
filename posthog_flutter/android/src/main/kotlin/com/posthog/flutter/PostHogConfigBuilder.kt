@@ -68,10 +68,7 @@ internal fun manifestSetupArgs(context: Context): Map<String, Any>? {
 }
 
 // Excludes the engine-bound parts (surveys delegate, push identity provider, occlusion detector).
-internal fun buildPostHogConfig(
-    posthogConfig: Map<String, Any>,
-    nativeBeforeSend: List<PostHogBeforeSend>,
-): PostHogAndroidConfig? {
+internal fun buildPostHogConfig(posthogConfig: Map<String, Any>): PostHogAndroidConfig? {
     val projectToken = (posthogConfig["projectToken"] as String?)?.trim()
     if (projectToken.isNullOrEmpty()) {
         Log.e("PostHog", "projectToken must be provided!")
@@ -277,7 +274,7 @@ internal fun buildPostHogConfig(
                 )
             }
         }
-        nativeBeforeSend.forEach { this.addBeforeSend(it) }
+        addBeforeSend(PostHogBeforeSend { event -> PosthogFlutterPlugin.runNativeBeforeSend(event) })
 
         posthogConfig.getIfNotNull<Boolean>("disableGeoIp") {
             disableGeoIp = it

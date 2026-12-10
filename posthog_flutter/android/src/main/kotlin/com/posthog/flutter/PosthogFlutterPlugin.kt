@@ -601,7 +601,7 @@ class PosthogFlutterPlugin :
     }
 
     private fun setupPostHog(posthogConfig: Map<String, Any>) {
-        val config = buildPostHogConfig(posthogConfig, nativeBeforeSendSnapshot()) ?: return
+        val config = buildPostHogConfig(posthogConfig) ?: return
         config.apply {
             posthogConfig.getIfNotNull<Map<String, Any>>("sessionReplayConfig") { replayConfig ->
                 if (sessionReplay) {
@@ -2333,9 +2333,8 @@ class PosthogFlutterPlugin :
          * Return the event, changed or not, to send it, or `null` to drop it. No hooks
          * are added by default.
          *
-         * Add hooks before the SDK is set up: before `Posthog().setup()` runs in Dart,
-         * or in `Application.onCreate` when the SDK is set up from the manifest
-         * (`com.posthog.posthog.AUTO_INIT`). Hooks added later apply from the next setup.
+         * Hooks apply to every event sent after they're added, including when the SDK
+         * is already set up.
          *
          * ```kotlin
          * // MainApplication.onCreate
@@ -2349,7 +2348,10 @@ class PosthogFlutterPlugin :
             synchronized(nativeBeforeSend) { nativeBeforeSend.add(beforeSend) }
         }
 
-        internal fun nativeBeforeSendSnapshot(): List<PostHogBeforeSend> = synchronized(nativeBeforeSend) { nativeBeforeSend.toList() }
+        internal fun runNativeBeforeSend(event: PostHogEvent): PostHogEvent? {
+            val hooks = synchronized(nativeBeforeSend) { nativeBeforeSend.toList() }
+            return hooks.fold<PostHogBeforeSend, PostHogEvent?>(event) { current, hook -> current?.let { hook.run(it) } }
+        }
 
         @VisibleForTesting
         internal fun resetNativeBeforeSendForTesting() {

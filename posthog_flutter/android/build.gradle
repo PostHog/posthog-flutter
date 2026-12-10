@@ -74,6 +74,7 @@ android {
         implementation('com.posthog:posthog-android') {
             version { strictly '[4.2.8,5.0.0)' }
         }
+        implementation 'androidx.startup:startup-runtime:1.1.1'
     }
 
     testOptions {

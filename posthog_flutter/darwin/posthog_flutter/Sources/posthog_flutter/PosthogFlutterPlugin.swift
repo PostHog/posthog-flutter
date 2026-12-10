@@ -97,8 +97,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     /// drop it. No blocks are added by default.
     ///
     /// Add blocks before the SDK is set up: before `Posthog().setup()` runs in
-    /// Dart, or before the plugin registers when the SDK is set up from
-    /// `Info.plist`. Blocks added later apply from the next setup.
+    /// Dart, or before the plugin registers or you call `initPlugin()` when the SDK
+    /// is set up from `Info.plist`. Blocks added later apply from the next setup.
     ///
     /// ```swift
     /// // AppDelegate.swift, before GeneratedPluginRegistrant.register(with: self)
@@ -178,6 +178,27 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         Bundle.main.object(forInfoDictionaryKey: "com.posthog.posthog.CAPTURE_PUSH_NOTIFICATION_OPENED") as? Bool ?? true
     }
 
+    /// Sets up the PostHog iOS or macOS SDK from the `com.posthog.posthog.*` Info.plist keys.
+    ///
+    /// Plugin registration calls this for you, so most apps never need to. Call it yourself
+    /// from `application(_:didFinishLaunchingWithOptions:)` when native code such as an App
+    /// Intent can capture events before the Flutter engine starts: apps using the UIScene
+    /// lifecycle register plugins only once a scene connects, and a background App Intent
+    /// launch connects none. Does nothing when `com.posthog.posthog.AUTO_INIT` is `false` or
+    /// `com.posthog.posthog.PROJECT_TOKEN` is missing. Later calls, including the one made at
+    /// plugin registration, are ignored by the native SDK, so calling it early is safe.
+    ///
+    /// ```swift
+    /// import posthog_flutter
+    ///
+    /// override func application(
+    ///     _ application: UIApplication,
+    ///     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+    /// ) -> Bool {
+    ///     PosthogFlutterPlugin.initPlugin()
+    ///     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    /// }
+    /// ```
     public static func initPlugin() {
         let autoInit = Bundle.main.object(forInfoDictionaryKey: "com.posthog.posthog.AUTO_INIT") as? Bool ?? true
         if !autoInit {
@@ -231,12 +252,10 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
 
     // `anchor` is the engine that called setup(); the static `instance` is only the
     // Info.plist auto-setup fallback. Resolving from `instance` would bind the mint
-    // route to whichever engine registered last.
+    // route to whichever engine registered last. Both are nil when the app calls
+    // initPlugin() before any engine registers; the Info.plist path needs neither.
     private static func setupPostHog(_ posthogConfig: [String: Any], anchor: PosthogFlutterPlugin? = nil) {
-        guard let instance = anchor ?? PosthogFlutterPlugin.instance else {
-            print("[PostHog] Plugin instance not found!")
-            return
-        }
+        let instance = anchor ?? PosthogFlutterPlugin.instance
         let projectToken = (posthogConfig["projectToken"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if projectToken.isEmpty {
@@ -393,7 +412,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             // configure surveys
             let surveys: Bool = posthogConfig["surveys"] as? Bool ?? false
             config.surveys = surveys
-            if surveys {
+            if surveys, let instance {
                 // if surveys are enabled, assign this instance as the survey delegate (we'll take over rendering)
                 config.surveysConfig.surveysDelegate = instance
             }
@@ -489,13 +508,13 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             // Anchor only if unowned: a live owner is never displaced by a secondary
             // engine's setup(). Every provider-enabled engine is kept as a candidate
             // so detach can promote a survivor instead of orphaning the route.
-            if let channel = instance.channel,
+            if let channel = instance?.channel,
                !PosthogFlutterPlugin.pushChannelCandidates.contains(where: { $0 === channel })
             {
                 PosthogFlutterPlugin.pushChannelCandidates.append(channel)
             }
             if PosthogFlutterPlugin.pushChannel == nil {
-                PosthogFlutterPlugin.pushChannel = instance.channel
+                PosthogFlutterPlugin.pushChannel = instance?.channel
             }
             // Resolved at call time, not captured: the native SDK holds this closure
             // for the process lifetime, so binding it to the setup-time instance
