@@ -76,13 +76,8 @@ class ElementObjectParser {
 
     if (PostHogMaskController.instance.maskAllImages &&
         DecorationImageParser.paintsImage(element)) {
-      final elementData = _decorationImageParser.relate(element);
-      if (elementData != null) {
-        // An unmasked child shares its pixels with the image behind it.
-        elementData.ignoresUnmask = true;
-        activeElementData.addChildren(elementData);
-        return elementData;
-      }
+      final elementData = _relateDecorationImage(activeElementData, element);
+      if (elementData != null) return elementData;
     }
 
     // Component elements can forward a descendant's render object before an
@@ -160,5 +155,52 @@ class ElementObjectParser {
     }
 
     return null;
+  }
+
+  /// Masks an [Ink] image under an element that is laid out but not on
+  /// stage, such as a list item in the cache extent. The ink paints on a
+  /// [Material] outside that element, so it can show where the element can't.
+  void relateOffstageInk(
+    ElementData activeElementData,
+    Element element,
+    Set<RenderObject> paintedMaterials, {
+    required bool explicitMask,
+  }) {
+    if (!DecorationImageParser.paintsImage(element)) return;
+    final material =
+        DecorationImageParser.inkMaterialOf(element, paintedMaterials);
+    final box = element.renderObject;
+    if (material == null || box is! RenderBox) return;
+    final elementData = _decorationImageParser.relate(element);
+    if (elementData == null) return;
+    // A Material clips its ink features to its own bounds.
+    elementData.rect = elementData.rect.intersect(
+      MatrixUtils.inverseTransformRect(
+        box.getTransformTo(material),
+        Offset.zero & material.size,
+      ),
+    );
+    if (elementData.rect.isEmpty) return;
+    elementData.isExplicitMask = explicitMask;
+    _addDecorationImage(activeElementData, elementData);
+  }
+
+  ElementData? _relateDecorationImage(
+    ElementData activeElementData,
+    Element element,
+  ) {
+    final elementData = _decorationImageParser.relate(element);
+    if (elementData == null) return null;
+    _addDecorationImage(activeElementData, elementData);
+    return elementData;
+  }
+
+  void _addDecorationImage(
+    ElementData activeElementData,
+    ElementData elementData,
+  ) {
+    // An unmasked child shares its pixels with the image behind it.
+    elementData.ignoresUnmask = true;
+    activeElementData.addChildren(elementData);
   }
 }

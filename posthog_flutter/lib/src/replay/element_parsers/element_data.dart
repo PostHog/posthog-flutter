@@ -14,6 +14,9 @@ class ElementData {
   /// A descendant unmask region does not cut this mask.
   bool ignoresUnmask;
 
+  /// Masked by a [PostHogMaskWidget] whose own mask does not cover it.
+  bool isExplicitMask;
+
   ElementData({
     required this.rect,
     required this.type,
@@ -23,6 +26,7 @@ class ElementData {
     this.isSensitiveText = false,
     this.isUnmask = false,
     this.ignoresUnmask = false,
+    this.isExplicitMask = false,
   });
 
   void addChildren(ElementData elementData) {
@@ -60,7 +64,9 @@ class ElementData {
 
   void _collectMaskWidgetElements(
       ElementData element, List<ElementData> elements) {
-    if (element.widget is PostHogMaskWidget || element.isSensitiveText) {
+    if (element.widget is PostHogMaskWidget ||
+        element.isSensitiveText ||
+        element.isExplicitMask) {
       elements
           .addAll(subtractUnmaskRects(element, element._unmaskedDescendants()));
     }

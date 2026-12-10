@@ -12,6 +12,39 @@ class DecorationImageParser extends ElementParser {
   static bool paintsImage(Element element) =>
       _decorationsOf(element).any((decoration) => _imageOf(decoration) != null);
 
+  /// Whether the parent of [child] paints it. A box that was never laid out,
+  /// such as one in a route below a deep-linked route, paints nothing, and
+  /// asking its parent would throw.
+  static bool isPaintedByParent(RenderObject child) {
+    final parent = child.parent;
+    if (parent == null) return false;
+    if (child is RenderBox && !child.hasSize) return false;
+    if (parent is RenderBox && !parent.hasSize) return false;
+    return parent.paintsChild(child);
+  }
+
+  /// The one of [paintedMaterials] that [element], an [Ink], paints on.
+  ///
+  /// An ink feature paints only when every render object from its box up to
+  /// its [Material] paints the next one, so this applies the same check.
+  static RenderBox? inkMaterialOf(
+    Element element,
+    Set<RenderObject> paintedMaterials,
+  ) {
+    if (element.widget is! Ink) return null;
+    final material = switch (Material.maybeOf(element)) {
+      final RenderBox box when paintedMaterials.contains(box) => box,
+      _ => null,
+    };
+    if (material == null) return null;
+    RenderObject? node = element.renderObject;
+    while (node != null && !identical(node, material)) {
+      if (!isPaintedByParent(node)) return null;
+      node = node.parent;
+    }
+    return node == null ? null : material;
+  }
+
   static List<Decoration> _decorationsOf(Element element) {
     final widget = element.widget;
     // Ink paints on the nearest Material, at the bounds of its own box.
