@@ -1,5 +1,11 @@
 ## Next
 
+## 6.4.1
+
+### Patch Changes
+
+- efc098e: Fix session replay leaving an `Ink` image unmasked when its list item sits just outside the visible part of a list, where the image can paint past the list's edge.
+
 ## 6.4.0
 
 ### Minor Changes
