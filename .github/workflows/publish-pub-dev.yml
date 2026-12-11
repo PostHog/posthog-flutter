@@ -125,12 +125,11 @@ jobs:
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
           PACKAGE_DIR: ${{ steps.resolve.outputs.name }}
         run: |
-          # Read from the first until the second header in the changelog file
-          # Only posthog_flutter releases become the repository's latest release
           MAKE_LATEST=false
           if [ "$PACKAGE_DIR" = "posthog_flutter" ]; then
             MAKE_LATEST=true
           fi
+          # Read from the first until the second header in the changelog file
           LAST_CHANGELOG_ENTRY=$(awk -v defText="see CHANGELOG.md" '/^## Next$/{next} /^## /{if (flag) exit; flag=1; next} flag; END{if (!flag) print defText}' "$PACKAGE_DIR/CHANGELOG.md")
           gh api \
             --method POST \
