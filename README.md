@@ -42,6 +42,48 @@ state is kept in memory. Events are written in the background, so await
 keeps that call's event. Closing the app window does not call `close()`, but the
 SDK also sends the queue whenever the app becomes inactive.
 
+## App Intents and App Functions
+
+iOS App Intents (posthog-ios `captureAppIntent`) and Android App Functions
+(posthog-android `PostHogAppFunctions.captureAppFunction`) run natively, often
+before or without a Flutter engine. They report through the native SDK, so the
+native SDK must be set up from `Info.plist` or `AndroidManifest.xml`
+(`com.posthog.posthog.AUTO_INIT` on, the default, with
+`com.posthog.posthog.PROJECT_TOKEN` set). Apps that set up only from Dart don't
+capture these events when no Flutter engine runs.
+
+- **Android:** the plugin sets up the SDK from the manifest when the app process
+  starts, after `Application.onCreate`. Add `com.posthog:posthog-android` to your
+  app's dependencies to call `PostHogAppFunctions`. To keep setup at Flutter
+  engine start instead, remove the initializer in your app's manifest:
+
+  ```xml
+  <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+      xmlns:tools="http://schemas.android.com/tools">
+      <application>
+          <provider
+              android:name="androidx.startup.InitializationProvider"
+              android:authorities="${applicationId}.androidx-startup"
+              tools:node="merge">
+              <meta-data
+                  android:name="com.posthog.flutter.PostHogFlutterInitializer"
+                  tools:node="remove" />
+          </provider>
+      </application>
+  </manifest>
+  ```
+- **iOS:** call `PosthogFlutterPlugin.initPlugin()` (`import posthog_flutter`) in
+  `application(_:didFinishLaunchingWithOptions:)`. Apps on the UIScene lifecycle
+  register plugins only once a scene connects, which a background App Intent
+  launch doesn't do. Add `PosthogFlutterPlugin.addBeforeSend` blocks before
+  calling `initPlugin()`.
+- **iOS app extensions** that run App Intents don't load Flutter plugins. Set up
+  posthog-ios in the extension with `PostHogSDK.shared.setup(config)`, and set the
+  same `appGroupIdentifier` in the app and the extension.
+
+Dart `Posthog().setup(config)` options don't apply once the native SDK is set up
+this way.
+
 ## Questions?
 
 ### [Check out our community page.](https://posthog.com/posts)
