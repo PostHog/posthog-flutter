@@ -96,6 +96,10 @@ jobs:
       - name: Check Dart public API snapshot
         run: |
           packages=$(node scripts/release-packages.cjs list)
+          if [ -z "$packages" ]; then
+            echo "::error::No workspace packages found"
+            exit 1
+          fi
           for package in $packages; do
             make checkApiDart PACKAGE="$package"
           done
