@@ -185,6 +185,21 @@ class WidgetElementsDecipher {
           sensitiveText: sensitiveSubtree,
           masked: maskedSubtree,
         );
+        // Images in it are masked only under maskAllImages, so an explicit
+        // mask still has to reach ink that paints outside the mask widget.
+        if (maskedSubtree &&
+            !unmaskSubtree &&
+            !PostHogMaskController.instance.maskAllImages) {
+          _parseOffstage(
+            activeElementData,
+            childElement,
+            unmask: false,
+            masked: true,
+            sensitiveText: sensitiveSubtree,
+            findInk: true,
+            findOverlays: false,
+          );
+        }
       } else {
         _parseOffstage(
           activeElementData,

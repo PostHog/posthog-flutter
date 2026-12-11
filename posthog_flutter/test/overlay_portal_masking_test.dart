@@ -368,6 +368,36 @@ void main() {
     await expectEveryImagePixelMasked(tester);
   });
 
+  final maskOrders = <String, Widget Function(Widget)>{
+    'under a masked list': (item) => PostHogMaskWidget(child: listWith(item)),
+    'masked in a list item': (item) => listWith(PostHogMaskWidget(child: item)),
+  };
+
+  for (final MapEntry(key: order, value: wrap) in maskOrders.entries) {
+    testWidgets(
+        'masks Ink.image in the overlay of a portal in the cache extent $order '
+        'when maskAllImages is off', (tester) async {
+      await setup(images: false);
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: controller.containerKey,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            builder: (_, child) => Material(color: Colors.white, child: child),
+            home: Align(
+              alignment: Alignment.topLeft,
+              child: wrap(withOverlay(inkImage())),
+            ),
+          ),
+        ),
+      );
+      portal.show();
+      await tester.pump();
+
+      await expectEveryImagePixelMasked(tester);
+    });
+  }
+
   final unmaskOrders = <String, Widget Function(Widget)>{
     'under an unmasked list': (item) => PostHogUnmaskWidget(
           child: listWith(item),
