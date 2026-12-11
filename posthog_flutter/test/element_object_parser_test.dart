@@ -70,6 +70,19 @@ void main() {
     expect(types(elements), contains('RawImage'));
   });
 
+  testWidgets('a native maskAllTexts masks Text when the local flag is off',
+      (tester) async {
+    await setupPosthog(maskAllTexts: false, maskAllImages: false);
+    PostHogMaskController.instance.applyNativeMask(true, null);
+    await pumpTree(tester);
+
+    final elements =
+        PostHogMaskController.instance.getMaskElements(includeAllWidgets: true);
+
+    expect(elements, isNotNull);
+    expect(types(elements!), contains('Text'));
+  });
+
   testWidgets('records sensitivity on widget-level mask data', (tester) async {
     await setupPosthog(maskAllTexts: false, maskAllImages: false);
     await tester.pumpWidget(MaterialApp(

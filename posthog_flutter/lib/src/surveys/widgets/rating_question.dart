@@ -47,7 +47,6 @@ class _RatingQuestionState extends State<RatingQuestion> {
   int? _rating;
 
   bool get _canSubmit {
-    if (widget.optional) return true;
     return _rating != null;
   }
 
@@ -245,6 +244,14 @@ class _RatingQuestionState extends State<RatingQuestion> {
             },
           ),
         ],
+        if (widget.optional)
+          Padding(
+            padding: EdgeInsets.only(top: widget.skipSubmitButton ? 24 : 0),
+            child: SurveySkipButton(
+              onPressed: () => widget.onSubmit(null),
+              appearance: widget.appearance,
+            ),
+          ),
       ],
     );
   }

@@ -13,7 +13,9 @@ import 'canvas_mask_registration_io.dart'
 ///
 /// Only wrap content known to be safe. This overrides global masking and
 /// `PostHogMaskWidget` in either nesting order, but sensitive text inputs always
-/// remain masked. Masks on overlapping sibling widgets are not removed.
+/// remain masked. Masks on overlapping sibling widgets are not removed, and
+/// neither is the mask of an enclosing widget that paints a decoration image:
+/// wrap that widget itself to reveal it.
 ///
 /// For an enclosing mask, only the visible rectangular unmask region is
 /// excluded. If its transform relative to that mask is not axis-aligned, or a

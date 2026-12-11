@@ -107,6 +107,7 @@ class PostHogDisplaySurvey {
         borderColor: a['borderColor'] as String?,
         submitButtonColor: a['submitButtonColor'] as String?,
         submitButtonText: a['submitButtonText'] as String?,
+        skipButtonText: a['skipButtonText'] as String?,
         submitButtonTextColor: a['submitButtonTextColor'] as String?,
         textColor: a['textColor'] as String?,
         descriptionTextColor: a['descriptionTextColor'] as String?,
@@ -130,6 +131,7 @@ class PostHogDisplaySurvey {
         introScreenDescription: a['introScreenDescription'] as String?,
         introScreenDescriptionContentType: introScreenDescriptionContentType,
         introScreenButtonText: a['introScreenButtonText'] as String?,
+        position: a['position'] as String?,
       );
     }
 
