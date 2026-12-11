@@ -41,6 +41,11 @@ class ImageInfo {
   /// so the native side masks it even if the flag clears before the send.
   final bool secureAtCapture;
 
+  /// The mask epoch this frame was built under, so the sender can drop it when
+  /// a masking flag turned on mid-flight. Null for frames with no content to
+  /// mask.
+  final int? maskEpoch;
+
   ImageInfo(
     this.id,
     this.x,
@@ -52,6 +57,7 @@ class ImageInfo {
     required this.sessionId,
     required this.generation,
     this.secureAtCapture = false,
+    this.maskEpoch,
   });
 }
 
@@ -195,8 +201,20 @@ class ScreenshotCapturer {
   /// uncovered Flutter tree instead of the cover), the second must not survive
   /// the reset that ended its recording.
   bool sessionStillCurrent(ImageInfo imageInfo) =>
+      _sameSession(imageInfo) && !_maskEpochStale(imageInfo);
+
+  /// True when the frame is stale only because the mask epoch moved, so the
+  /// caller owes a replacement frame.
+  bool maskEpochOnlyStale(ImageInfo imageInfo) =>
+      _sameSession(imageInfo) && _maskEpochStale(imageInfo);
+
+  bool _sameSession(ImageInfo imageInfo) =>
       imageInfo.generation == _sessionGeneration &&
       (imageInfo.sessionId == null || _replaySessionId == imageInfo.sessionId);
+
+  bool _maskEpochStale(ImageInfo imageInfo) =>
+      imageInfo.maskEpoch != null &&
+      imageInfo.maskEpoch != PostHogMaskController.instance.maskEpoch;
 
   /// Called when an occlusion episode ends: invalidates the dedup hashes (else
   /// the first Flutter frame matches the placeholder/bridged hash and freezes
@@ -665,6 +683,7 @@ class ScreenshotCapturer {
       _snapshotManager.clear();
       return null;
     }
+    _applyNativeMask(state.maskAllTexts, state.maskAllImages);
     final previousSessionId = _replaySessionId;
     // Before the capture target reads the meta latch below: a rotated session
     // must not inherit the previous session's latch or dedup hashes.
@@ -678,8 +697,25 @@ class ScreenshotCapturer {
         state.sessionId, _sessionGeneration, state.secure);
   }
 
+  /// Re-reads the mask flags native resolved. Returns true when a flag turned
+  /// on since the last read, which makes every frame built before it stale.
+  Future<bool> refreshNativeMask() async {
+    final state = await _nativeCommunicator.getSessionReplayState();
+    return _applyNativeMask(state.maskAllTexts, state.maskAllImages);
+  }
+
+  bool _applyNativeMask(bool? maskAllTexts, bool? maskAllImages) {
+    final tightened = PostHogMaskController.instance
+        .applyNativeMask(maskAllTexts, maskAllImages);
+    if (tightened) {
+      _snapshotManager.clear();
+    }
+    return tightened;
+  }
+
   Future<ImageInfo?> _captureScreenshot(
       String? sessionId, int generation, bool secureAtCapture) {
+    final maskEpoch = PostHogMaskController.instance.maskEpoch;
     final target = _resolveCaptureTarget();
     if (target == null) {
       return Future.value(null);
@@ -701,7 +737,7 @@ class ScreenshotCapturer {
       final imageHeight = _imageDimension(srcHeight, pixelRatio);
 
       final replayConfig = effectiveConfig.sessionReplayConfig;
-      final maskAllContent = replayConfig.masksAnyContent;
+      final maskAllContent = replayConfig.masksAnyContentOnMobile;
 
       ui.Image? image;
       ui.PictureRecorder? recorder;
@@ -953,6 +989,7 @@ class ScreenshotCapturer {
               sessionId: sessionId,
               generation: generation,
               secureAtCapture: secureAtCapture,
+              maskEpoch: maskEpoch,
             );
             // No status commit here: the sender may still drop this frame, and
             // committing for a never-sent frame breaks playback / freezes dedup.

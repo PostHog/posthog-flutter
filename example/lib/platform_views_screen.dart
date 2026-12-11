@@ -140,8 +140,7 @@ class PlatformViewsScreen extends StatelessWidget {
             ),
             _CaseCard(
               title: 'Map — captured',
-              subtitle:
-                  'GoogleMap wrapped with .capture — map content shows in replay.',
+              subtitle: 'GoogleMap wrapped with .capture — map content shows in replay.',
               onTap: () =>
                   _push(context, const _NonWebViewCapture(), 'map_captured'),
             ),
