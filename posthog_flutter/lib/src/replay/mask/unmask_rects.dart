@@ -34,7 +34,7 @@ Rect? axisAlignedUnmaskRect(Rect rect, Matrix4 transform) {
 
 List<ElementData> subtractUnmaskRects(
     ElementData mask, Iterable<ElementData> unmasked) {
-  if (mask.isSensitiveText) return [mask];
+  if (mask.isSensitiveText || mask.ignoresUnmask) return [mask];
   final regions = unmasked.toList();
   if (regions.isEmpty) return [mask];
   final inverse = Matrix4.tryInvert(mask.transform ?? Matrix4.identity());

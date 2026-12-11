@@ -11,34 +11,88 @@ import 'package:posthog_flutter/src/replay/mask/widget_elements_decipher.dart';
 import 'package:posthog_flutter/src/util/logging.dart';
 
 class PostHogMaskController {
-  Map<String, ElementParser> parsers;
+  late Map<String, ElementParser> parsers;
+
+  bool _maskAllTexts;
+  bool _maskAllImages;
+  PostHogSessionReplayConfig? _config;
+
+  /// Local flag OR'd with the value native resolved from remote config.
+  bool get maskAllTexts => _maskAllTexts;
+  bool get maskAllImages => _maskAllImages;
+
+  bool _nativeTexts = false;
+  bool _nativeImages = false;
+
+  int _maskEpoch = 0;
+
+  /// Changes on every [refreshParsers] and whenever [applyNativeMask] turns a
+  /// flag on; a native flag turning off leaves it alone. A frame records the
+  /// epoch when its capture starts, and the sender drops it when the epoch
+  /// has changed by the time it is sent.
+  int get maskEpoch => _maskEpoch;
 
   final GlobalKey containerKey = GlobalKey();
 
   final WidgetElementsDecipher _widgetScraper;
 
   PostHogMaskController._privateConstructor(PostHogSessionReplayConfig? config)
-      : parsers = _buildParsers(config),
+      : _config = config,
+        _maskAllTexts = config?.maskAllTexts ?? true,
+        _maskAllImages = config?.maskAllImages ?? true,
         _widgetScraper = WidgetElementsDecipher(
           elementDataFactory: ElementDataFactory(),
           elementObjectParser: ElementObjectParser(),
           rootElementProvider: RootElementProvider(),
-        );
+        ) {
+    parsers = _buildParsers();
+  }
 
-  static Map<String, ElementParser> _buildParsers(
-    PostHogSessionReplayConfig? config,
-  ) {
+  Map<String, ElementParser> _buildParsers() {
     return ElementParsersConst(
       DefaultElementParserFactory(),
-      config,
+      _config,
+      maskAllTexts: _maskAllTexts,
+      maskAllImages: _maskAllImages,
     ).parsersMap;
   }
 
   /// Rebuilds the parser map for [config]. The singleton captures the config
   /// present at first access, which a later `setup()` with different masking
   /// flags would otherwise never update.
+  ///
+  /// Always bumps [maskEpoch]: the reset drops any flag native turned on, and
+  /// a capture already waiting on the frame would walk the looser parsers.
   void refreshParsers(PostHogSessionReplayConfig? config) {
-    parsers = _buildParsers(config);
+    _maskEpoch++;
+    _config = config;
+    _nativeTexts = false;
+    _nativeImages = false;
+    _maskAllTexts = config?.maskAllTexts ?? true;
+    _maskAllImages = config?.maskAllImages ?? true;
+    parsers = _buildParsers();
+  }
+
+  /// Applies the flags native resolved from remote config on top of the local
+  /// ones. A null flag keeps the last value native reported. Returns true
+  /// when a flag went from off to on, which makes frames built under the
+  /// looser flags stale.
+  bool applyNativeMask(bool? maskAllTexts, bool? maskAllImages) {
+    _nativeTexts = maskAllTexts ?? _nativeTexts;
+    _nativeImages = maskAllImages ?? _nativeImages;
+    final texts = (_config?.maskAllTexts ?? true) || _nativeTexts;
+    final images = (_config?.maskAllImages ?? true) || _nativeImages;
+    if (texts == _maskAllTexts && images == _maskAllImages) {
+      return false;
+    }
+    final tightened = (texts && !_maskAllTexts) || (images && !_maskAllImages);
+    if (tightened) {
+      _maskEpoch++;
+    }
+    _maskAllTexts = texts;
+    _maskAllImages = images;
+    parsers = _buildParsers();
+    return tightened;
   }
 
   static final PostHogMaskController instance =

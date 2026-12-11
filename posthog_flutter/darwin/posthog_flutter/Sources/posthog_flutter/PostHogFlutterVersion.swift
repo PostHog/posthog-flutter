@@ -8,4 +8,4 @@
 import Foundation
 
 // This property is internal only
-let postHogFlutterVersion = "6.1.1"
+let postHogFlutterVersion = "6.4.1"

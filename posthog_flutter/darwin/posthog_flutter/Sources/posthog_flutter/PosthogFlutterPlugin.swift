@@ -1393,6 +1393,13 @@ extension PosthogFlutterPlugin {
             if let sessionId = PostHogSDK.shared.getSessionId() {
                 state["sessionId"] = sessionId
             }
+            let masking = PostHogSDK.shared.sessionReplayResolvedMasking()
+            if let maskAllTexts = masking["maskAllTextInputs"] {
+                state["maskAllTexts"] = maskAllTexts
+            }
+            if let maskAllImages = masking["maskAllImages"] {
+                state["maskAllImages"] = maskAllImages
+            }
             result(state)
         #else
             result(["isActive": false])

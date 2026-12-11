@@ -39,6 +39,7 @@ class PostHogWidgetState extends State<PostHogWidget> {
   bool _disposed = false;
 
   bool _sampleRequestedDuringCapture = false;
+  bool _isPollingNativeMask = false;
 
   /// Whether a substitute source (bridge or placeholder) owns the current
   /// episode. Not the same as "occluded": with the bridge off, occlusion is
@@ -215,7 +216,26 @@ class PostHogWidgetState extends State<PostHogWidget> {
       _onChangeDetected,
       interval: config.sessionReplayConfig.throttleDelay,
       onResumed: _ensureSampleLands,
+      onIdleTick: _pollNativeMask,
     )..suppressForcedFrames = _suppressFlutterCapture;
+  }
+
+  /// Native can turn a mask flag on while the screen stays static, and a frame
+  /// already recorded under the looser flag would otherwise stand until the
+  /// app repaints.
+  Future<void> _pollNativeMask() async {
+    if (_isCapturing || _isPollingNativeMask || _suppressFlutterCapture) {
+      return;
+    }
+    _isPollingNativeMask = true;
+    try {
+      final tightened = await _screenshotCapturer?.refreshNativeMask() ?? false;
+      if (tightened && !_disposed) {
+        _ensureSampleLands();
+      }
+    } finally {
+      _isPollingNativeMask = false;
+    }
   }
 
   void _onSessionRecordingChanged() {
@@ -293,6 +313,12 @@ class PostHogWidgetState extends State<PostHogWidget> {
         // Keyed on delivery: a frame dropped for belonging to the world it
         // started in must not cancel the retries covering what replaced it.
         _changeDetector?.cancelForcedTicks();
+      } else if (!_disposed &&
+          PostHogInternalEvents.episodeStillCurrent(episode,
+              occluded: occluded) &&
+          (_screenshotCapturer?.maskEpochOnlyStale(imageInfo) ?? false)) {
+        // A static screen never repaints, so nothing else would replace it.
+        _ensureSampleLands();
       }
     } finally {
       _isCapturing = false;
@@ -325,6 +351,16 @@ class PostHogWidgetState extends State<PostHogWidget> {
       if (_disposed || !isStillValid() || !metaSent) {
         return false;
       }
+    }
+
+    if (imageInfo.maskEpoch != null &&
+        (await _screenshotCapturer?.refreshNativeMask() ?? false)) {
+      // A static screen would not capture the replacement on its own.
+      _ensureSampleLands();
+      return false;
+    }
+    if (_disposed || !isStillValid()) {
+      return false;
     }
 
     final snapshotSent = await _nativeCommunicator?.sendFullSnapshot(

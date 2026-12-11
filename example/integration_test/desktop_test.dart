@@ -79,9 +79,8 @@ void main() {
       final appDirectory = await DesktopStorage.appDirectory();
       expect(appDirectory, isNotNull);
       expect(
-        Directory(
-          DesktopStorage.projectDirectory(appDirectory!, projectToken),
-        ).existsSync(),
+        Directory(DesktopStorage.projectDirectory(appDirectory!, projectToken))
+            .existsSync(),
         isTrue,
       );
     },
@@ -195,9 +194,9 @@ class _FakePostHog {
     final bytes = await request.fold<List<int>>([], (all, c) => all..addAll(c));
     final gzipped =
         request.headers.value(HttpHeaders.contentEncodingHeader) == 'gzip';
-    final body =
-        jsonDecode(utf8.decode(gzipped ? gzip.decode(bytes) : bytes))
-            as Map<String, Object?>;
+    final body = jsonDecode(
+      utf8.decode(gzipped ? gzip.decode(bytes) : bytes),
+    ) as Map<String, Object?>;
 
     final response = request.response;
     switch (request.uri.path) {

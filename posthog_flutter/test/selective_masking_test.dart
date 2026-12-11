@@ -84,6 +84,25 @@ void main() {
     await Posthog().close();
   });
 
+  for (final native in [true, false]) {
+    testWidgets(
+        'local images=false with native $native '
+        '${native ? 'masks' : 'does not mask'} RenderImage', (tester) async {
+      await _setup(maskAllTexts: false, maskAllImages: false);
+      PostHogMaskController.instance.applyNativeMask(null, native);
+      final image = (await tester.runAsync(
+        () => createTestImage(width: 20, height: 20),
+      ))!;
+      addTearDown(image.dispose);
+      await _pump(tester, RawImage(image: image, width: 20, height: 20));
+
+      final elements = PostHogMaskController.instance
+          .getMaskElements(includeAllWidgets: true)!;
+
+      expect(elements.any((e) => e.type == 'RawImage'), native);
+    });
+  }
+
   for (final maskAllImages in [false, true]) {
     for (final signal in [
       'obscureText',

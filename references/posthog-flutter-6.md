@@ -1739,7 +1739,9 @@ PostHogUnmaskWidget(child: Text('Try again'))
 
 Only wrap content known to be safe. This overrides global masking and
 `PostHogMaskWidget` in either nesting order, but sensitive text inputs always
-remain masked. Masks on overlapping sibling widgets are not removed.
+remain masked. Masks on overlapping sibling widgets are not removed, and
+neither is the mask of an enclosing widget that paints a decoration image:
+wrap that widget itself to reveal it.
 
 For an enclosing mask, only the visible rectangular unmask region is
 excluded. If its transform relative to that mask is not axis-aligned, or a
@@ -3604,8 +3606,18 @@ Default: true. `PostHogUnmaskWidget` can reveal known-safe Flutter images;
 it overrides explicit masks within the same subtree too. Flutter web
 requires canvas masking to be enabled as described in maskAllTexts.
 
-Does not mask images drawn by CustomPainter. Enable maskCustomPaint or
-wrap sensitive custom-painted widgets in PostHogMaskWidget to mask them.
+On iOS and Android, the project's session replay settings can also turn
+this on, never off.
+
+An image painted through a decoration (a `Container` or `DecoratedBox`
+decoration image, a `CircleAvatar` image, `Ink.image`) masks the full
+bounds of the decorated widget, children included, whatever the source of
+the image. A `PostHogUnmaskWidget` inside that widget does not reveal its
+region: wrap the decorated widget itself to reveal it.
+
+Does not mask images drawn by CustomPainter or by a custom `Decoration`
+subclass. Enable maskCustomPaint for custom painters, or wrap those
+widgets in PostHogMaskWidget to mask them.
 
 #### `PostHogSessionReplayConfig.maskAllPlatformViews`
 
@@ -3641,6 +3653,9 @@ bool maskAllTexts
 Enable masking of all text and text input fields.
 Default: true. Wrap known-safe Flutter content in `PostHogUnmaskWidget`
 to reveal it without disabling masking globally.
+
+On iOS and Android, the project's session replay settings can also turn
+this on, never off.
 
 Sensitive Flutter inputs stay masked regardless of this flag, explicit
 masks, or unmask widgets. This includes `obscureText`, password, email,

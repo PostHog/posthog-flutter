@@ -586,6 +586,14 @@ internal class PosthogFlutterPluginTest {
         return attributes
     }
 
+    private fun reportedState(plugin: PosthogFlutterPlugin): Map<*, *> {
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(MethodCall("getSessionReplayState", null), result)
+        val captor = ArgumentCaptor.forClass(Map::class.java)
+        Mockito.verify(result).success(captor.capture())
+        return captor.value
+    }
+
     private fun reportedSecure(plugin: PosthogFlutterPlugin): Any? {
         val result = Mockito.mock(MethodChannel.Result::class.java)
         plugin.onMethodCall(MethodCall("getSessionReplayState", null), result)
@@ -602,6 +610,46 @@ internal class PosthogFlutterPluginTest {
         assertEquals(false, reportedSecure(plugin))
         attributes.flags = WindowManager.LayoutParams.FLAG_SECURE
         assertEquals(true, reportedSecure(plugin))
+    }
+
+    @Test
+    fun getSessionReplayState_includesResolvedMaskFlags() {
+        val plugin = PosthogFlutterPlugin()
+        plugin.resolvedMaskFlags = { false to true }
+
+        val state = reportedState(plugin)
+
+        assertEquals(false, state["maskAllTexts"])
+        assertEquals(true, state["maskAllImages"])
+    }
+
+    @Test
+    fun getSessionReplayState_omitsMaskFlagsWhenUnavailable() {
+        val state = reportedState(PosthogFlutterPlugin())
+
+        assertFalse(state.containsKey("maskAllTexts"))
+        assertFalse(state.containsKey("maskAllImages"))
+    }
+
+    @Test
+    fun setup_maskFlags_reachSessionReplayConfigWhenSessionReplayIsOff() {
+        val plugin = PosthogFlutterPlugin()
+        attach(plugin, Mockito.mock(BinaryMessenger::class.java))
+        plugin.onMethodCall(
+            MethodCall(
+                "setup",
+                mapOf(
+                    "projectToken" to "test-token",
+                    "sessionReplay" to false,
+                    "sessionReplayConfig" to mapOf("maskAllTexts" to false, "maskAllImages" to false),
+                ),
+            ),
+            Mockito.mock(MethodChannel.Result::class.java),
+        )
+        val config = assertNotNull(plugin.lastBuiltConfig)
+        assertFalse(config.sessionReplay)
+        assertFalse(config.sessionReplayConfig.maskAllTextInputs)
+        assertFalse(config.sessionReplayConfig.maskAllImages)
     }
 
     @Test

@@ -729,6 +729,9 @@ class PostHogSessionReplayConfig {
   /// Default: true. Wrap known-safe Flutter content in `PostHogUnmaskWidget`
   /// to reveal it without disabling masking globally.
   ///
+  /// On iOS and Android, the project's session replay settings can also turn
+  /// this on, never off.
+  ///
   /// Sensitive Flutter inputs stay masked regardless of this flag, explicit
   /// masks, or unmask widgets. This includes `obscureText`, password, email,
   /// phone, name, address and URL keyboard types, and standard Flutter autofill
@@ -756,8 +759,18 @@ class PostHogSessionReplayConfig {
   /// it overrides explicit masks within the same subtree too. Flutter web
   /// requires canvas masking to be enabled as described in [maskAllTexts].
   ///
-  /// Does not mask images drawn by CustomPainter. Enable [maskCustomPaint] or
-  /// wrap sensitive custom-painted widgets in PostHogMaskWidget to mask them.
+  /// On iOS and Android, the project's session replay settings can also turn
+  /// this on, never off.
+  ///
+  /// An image painted through a decoration (a `Container` or `DecoratedBox`
+  /// decoration image, a `CircleAvatar` image, `Ink.image`) masks the full
+  /// bounds of the decorated widget, children included, whatever the source of
+  /// the image. A `PostHogUnmaskWidget` inside that widget does not reveal its
+  /// region: wrap the decorated widget itself to reveal it.
+  ///
+  /// Does not mask images drawn by CustomPainter or by a custom `Decoration`
+  /// subclass. Enable [maskCustomPaint] for custom painters, or wrap those
+  /// widgets in PostHogMaskWidget to mask them.
   var maskAllImages = true;
 
   /// Mask the full bounds of CustomPaint widgets with a painter or

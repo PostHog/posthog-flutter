@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
+import 'package:posthog_flutter/src/replay/element_parsers/decoration_image_parser.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_data.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/element_parser.dart';
 import 'package:posthog_flutter/src/replay/element_parsers/render_editable_parser.dart';
@@ -15,6 +16,7 @@ class ElementObjectParser {
   final RenderEditableParser _renderEditableParser = RenderEditableParser();
   final UnmaskElementParser _unmaskParser = UnmaskElementParser();
   final TextMaskPolicyParser _textMaskPolicyParser = TextMaskPolicyParser();
+  final DecorationImageParser _decorationImageParser = DecorationImageParser();
 
   ElementData? relateRenderObject(
     ElementData activeElementData,
@@ -62,9 +64,7 @@ class ElementObjectParser {
 
     // With a policy set, the owning render object element below decides.
     if (element.widget is Text && textMaskPolicy == null) {
-      final maskAllTexts = replayConfig?.maskAllTexts ?? true;
-
-      if (maskAllTexts) {
+      if (PostHogMaskController.instance.maskAllTexts) {
         final elementData = _elementParser.relate(element);
 
         if (elementData != null) {
@@ -72,6 +72,12 @@ class ElementObjectParser {
           return elementData;
         }
       }
+    }
+
+    if (PostHogMaskController.instance.maskAllImages &&
+        DecorationImageParser.paintsImage(element)) {
+      final elementData = _relateDecorationImage(activeElementData, element);
+      if (elementData != null) return elementData;
     }
 
     // Component elements can forward a descendant's render object before an
@@ -149,5 +155,52 @@ class ElementObjectParser {
     }
 
     return null;
+  }
+
+  /// Masks an [Ink] image under an element that is laid out but not on
+  /// stage, such as a list item in the cache extent. The ink paints on a
+  /// [Material] outside that element, so it can show where the element can't.
+  void relateOffstageInk(
+    ElementData activeElementData,
+    Element element,
+    Set<RenderObject> paintedMaterials, {
+    required bool explicitMask,
+  }) {
+    if (!DecorationImageParser.paintsImage(element)) return;
+    final material =
+        DecorationImageParser.inkMaterialOf(element, paintedMaterials);
+    final box = element.renderObject;
+    if (material == null || box is! RenderBox) return;
+    final elementData = _decorationImageParser.relate(element);
+    if (elementData == null) return;
+    // A Material clips its ink features to its own bounds.
+    elementData.rect = elementData.rect.intersect(
+      MatrixUtils.inverseTransformRect(
+        box.getTransformTo(material),
+        Offset.zero & material.size,
+      ),
+    );
+    if (elementData.rect.isEmpty) return;
+    elementData.isExplicitMask = explicitMask;
+    _addDecorationImage(activeElementData, elementData);
+  }
+
+  ElementData? _relateDecorationImage(
+    ElementData activeElementData,
+    Element element,
+  ) {
+    final elementData = _decorationImageParser.relate(element);
+    if (elementData == null) return null;
+    _addDecorationImage(activeElementData, elementData);
+    return elementData;
+  }
+
+  void _addDecorationImage(
+    ElementData activeElementData,
+    ElementData elementData,
+  ) {
+    // An unmasked child shares its pixels with the image behind it.
+    elementData.ignoresUnmask = true;
+    activeElementData.addChildren(elementData);
   }
 }
