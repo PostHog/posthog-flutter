@@ -71,6 +71,7 @@ fun PostHogDisplaySurvey.toMap(): Map<String, Any?> {
                 "borderColor" to app.borderColor,
                 "submitButtonColor" to app.submitButtonColor,
                 "submitButtonText" to app.submitButtonText,
+                "skipButtonText" to app.skipButtonText,
                 "submitButtonTextColor" to app.submitButtonTextColor,
                 "textColor" to app.textColor,
                 "descriptionTextColor" to app.descriptionTextColor,

@@ -37,6 +37,7 @@ class SurveyAppearance {
     this.backgroundColor = Colors.white,
     this.submitButtonColor = Colors.black,
     this.submitButtonText = 'Submit',
+    this.skipButtonText = 'Skip',
     this.submitButtonTextColor = Colors.white,
     this.descriptionTextColor = Colors.black,
     this.questionTextColor = Colors.black,
@@ -66,6 +67,7 @@ class SurveyAppearance {
   final Color backgroundColor;
   final Color submitButtonColor;
   final String submitButtonText;
+  final String skipButtonText;
   final Color submitButtonTextColor;
   final Color descriptionTextColor;
   final Color questionTextColor;
@@ -121,11 +123,15 @@ class SurveyAppearance {
     final inputTextColor = _colorFromHex(appearance?.inputTextColor) ??
         _getContrastingTextColor(inputBackgroundColor);
     final inputPlaceholder = appearance?.placeholder;
+    final skipButtonText = appearance?.skipButtonText;
 
     return SurveyAppearance(
       backgroundColor: backgroundColor,
       submitButtonColor: submitButtonColor,
       submitButtonText: appearance?.submitButtonText ?? 'Submit',
+      skipButtonText: skipButtonText != null && skipButtonText.trim().isNotEmpty
+          ? skipButtonText
+          : 'Skip',
       submitButtonTextColor: _colorFromHex(appearance?.submitButtonTextColor) ??
           _getContrastingTextColor(submitButtonColor),
       descriptionTextColor:
