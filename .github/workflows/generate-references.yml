@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Flutter
-        uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+        uses: PostHog/flutter-action@4e1d166d5aaf3f4960e346725b2f070482a137e8 # v2.23.0 + upstream main @ 2026-12-04
         with:
           channel: 'stable'
 
