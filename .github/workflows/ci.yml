@@ -94,7 +94,15 @@ jobs:
         run: flutter pub get
 
       - name: Check Dart public API snapshot
-        run: make checkApiDart
+        run: |
+          packages=$(node scripts/release-packages.cjs list)
+          if [ -z "$packages" ]; then
+            echo "::error::No workspace packages found"
+            exit 1
+          fi
+          for package in $packages; do
+            make checkApiDart PACKAGE="$package"
+          done
 
   kotlin-format:
     needs: detect-markdown-only
@@ -174,6 +182,14 @@ jobs:
         working-directory: ./posthog_flutter
         run: flutter test
 
+      - name: Test and dry-run other packages
+        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
+        run: |
+          packages=$(node scripts/release-packages.cjs list --exclude-core)
+          for package in $packages; do
+            (cd "$package" && flutter test && flutter pub publish --dry-run)
+          done
+
       - name: Test compliance adapter
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         working-directory: ./sdk_compliance_adapter
@@ -193,6 +209,21 @@ jobs:
         timeout-minutes: 5
         working-directory: ./posthog_flutter
         run: flutter test --platform chrome --wasm test/posthog_isolate_error_handler_web_test.dart
+
+  release-scripts:
+    needs: detect-markdown-only
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Complete markdown-only PR check
+        if: needs.detect-markdown-only.outputs.markdown_only == 'true'
+        run: echo "Only Markdown files changed; no additional work is required for this check."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
+
+      - name: Test release scripts
+        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
+        run: node --test scripts/*.test.cjs
 
   test-build-windows:
     needs: detect-markdown-only

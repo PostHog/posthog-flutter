@@ -10,6 +10,8 @@ on:
   push:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+*'
+      - 'posthog_dio-v[0-9]+.[0-9]+.[0-9]+*'
+      - 'posthog_http-v[0-9]+.[0-9]+.[0-9]+*'
 
 jobs:
   publish:
@@ -18,6 +20,11 @@ jobs:
     permissions:
       contents: write
       id-token: write # Required for authentication using OIDC
+    outputs:
+      name: ${{ steps.resolve.outputs.name }}
+      version: ${{ steps.resolve.outputs.version }}
+      commit-sha: ${{ steps.resolve.outputs.commit-sha }}
+      published: ${{ steps.on-pub-dev.outputs.exists }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,16 +33,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Validate tag matches version bump
+      - name: Resolve package from tag
+        id: resolve
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/}"
+          node scripts/release-packages.cjs resolve-tag "${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          echo "commit-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Validate tag matches version bump
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
           # Check that the tagged commit is a version bump commit from the release workflow
           COMMIT_MSG=$(git log -1 --pretty=%s)
-          EXPECTED_MSG="chore: release ${TAG_VERSION} [version bump]"
-          if [ "$COMMIT_MSG" != "$EXPECTED_MSG" ]; then
-            echo "❌ Tag '${TAG_VERSION}' does not point to a version bump commit."
-            echo "   Expected commit message: '${EXPECTED_MSG}'"
+          if ! node scripts/release-packages.cjs check-commit "$TAG" "$COMMIT_MSG"; then
+            echo "❌ Tag '${TAG}' does not point to a version bump commit."
             echo "   Actual commit message:   '${COMMIT_MSG}'"
             echo ""
             echo "This workflow should only be triggered by tags created by the Release workflow."
@@ -43,15 +56,40 @@ jobs:
           fi
 
           # Check that the tag version matches the version in pubspec.yaml
-          PUBSPEC_VERSION=$(grep '^version:' posthog_flutter/pubspec.yaml | sed 's/version: //')
-          if [ "$TAG_VERSION" != "$PUBSPEC_VERSION" ]; then
-            echo "❌ Tag version '${TAG_VERSION}' does not match pubspec.yaml version '${PUBSPEC_VERSION}'."
+          PUBSPEC_VERSION=$(grep '^version:' "$PACKAGE_DIR/pubspec.yaml" | sed 's/version: //')
+          if [ "$PACKAGE_VERSION" != "$PUBSPEC_VERSION" ]; then
+            echo "❌ Tag version '${PACKAGE_VERSION}' does not match $PACKAGE_DIR/pubspec.yaml version '${PUBSPEC_VERSION}'."
             exit 1
           fi
 
-          echo "✓ Tag '${TAG_VERSION}' is valid: commit message and pubspec.yaml version match."
+          echo "✓ Tag '${TAG}' is valid: commit message and pubspec.yaml version match."
+
+      - name: Check package is on pub.dev
+        id: on-pub-dev
+        env:
+          PACKAGE_NAME: ${{ steps.resolve.outputs.name }}
+        run: |
+          STATUS=$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o /dev/null -w '%{http_code}' "https://pub.dev/api/packages/$PACKAGE_NAME")
+          case "$STATUS" in
+            200)
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              if [ "$PACKAGE_NAME" = posthog_flutter ]; then
+                echo "::error::pub.dev reports posthog_flutter as missing. Refusing to skip the core publish."
+                exit 1
+              fi
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::$PACKAGE_NAME is not on pub.dev yet. Its first version must be published by hand (see RELEASING.md, New package). Skipping publish."
+              ;;
+            *)
+              echo "::error::Unexpected HTTP status $STATUS from pub.dev for $PACKAGE_NAME."
+              exit 1
+              ;;
+          esac
 
       - name: Setup Flutter
+        if: steps.on-pub-dev.outputs.exists == 'true'
         # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
         # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
         # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
@@ -60,47 +98,51 @@ jobs:
           channel: 'stable'
 
       - name: Install dependencies
+        if: steps.on-pub-dev.outputs.exists == 'true'
         run: flutter pub get
 
       - name: Validate package
-        working-directory: ./posthog_flutter
+        if: steps.on-pub-dev.outputs.exists == 'true'
+        working-directory: ${{ steps.resolve.outputs.name }}
         run: flutter pub publish --dry-run
-
-      - name: Get version from tag
-        id: get-version
-        run: |
-          VERSION="${GITHUB_REF#refs/tags/}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Publishing version: $VERSION"
 
       # setup-dart registers a pub.dev OIDC token that breaks public dependency downloads.
       # Authenticate only after dependency resolution and package validation have succeeded.
       - name: Setup Dart
+        if: steps.on-pub-dev.outputs.exists == 'true'
         uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
 
       - name: Publish to pub.dev
-        working-directory: ./posthog_flutter
+        if: steps.on-pub-dev.outputs.exists == 'true'
+        working-directory: ${{ steps.resolve.outputs.name }}
         # Validation above is mandatory; repeating it here would download with the OIDC token.
         run: flutter pub publish --force --skip-validation
 
       - name: Create GitHub release
+        if: steps.on-pub-dev.outputs.exists == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.get-version.outputs.version }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.name }}
         run: |
+          MAKE_LATEST=false
+          if [ "$PACKAGE_DIR" = "posthog_flutter" ]; then
+            MAKE_LATEST=true
+          fi
           # Read from the first until the second header in the changelog file
-          LAST_CHANGELOG_ENTRY=$(awk -v defText="see CHANGELOG.md" '/^## Next$/{next} /^## /{if (flag) exit; flag=1; next} flag; END{if (!flag) print defText}' posthog_flutter/CHANGELOG.md)
+          LAST_CHANGELOG_ENTRY=$(awk -v defText="see CHANGELOG.md" '/^## Next$/{next} /^## /{if (flag) exit; flag=1; next} flag; END{if (!flag) print defText}' "$PACKAGE_DIR/CHANGELOG.md")
           gh api \
             --method POST \
             -H "Accept: application/vnd.github+json" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             /repos/${{ github.repository }}/releases \
-            -f tag_name="$RELEASE_VERSION" \
+            -f tag_name="$RELEASE_TAG" \
             -f target_commitish='main' \
-            -f name="$RELEASE_VERSION" \
+            -f name="$RELEASE_TAG" \
             -f body="$LAST_CHANGELOG_ENTRY" \
             -F draft=false \
             -F prerelease=false \
+            -f make_latest="$MAKE_LATEST" \
             -F generate_release_notes=false
 
       # Notify in case of failure
@@ -119,10 +161,10 @@ jobs:
               "repository": "${{ github.repository }}",
               "sdk": "posthog-flutter",
               "jobName": "publish",
-              "packageName": "posthog_flutter",
-              "packageVersion": "${{ steps.get-version.outputs.version || 'unknown' }}",
+              "packageName": "${{ steps.resolve.outputs.name || 'unknown' }}",
+              "packageVersion": "${{ steps.resolve.outputs.version || 'unknown' }}",
               "actionUrl": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "alertText": ":rotating_light: Failed to publish posthog_flutter@${{ steps.get-version.outputs.version }} to pub.dev :rotating_light:",
+              "alertText": ":rotating_light: Failed to publish ${{ steps.resolve.outputs.name || 'unknown' }}@${{ steps.resolve.outputs.version || 'unknown' }} to pub.dev :rotating_light:",
               "alertContext": "The pub.dev publish workflow failed."
             }
 
@@ -133,18 +175,12 @@ jobs:
     runs-on: ubuntu-latest
     if: always()
     steps:
-      - name: Get version from tag
-        id: get-version
-        run: |
-          VERSION="${GITHUB_REF#refs/tags/}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
       - name: Restore Slack thread_ts from cache
         id: restore-thread-ts
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .slack-thread-ts
-          key: slack-thread-ts-${{ steps.get-version.outputs.version }}
+          key: slack-thread-ts-${{ needs.publish.outputs.commit-sha }}
 
       - name: Read Slack thread_ts
         id: slack-thread
@@ -159,11 +195,11 @@ jobs:
           fi
 
       - name: Notify Slack - Released
-        if: needs.publish.result == 'success'
+        if: needs.publish.result == 'success' && needs.publish.outputs.published == 'true'
         uses: PostHog/.github/.github/actions/slack-thread-reply@cb0979b67dcd585828b61ac45927eef4da8f6287 # main
         with:
           slack_bot_token: ${{ secrets.SLACK_CLIENT_LIBRARIES_BOT_TOKEN }}
           slack_channel_id: ${{ vars.SLACK_APPROVALS_CLIENT_LIBRARIES_CHANNEL_ID }}
           thread_ts: ${{ steps.slack-thread.outputs.thread_ts }}
-          message: '🚀 `posthog_flutter@${{ steps.get-version.outputs.version }}` released successfully!'
+          message: '🚀 `${{ needs.publish.outputs.name }}@${{ needs.publish.outputs.version }}` released successfully!'
           emoji_reaction: "rocket"

@@ -30,12 +30,12 @@ No release label is required. When the PR is merged to `main`, the release workf
 2. Notify the client libraries team in Slack for approval
 3. Wait for approval from a maintainer (via GitHub environment protection)
 4. Once approved:
-   - Apply changesets and bump the version
-   - Update the CHANGELOG.md
-   - Sync the version to `pubspec.yaml`, iOS (`PostHogFlutterVersion.swift`), and Android (`PostHogVersion.kt`)
-   - Commit the version bump to `main`
-   - Publish the package to pub.dev
-   - Create a git tag and GitHub release
+   - Apply changesets and bump the version of each package that has one
+   - Update each package's `CHANGELOG.md`
+   - Sync each version to the package's `pubspec.yaml`. For `posthog_flutter`, also sync iOS (`PostHogFlutterVersion.swift`), Android (`PostHogVersion.kt`) and the Dart version constant
+   - Commit the version bumps to `main` in one commit
+   - Push one git tag per bumped package
+5. Each tag push starts the [Publish to pub.dev](.github/workflows/publish-pub-dev.yml) workflow. It publishes that package to pub.dev and creates its GitHub release, except for the first version of a new package (see [New package](#new-package))
 
 ### Manual Trigger
 
@@ -64,15 +64,48 @@ To exit pre-release mode:
 pnpm changeset pre exit
 ```
 
-## pub.dev Package
+## Packages
 
-The package is published as [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) on pub.dev.
+This repository publishes these pub.dev packages:
+
+| Package | Directory | Tag |
+| --- | --- | --- |
+| [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) | `posthog_flutter/` | `X.Y.Z` |
+
+The package name is the directory name.
+
+### Tags
+
+- `posthog_flutter` uses a bare version tag, for example `6.1.2` or `6.2.0-alpha.1`.
+- Any other package uses `<package>-vX.Y.Z`, for example `posthog_dio-v0.1.0`.
+- The release commit message lists every tag: `chore: release 6.1.2, posthog_dio-v0.1.0 [version bump]`. With only `posthog_flutter` it is `chore: release 6.1.2 [version bump]`.
+- The release workflow pushes each tag on its own.
+
+### Publish order
+
+The `posthog_flutter` tag is pushed first, so its publish run starts first. An adapter package can depend on a new `posthog_flutter` version. If the adapter publish fails because that version is not on pub.dev yet, wait for the `posthog_flutter` run to finish, then re-run the failed job of the adapter run.
+
+### New package
+
+pub.dev cannot automate the first publish of a package. A package that is not on pub.dev yet needs these steps:
+
+1. Merge the package directory together with a changeset for it, at a version below the first one to release, for example `0.0.0` with a `minor` changeset for `0.1.0`. The release run tags only packages whose version the changesets change. The directory needs a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass. Add the `<name>-v[0-9]+.[0-9]+.[0-9]+*` tag pattern to the `on.push.tags` list in `publish-pub-dev.yml`. A test fails if a workspace package has no pattern. Add `dart_apitool` to the package's `dev_dependencies`, and create its public API snapshot `api/<name>.api.json` with `make updateApiDart PACKAGE=<name>`.
+2. The release run tags `<name>-vX.Y.Z`. The pub.dev publish run sees that the package is not on pub.dev. It skips publishing and prints a notice.
+3. A person who is an admin of the `posthog.com` verified publisher publishes that first version by hand with `dart pub publish` from the tagged commit, because pub.dev cannot publish a new package straight to a verified publisher.
+4. The same person creates the GitHub release by hand, for example `gh release create <name>-vX.Y.Z --title <name>-vX.Y.Z --notes-file <file> --latest=false`, where the file holds that version's section of the package's `CHANGELOG.md`. The publish run created none. `--latest=false` keeps the latest release on `posthog_flutter`.
+5. The same person transfers the package to the `posthog.com` publisher on the package's Admin tab ("Transfer to Publisher"). This cannot be undone.
+6. A publisher admin enables automated publishing on the package's Admin tab. Set the repository to `PostHog/posthog-flutter` and the tag pattern to `<name>-v{{version}}`. If the `posthog_flutter` setting requires a GitHub environment, use the same one. After this, each tag push publishes the package.
+7. The first manual version must not depend on an unreleased `posthog_flutter`.
 
 ## Troubleshooting
 
 ### No changesets found
 
 If the release workflow fails with "No changesets found", ensure your PR includes at least one changeset file in the `.changeset/` directory.
+
+### No package version changed
+
+If the release workflow fails with "No package version changed", the pending changesets bump no package, for example an empty changeset. Remove them in a new PR. The release fails on every run until they are gone.
 
 ### Release not triggered
 
@@ -88,9 +121,15 @@ Job inspection retries transient GitHub API failures up to three times. If inspe
 
 Alerts for the Release workflow reply to the approval thread in the release approvals Slack channel. The release workflow preserves the thread timestamp in a run artifact for 30 days, independently of release approval. Failed-job reruns reuse the latest available thread from the same or an earlier attempt. If the timestamp is missing, invalid, or unavailable, or the failed run is a pub.dev publish, the alert falls back to a new channel message. The completion workflow must be present on the default branch to run.
 
+A pub.dev publish alert for a package other than `posthog_flutter` names the tag of the run that failed, so you can tell which package to re-run. The `posthog_flutter` alert has no tag, as before.
+
+### Partly pushed tags
+
+The release workflow pushes each tag on its own. If a later push fails, the release commit is already on `main`, so a re-run cannot recover. Find the release commit, the one titled `chore: release ... [version bump]`. For each tag that is missing, run `git tag -a <tag> -m <tag> <release-commit>` and then `git push origin <tag>`. Each push starts the publish run for that tag.
+
 ### Manual pub.dev publish (emergency only)
 
-In case of automation failure, you can manually publish:
+In case of automation failure, you can manually publish a package from its directory. This example uses `posthog_flutter`:
 
 ```bash
 flutter pub get
