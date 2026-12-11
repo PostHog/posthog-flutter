@@ -193,7 +193,7 @@ jobs:
           persist-credentials: false
 
       # The generator runs `flutter pub get` and `dart doc`. Same pinned action as ci.yml.
-      - uses: PostHog/flutter-action@4e1d166d5aaf3f4960e346725b2f070482a137e8 # v2.23.0 + upstream main @ 2026-12-04
+      - uses: PostHog/flutter-action@5fd22dfa142a032319dc323a681ea082b9a2c8a9 # upstream main @ 2026-12-04 + SHA pins + Windows 7z fix
         if: steps.commit-version-bump.outputs.commit-hash != ''
         with:
           channel: 'stable'

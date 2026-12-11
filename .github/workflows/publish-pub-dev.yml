@@ -55,7 +55,7 @@ jobs:
         # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
         # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
         # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-        uses: PostHog/flutter-action@4e1d166d5aaf3f4960e346725b2f070482a137e8 # v2.23.0 + upstream main @ 2026-12-04
+        uses: PostHog/flutter-action@5fd22dfa142a032319dc323a681ea082b9a2c8a9 # upstream main @ 2026-12-04 + SHA pins + Windows 7z fix
         with:
           channel: 'stable'
 
