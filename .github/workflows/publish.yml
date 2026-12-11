@@ -255,10 +255,10 @@ jobs:
               "repository": "${{ github.repository }}",
               "sdk": "posthog-flutter",
               "jobName": "version-bump",
-              "packageName": "${{ steps.apply-changesets.outputs.names || 'posthog_flutter' }}",
+              "packageName": "${{ steps.apply-changesets.outputs.names || 'unknown' }}",
               "packageVersion": "${{ steps.apply-changesets.outputs.versions || 'unknown' }}",
               "actionUrl": "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-              "alertText": ":rotating_light: Failed to prepare release ${{ steps.apply-changesets.outputs.summary || 'posthog_flutter' }} :rotating_light:",
+              "alertText": ":rotating_light: Failed to prepare release ${{ steps.apply-changesets.outputs.summary || 'unknown' }} :rotating_light:",
               "alertContext": "The version bump/changelog step failed before packages were published."
             }
 
