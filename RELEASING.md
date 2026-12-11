@@ -103,6 +103,10 @@ pub.dev cannot automate the first publish of a package. A package that is not on
 
 If the release workflow fails with "No changesets found", ensure your PR includes at least one changeset file in the `.changeset/` directory.
 
+### No package version changed
+
+If the release workflow fails with "No package version changed", the pending changesets bump no package, for example an empty changeset. Remove them in a new PR. The release fails on every run until they are gone.
+
 ### Release not triggered
 
 Make sure the PR includes a changeset file and was merged to `main`, or trigger the workflow manually from the Actions tab.
