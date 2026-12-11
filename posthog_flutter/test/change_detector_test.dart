@@ -171,6 +171,82 @@ void main() {
     });
   });
 
+  group('ChangeDetector idle ticks', () {
+    const interval = Duration(seconds: 1);
+
+    testWidgets('fires only on ticks with no change since the previous one',
+        (tester) async {
+      var idleTicks = 0;
+      final detector = ChangeDetector(
+        () {},
+        interval: interval,
+        onIdleTick: () => idleTicks++,
+      );
+
+      detector.start();
+      await tester.pump();
+
+      await tester.binding.delayed(interval);
+      expect(idleTicks, 0, reason: 'the start() sample ran since last tick');
+
+      await tester.binding.delayed(interval);
+      expect(idleTicks, 1);
+
+      tester.binding.scheduleFrame();
+      await tester.pump();
+      await tester.binding.delayed(interval);
+      expect(idleTicks, 1, reason: 'a repaint ran onChange since last tick');
+
+      await tester.binding.delayed(interval);
+      expect(idleTicks, 2);
+
+      detector.stop();
+      await tester.pump();
+    });
+
+    testWidgets('does not fire on a tick that forces a frame', (tester) async {
+      var idleTicks = 0;
+      final detector = ChangeDetector(
+        () {},
+        interval: interval,
+        onIdleTick: () => idleTicks++,
+      );
+
+      detector.start();
+      await tester.pump();
+      await tester.binding.delayed(interval);
+
+      detector.forceNextTicks(1);
+      await tester.binding.delayed(interval);
+      expect(idleTicks, 0);
+
+      detector.stop();
+      await tester.pump();
+    });
+
+    testWidgets('does not fire while backgrounded', (tester) async {
+      var idleTicks = 0;
+      final detector = ChangeDetector(
+        () {},
+        interval: interval,
+        onIdleTick: () => idleTicks++,
+      );
+
+      detector.start();
+      await tester.pump();
+      addTearDown(() => tester.binding
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      for (var i = 0; i < 3; i++) {
+        await tester.binding.delayed(interval);
+      }
+      expect(idleTicks, 0);
+
+      detector.stop();
+      await tester.pump();
+    });
+  });
+
   group('ChangeDetector app lifecycle', () {
     const interval = Duration(seconds: 1);
 

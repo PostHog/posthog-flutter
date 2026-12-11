@@ -61,11 +61,23 @@ class NativeCommunicator {
   /// Non-mutating on both platforms, so a rotation is observed one tick late.
   /// `secure` reports whether the Android window has FLAG_SECURE; it is always
   /// false elsewhere.
-  Future<({bool isActive, String? sessionId, bool secure})>
-      getSessionReplayState() async {
+  Future<
+      ({
+        bool isActive,
+        String? sessionId,
+        bool secure,
+        bool? maskAllTexts,
+        bool? maskAllImages,
+      })> getSessionReplayState() async {
     if (kIsWeb) {
       // Flutter doesn't capture screenshots on web, JS SDK handles session replay
-      return (isActive: false, sessionId: null, secure: false);
+      return (
+        isActive: false,
+        sessionId: null,
+        secure: false,
+        maskAllTexts: null,
+        maskAllImages: null,
+      );
     }
     try {
       final state = await _channel.invokeMapMethod<String, Object?>(
@@ -75,12 +87,22 @@ class NativeCommunicator {
         isActive: state?['isActive'] as bool? ?? false,
         sessionId: state?['sessionId'] as String?,
         secure: state?['secure'] as bool? ?? false,
+        maskAllTexts: _boolOrNull(state?['maskAllTexts']),
+        maskAllImages: _boolOrNull(state?['maskAllImages']),
       );
     } catch (e) {
       printIfDebug('Error checking session replay status: $e');
-      return (isActive: false, sessionId: null, secure: false);
+      return (
+        isActive: false,
+        sessionId: null,
+        secure: false,
+        maskAllTexts: null,
+        maskAllImages: null,
+      );
     }
   }
+
+  static bool? _boolOrNull(Object? value) => value is bool ? value : null;
 
   Future<List<Uint8List?>> captureNativeScreenshots(
       List<Map<String, int>> views) async {

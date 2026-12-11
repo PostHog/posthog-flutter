@@ -41,7 +41,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Submit'));
+    await tester.tap(find.text('Skip'));
     await tester.pumpAndSettle();
 
     expect(responses, [null]);
