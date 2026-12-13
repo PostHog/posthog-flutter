@@ -29,10 +29,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -57,10 +57,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -82,10 +82,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         with:
           channel: 'stable'
           cache: true
@@ -156,10 +156,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -206,10 +206,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -257,10 +257,10 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libstdc++-12-dev
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -296,10 +296,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -334,10 +334,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -399,10 +399,10 @@ jobs:
           java-version: 17
           distribution: 'temurin'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
@@ -433,10 +433,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
 
-      # axi92/flutter-action is a fork of subosito/flutter-action that SHA-pins its internal
+      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
       # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: axi92/flutter-action@36d2c2625bac6ea011cd7808d2a01bd8a7e5c766 # feature/pin-action-sha @ 2026-04-30
+      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         with:
           channel: 'stable'
