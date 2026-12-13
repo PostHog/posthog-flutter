@@ -185,6 +185,9 @@ jobs:
       # Revoke the release token before the reference generator installs and runs third-party code.
       # The action's post step then only warns that revoking the already-revoked token failed.
       - name: Revoke GitHub App token
+        id: revoke-token
+        # A failed revoke doesn't fail the tagged release. It skips reference generation instead.
+        continue-on-error: true
         if: always() && steps.releaser.outputs.token != ''
         env:
           GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
@@ -199,7 +202,7 @@ jobs:
       - name: Check out sdk-specs
         # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
         continue-on-error: true
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: PostHog/sdk-specs
@@ -208,13 +211,13 @@ jobs:
 
       # The generator runs `flutter pub get` and `dart doc`. Same pinned action as ci.yml.
       - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         with:
           channel: 'stable'
 
       # Ubuntu's system Python refuses a plain pip install (externally managed).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         with:
           python-version: '3.13'
 
@@ -222,12 +225,16 @@ jobs:
         id: reference
         # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
         continue-on-error: true
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         run: |
           python3 -m pip install --quiet --require-hashes -r scripts/requirements.txt
           python3 scripts/generate_markdown_reference.py --sdk-specs .sdk-specs
           # Stage the pages, so a new page shows in git status as a file, not as an untracked folder.
           git add references
+
+      - name: Warn if the GitHub App token wasn't revoked
+        if: steps.revoke-token.outcome == 'failure'
+        run: echo "::warning::Revoking the GitHub App token failed, so the SDK reference didn't regenerate. Run generate-references.yml to retry."
 
       - name: Warn if the SDK reference didn't regenerate
         if: steps.reference.outcome == 'failure'
