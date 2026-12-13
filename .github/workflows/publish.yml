@@ -236,7 +236,9 @@ jobs:
       # A fresh token, minted after the reference generator ran, so its dependencies never run while a token exists.
       - name: Get GitHub App token for references
         id: releaser-references
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
+        continue-on-error: true
+        if: steps.reference.outcome == 'success'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_APP_ID }}
@@ -244,7 +246,7 @@ jobs:
           permission-contents: write
 
       - name: Commit generated references
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.releaser-references.outputs.token != ''
         uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
         with:
           commit_message: 'Update generated references'
