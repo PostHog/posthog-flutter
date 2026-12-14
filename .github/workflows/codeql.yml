@@ -58,7 +58,9 @@ jobs:
           java-version: 17
           distribution: 'temurin'
           cache: gradle
-          cache-path: ~/.gradle/caches/modules-2
+          cache-path: |
+            ~/.gradle/caches/modules-2
+            ~/.m2/repository/org/robolectric/android-all-instrumented
           # Let CI populate the shared cache with both build and unit test dependencies.
           cache-read-only: true
 

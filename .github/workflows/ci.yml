@@ -402,7 +402,9 @@ jobs:
           java-version: 17
           distribution: 'temurin'
           cache: gradle
-          cache-path: ~/.gradle/caches/modules-2
+          cache-path: |
+            ~/.gradle/caches/modules-2
+            ~/.m2/repository/org/robolectric/android-all-instrumented
 
       # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
       # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
@@ -425,6 +427,9 @@ jobs:
       - name: Android unit tests
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         working-directory: ./example/android
+        env:
+          # Robolectric downloads Android images itself, outside Gradle's repository retries.
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: ./gradlew :posthog_flutter:testDebugUnitTest
 
   # Web build
