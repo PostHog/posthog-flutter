@@ -69,6 +69,19 @@ void main() {
       });
     });
 
+    test('removes credentials from the url', () async {
+      io.captureNetworkRequest(
+        url: Uri.parse('https://user:secret@example.com:8443/api?q=1#top'),
+        method: 'GET',
+        startTime: start,
+        duration: const Duration(milliseconds: 5),
+      );
+      await flush();
+
+      final args = networkCalls().single.arguments as Map;
+      expect(args['url'], 'https://example.com:8443/api?q=1#top');
+    });
+
     test('omits statusCode and transferSize when null', () async {
       io.captureNetworkRequest(
         url: Uri.parse('https://example.com/'),

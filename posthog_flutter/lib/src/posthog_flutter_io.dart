@@ -1332,7 +1332,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     }
 
     _invoke('sendNetworkEvent', {
-      'url': url.toString(),
+      'url': _withoutCredentials(url).toString(),
       'method': method,
       if (statusCode != null) 'statusCode': statusCode,
       'startTimestampMs': startTime.millisecondsSinceEpoch,
@@ -1343,6 +1343,9 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       printIfDebug('Exception on captureNetworkRequest: $e');
     });
   }
+
+  Uri _withoutCredentials(Uri url) =>
+      url.userInfo.isEmpty ? url : url.replace(userInfo: '');
 
   @override
   Future<bool> isSessionReplayActive() async {
