@@ -61,9 +61,28 @@ function releaseCommitMessage(changed) {
     return `chore: release ${changed.map(pkg => pkg.tag).join(', ')} [version bump]`;
 }
 
-function commitReleasesTag(message, tag) {
+function releasedTags(message) {
     const match = RELEASE_COMMIT.exec(message);
-    return match !== null && match[1].split(', ').includes(tag);
+    return match === null ? null : match[1].split(', ');
+}
+
+function commitReleasesTag(message, tag) {
+    return releasedTags(message)?.includes(tag) ?? false;
+}
+
+function requiredCoreVersion(message) {
+    const tags = releasedTags(message);
+    if (tags === null) throw new Error(`Not a release commit: ${message}`);
+    return tags.find(tag => BARE_TAG.test(tag));
+}
+
+function pubDevHasVersion(json, version) {
+    let versions;
+    try {
+        versions = JSON.parse(json)?.versions;
+    } catch {}
+    if (!Array.isArray(versions)) throw new Error('Malformed pub.dev package response: no versions list');
+    return versions.some(v => v && v.version === version);
 }
 
 function missingTagTriggers(workflowText, packages) {
@@ -135,8 +154,18 @@ function main(argv) {
             console.error(`Expected a commit subject of the form: chore: release ${tag} [version bump] (other tags may be listed, separated by ", ")`);
             return 1;
         }
+        case 'required-core-version': {
+            if (!args.length) throw new Error('Usage: required-core-version <commit subject>');
+            const version = requiredCoreVersion(args.join(' '));
+            if (version) console.log(version);
+            return 0;
+        }
+        case 'pub-dev-has-version': {
+            if (!args[0]) throw new Error('Usage: pub-dev-has-version <version> < package.json');
+            return pubDevHasVersion(readFileSync(0, 'utf8'), args[0]) ? 0 : 1;
+        }
         default:
-            throw new Error('Usage: release-packages.cjs <list [--exclude-core]|changed|resolve-tag <tag>|check-commit <tag> <subject>>');
+            throw new Error('Usage: release-packages.cjs <list [--exclude-core]|changed|resolve-tag <tag>|check-commit <tag> <subject>|required-core-version <subject>|pub-dev-has-version <version>>');
     }
 }
 
@@ -157,5 +186,7 @@ module.exports = {
     changedPackages,
     releaseCommitMessage,
     commitReleasesTag,
+    requiredCoreVersion,
+    pubDevHasVersion,
     missingTagTriggers,
 };

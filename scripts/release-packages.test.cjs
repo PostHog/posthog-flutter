@@ -11,6 +11,8 @@ const {
     changedPackages,
     releaseCommitMessage,
     commitReleasesTag,
+    requiredCoreVersion,
+    pubDevHasVersion,
     missingTagTriggers,
 } = require('./release-packages.cjs');
 
@@ -147,6 +149,35 @@ test('commitReleasesTag does not match on a prefix of another tag', () => {
     assert.equal(commitReleasesTag('chore: release 6.1.2 [version bump] extra', '6.1.2'), false);
 });
 
+test('requiredCoreVersion returns the core version when the release lists a core tag', () => {
+    assert.equal(requiredCoreVersion('chore: release 6.1.2, posthog_dio-v0.1.0 [version bump]'), '6.1.2');
+    assert.equal(requiredCoreVersion('chore: release posthog_dio-v0.1.0, 6.2.0-alpha.1 [version bump]'), '6.2.0-alpha.1');
+    assert.equal(requiredCoreVersion('chore: release 6.1.2 [version bump]'), '6.1.2');
+});
+
+test('requiredCoreVersion returns nothing when the release lists only adapter tags', () => {
+    assert.equal(requiredCoreVersion('chore: release posthog_dio-v0.1.0, posthog_http-v0.2.0 [version bump]'), undefined);
+});
+
+test('requiredCoreVersion rejects a commit that is not a release commit', () => {
+    for (const message of ['fix: something', 'chore: release 6.1.2', '']) {
+        assert.throws(() => requiredCoreVersion(message), /Not a release commit/, message);
+    }
+});
+
+test('pubDevHasVersion finds an exact version in the pub.dev package response', () => {
+    const json = JSON.stringify({ name: 'posthog_flutter', versions: [{ version: '6.1.1' }, { version: '6.1.2' }] });
+    assert.equal(pubDevHasVersion(json, '6.1.2'), true);
+    assert.equal(pubDevHasVersion(json, '6.1.3'), false);
+    assert.equal(pubDevHasVersion(json, '6.1'), false);
+});
+
+test('pubDevHasVersion throws on a malformed response', () => {
+    for (const json of ['', 'not json', '{}', '{"versions":{}}', 'null']) {
+        assert.throws(() => pubDevHasVersion(json, '6.1.2'), /Malformed pub.dev package response/, json);
+    }
+});
+
 test('missingTagTriggers returns packages with no tag trigger', () => {
     const workflow = `tags:\n  - '[0-9]+.[0-9]+.[0-9]+*'\n  - 'posthog_dio-v[0-9]+.[0-9]+.[0-9]+*'\n`;
     const pkgs = [{ name: 'posthog_flutter' }, { name: 'posthog_dio' }, { name: 'posthog_http' }];
@@ -259,4 +290,28 @@ test('cli check-commit accepts matching commits and prints the expected form oth
         assert.equal(bad.status, 1);
         assert.match(bad.stderr, /chore: release posthog_dio-v1\.0\.0 \[version bump\]/);
     });
+});
+
+test('cli required-core-version prints the core version or nothing, and rejects non-release commits', () => {
+    withRepo({ posthog_flutter: '6.1.1' }, root => {
+        const withCore = cli(root, 'required-core-version', 'chore: release 6.1.2, posthog_dio-v0.1.0 [version bump]');
+        assert.equal(withCore.status, 0, withCore.stderr);
+        assert.equal(withCore.stdout, '6.1.2\n');
+        const adapterOnly = cli(root, 'required-core-version', 'chore: release posthog_dio-v0.1.0 [version bump]');
+        assert.equal(adapterOnly.status, 0, adapterOnly.stderr);
+        assert.equal(adapterOnly.stdout, '');
+        const bad = cli(root, 'required-core-version', 'fix: something');
+        assert.equal(bad.status, 1);
+        assert.match(bad.stderr, /Not a release commit/);
+    });
+});
+
+test('cli pub-dev-has-version reads the response from stdin', () => {
+    const json = JSON.stringify({ versions: [{ version: '6.1.2' }] });
+    const run = (version, input) => spawnSync('node', [script, 'pub-dev-has-version', version], { input, encoding: 'utf8' });
+    assert.equal(run('6.1.2', json).status, 0);
+    assert.equal(run('6.1.3', json).status, 1);
+    const malformed = run('6.1.2', '');
+    assert.equal(malformed.status, 1);
+    assert.match(malformed.stderr, /Malformed pub.dev package response/);
 });
