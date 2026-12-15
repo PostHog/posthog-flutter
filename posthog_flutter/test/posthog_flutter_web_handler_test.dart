@@ -6,9 +6,11 @@ import 'dart:js_interop_unsafe';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:posthog_flutter/posthog_flutter_web.dart';
 import 'package:posthog_flutter/src/feature_flag_result.dart';
 import 'package:posthog_flutter/src/posthog_flutter_web_handler.dart';
+import 'package:posthog_flutter/src/replay/web/web_canvas_mask_provider.dart';
 
 // Browser-only: handleWebMethodCall talks to the posthog-js instance on
 // `window.posthog`, so these run under `flutter test --platform chrome`.
@@ -441,8 +443,17 @@ void main() {
           }).toJS,
         );
       }
+      fake.setProperty(
+        'getFeatureFlagResult'.toJS,
+        ((JSString key, JSAny? options) {
+          optionsByMethod['getFeatureFlagResult'] = options.dartify();
+          return {'key': key.toDart, 'enabled': true}.jsify();
+        }).toJS,
+      );
       globalContext.setProperty('posthog'.toJS, fake);
     });
+
+    tearDown(WebCanvasMaskProvider.resetForTesting);
 
     for (final (sendFeatureFlagEvent, expected) in [
       (null, <String, Object?>{}),
@@ -463,6 +474,43 @@ void main() {
         });
       });
     }
+
+    for (final configDefault in [false, true]) {
+      test(
+          'an omitted option follows config.sendFeatureFlagEvent '
+          '($configDefault)', () async {
+        final config = PostHogConfig('test_project_token')
+          ..sendFeatureFlagEvent = configDefault;
+        final web = PosthogFlutterWeb();
+        await web.setup(config);
+
+        await web.getFeatureFlag(key: 'flag');
+        await web.isFeatureEnabled('flag');
+        await web.getFeatureFlagResult(key: 'flag');
+
+        final expected = {'send_event': configDefault};
+        expect(optionsByMethod, {
+          'getFeatureFlag': expected,
+          'isFeatureEnabled': expected,
+          'getFeatureFlagResult': expected,
+        });
+      });
+    }
+
+    test('a per-call option still wins over the config default', () async {
+      final config = PostHogConfig('test_project_token')
+        ..sendFeatureFlagEvent = false;
+      final web = PosthogFlutterWeb();
+      await web.setup(config);
+
+      await web.getFeatureFlag(key: 'flag', sendFeatureFlagEvent: true);
+      await web.isFeatureEnabled('flag', sendFeatureFlagEvent: true);
+
+      expect(optionsByMethod, {
+        'getFeatureFlag': {'send_event': true},
+        'isFeatureEnabled': {'send_event': true},
+      });
+    });
   });
 
   group('PosthogFlutterWeb isFeatureEnabled defaultValue', () {
