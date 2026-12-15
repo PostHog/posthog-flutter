@@ -32,6 +32,7 @@ The measured time covers everything `inner` does, such as retries or token refre
 `PostHogHttpOverrides` records every `dart:io` `HttpClient` request in the current isolate with one call, so you do not wrap each client.
 
 ```dart
+import 'package:flutter/material.dart';
 import 'package:posthog_http/posthog_http.dart';
 
 void main() {
