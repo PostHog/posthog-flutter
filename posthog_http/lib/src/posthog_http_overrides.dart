@@ -8,9 +8,10 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 /// Call [install] once at startup. Requests made through `package:http` and
 /// Dio with their default clients, `Image.network`, `NetworkAssetBundle`, and
 /// other Dart packages that use [HttpClient] are recorded.
-/// Each sample holds the full URL with its query string, the method, the
-/// status code, the start time, the duration until the response headers
-/// arrive, and the transfer size when the content lengths are known.
+/// Each sample holds the URL with its query string and without credentials,
+/// the method, the status code, the start time, the duration until the
+/// response headers arrive, and the transfer size when the content lengths
+/// are known.
 ///
 /// Limits:
 /// * Does nothing on web.
