@@ -94,14 +94,6 @@ jobs:
           message: '✅ Release approved! Version bump in progress...'
           emoji_reaction: 'white_check_mark'
 
-      - name: Get GitHub App token
-        id: releaser
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_APP_ID }}
-          private-key: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_PRIVATE_KEY }}
-          permission-contents: write
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,6 +140,15 @@ jobs:
             echo "committed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Get GitHub App token
+        id: releaser
+        if: steps.check-changes.outputs.committed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_APP_ID }}
+          private-key: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: Commit version bump
         id: commit-version-bump
         if: steps.check-changes.outputs.committed == 'true'
@@ -191,11 +192,27 @@ jobs:
             git push "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tag"
           done
 
+      # Revoke the release token before the reference generator installs and runs third-party code.
+      # The action's post step then only warns that revoking the already-revoked token failed.
+      - name: Revoke GitHub App token
+        id: revoke-token
+        # A failed revoke doesn't fail the tagged release. It skips reference generation instead.
+        continue-on-error: true
+        if: always() && steps.releaser.outputs.token != ''
+        env:
+          GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
+        run: |
+          curl -fsS --connect-timeout 10 --max-time 30 -X DELETE \
+            -H "Authorization: Bearer $GH_APP_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/installation/token
+
       # The reference headings come from the sdk-specs capabilities.
       - name: Check out sdk-specs
         # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
         continue-on-error: true
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: PostHog/sdk-specs
@@ -204,13 +221,13 @@ jobs:
 
       # The generator runs `flutter pub get` and `dart doc`. Same pinned action as ci.yml.
       - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         with:
           channel: 'stable'
 
       # Ubuntu's system Python refuses a plain pip install (externally managed).
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         with:
           python-version: '3.13'
 
@@ -218,19 +235,35 @@ jobs:
         id: reference
         # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
         continue-on-error: true
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' && steps.revoke-token.outcome == 'success'
         run: |
-          python3 -m pip install --quiet -r scripts/requirements.txt
+          python3 -m pip install --quiet --require-hashes -r scripts/requirements.txt
           python3 scripts/generate_markdown_reference.py --sdk-specs .sdk-specs
           # Stage the pages, so a new page shows in git status as a file, not as an untracked folder.
           git add references
+
+      - name: Warn if the GitHub App token wasn't revoked
+        if: steps.revoke-token.outcome == 'failure'
+        run: echo "::warning::Revoking the GitHub App token failed, so the SDK reference didn't regenerate. Run generate-references.yml to retry."
 
       - name: Warn if the SDK reference didn't regenerate
         if: steps.reference.outcome == 'failure'
         run: echo "::warning::The SDK reference didn't regenerate. Run generate-references.yml to retry."
 
+      # A fresh token, minted after the reference generator ran, so its dependencies never run while a token exists.
+      - name: Get GitHub App token for references
+        id: releaser-references
+        # Best-effort: a failure never blocks the release. Run generate-references.yml to retry.
+        continue-on-error: true
+        if: steps.reference.outcome == 'success'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_APP_ID }}
+          private-key: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: Commit generated references
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.releaser-references.outputs.token != ''
         uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
         with:
           commit_message: 'Update generated references'
@@ -238,7 +271,7 @@ jobs:
           branch: main
           file_pattern: references/
         env:
-          GITHUB_TOKEN: ${{ steps.releaser.outputs.token }}
+          GITHUB_TOKEN: ${{ steps.releaser-references.outputs.token }}
 
       - name: Send failure event to PostHog
         if: ${{ failure() }}
