@@ -1373,7 +1373,7 @@ class Posthog {
   /// Call it from a network adapter or around your own HTTP client. Pass a null
   /// [statusCode] when there was no response, and a null [transferSize] when
   /// the size is unknown. Dropped when [PostHogSessionReplayConfig.captureNetworkTelemetry]
-  /// or the project's "Capture network performance" setting is off, or when
+  /// or the project's "Capture network requests" replay setting is off, or when
   /// session replay is not active. Never throws and does not block the caller.
   ///
   /// Credentials in the URL (`user:password@`) are removed. The rest is recorded
