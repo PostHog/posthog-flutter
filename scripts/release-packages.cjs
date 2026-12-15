@@ -117,7 +117,7 @@ function main(argv) {
         case 'changed': {
             const report = changedReport(root);
             if (!report.packages.length) {
-                console.error('No package version changed.');
+                console.error('No package version changed. Remove pending changesets that bump no package.');
                 return 1;
             }
             console.log(outputLines({ ...report, packages: JSON.stringify(report.packages) }));
