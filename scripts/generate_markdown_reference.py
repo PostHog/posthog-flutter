@@ -6,7 +6,7 @@ and markdownify turns the description into Markdown. Our code only groups Postho
 sdk-specs capability docs/capabilities.json gives them, in the PostHog/sdk-specs README's order, and
 writes front matter. Members it lists under `utils` go to SDK utils.
 
-    pip install -r scripts/requirements.txt
+    pip install --require-hashes -r scripts/requirements.txt
     python3 scripts/generate_markdown_reference.py --sdk-specs DIR [--major 6]
 """
 

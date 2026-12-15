@@ -57,6 +57,12 @@ jobs:
         with:
           java-version: 17
           distribution: 'temurin'
+          cache: gradle
+          cache-path: |
+            ~/.gradle/caches/modules-2
+            ~/.m2/repository/org/robolectric/android-all-instrumented
+          # Let CI populate the shared cache with both build and unit test dependencies.
+          cache-read-only: true
 
       - name: Setup Flutter (Java/Kotlin)
         if: matrix.language == 'java-kotlin'
@@ -81,6 +87,8 @@ jobs:
       - name: Build Android (Java/Kotlin)
         if: matrix.language == 'java-kotlin'
         working-directory: ./example
+        env:
+          GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=4 -Dorg.gradle.internal.repository.initial.backoff=5000
         run: flutter build apk
 
       - name: Build iOS (Swift)
