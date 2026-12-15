@@ -68,5 +68,5 @@ Limits:
 - Headers and bodies are not recorded.
 - The recorded duration ends when the response headers arrive.
 - Session replay must be enabled in your PostHog setup.
-- The "Capture network performance" setting must be on in your PostHog project settings.
+- The "Capture network requests" switch, under "Network capture" in your project's session replay settings, must be on.
 - Android and iOS only. On other platforms the call does nothing.

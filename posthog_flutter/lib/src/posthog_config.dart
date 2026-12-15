@@ -727,7 +727,7 @@ class PostHogSessionReplayConfig {
 
   /// Record network requests into the session replay Network tab.
   ///
-  /// The project's "Capture network performance" replay setting can still turn
+  /// The project's "Capture network requests" replay setting can still turn
   /// this off. Requests are not captured automatically: they need a network
   /// adapter package or a direct call to [Posthog.captureNetworkRequest].
   ///
