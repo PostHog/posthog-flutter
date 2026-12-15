@@ -22,7 +22,7 @@ Add the interceptor last. Interceptors added after it run their request work ins
 
 ## Notes
 
-- Full URLs are recorded, query strings included. Do not put secrets in query strings.
+- URLs are recorded with their query strings. Credentials (`user:password@`) are removed, nothing else is. Do not put secrets in query strings.
 - Headers and bodies are not recorded.
 - Session replay must be enabled in your PostHog setup.
 - The "Capture network performance" setting must be on in your PostHog project settings.
