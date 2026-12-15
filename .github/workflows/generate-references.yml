@@ -16,14 +16,6 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Get GitHub App token
-        id: releaser
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_APP_ID }}
-          private-key: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_PRIVATE_KEY }}
-          permission-contents: write
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,10 +42,19 @@ jobs:
       - name: Generate references
         id: changes
         run: |
-          python3 -m pip install --quiet -r scripts/requirements.txt
+          python3 -m pip install --quiet --require-hashes -r scripts/requirements.txt
           python3 scripts/generate_markdown_reference.py --sdk-specs .sdk-specs
           git add references
           git diff --cached --quiet || echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Get GitHub App token
+        id: releaser
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_APP_ID }}
+          private-key: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_PRIVATE_KEY }}
+          permission-contents: write
 
       - name: Commit generated references
         if: steps.changes.outputs.changed == 'true'
