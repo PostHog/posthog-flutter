@@ -83,7 +83,9 @@ The package name is the directory name.
 
 ### Publish order
 
-The `posthog_flutter` tag is pushed first, so its publish run starts first. An adapter package can depend on a new `posthog_flutter` version. If the adapter publish fails because that version is not on pub.dev yet, wait for the `posthog_flutter` run to finish, then re-run the failed job of the adapter run.
+The `posthog_flutter` tag is pushed first, so its publish run starts first. The runs do not wait for each other. An adapter package can depend on the new `posthog_flutter` version, and its validation resolves `posthog_flutter` from the workspace, not from pub.dev.
+
+If the release commit also releases `posthog_flutter`, the adapter run waits before it uploads. It checks pub.dev every 30 seconds, for up to 30 minutes, until that `posthog_flutter` version is there. If the version does not appear, the adapter run fails and uploads nothing. Wait until the `posthog_flutter` version is on pub.dev, then re-run the failed job of the adapter run.
 
 ### New package
 
