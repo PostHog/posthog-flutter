@@ -152,7 +152,7 @@ Future<void> verifyExplicitSubmission(
   expect(responses, isEmpty);
   expect(find.text('Submit'), findsOneWidget);
   if (open) {
-    await tester.tap(find.text('Other:'));
+    await tester.tap(find.text('Other'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField), 'Custom');
     await tester.pumpAndSettle();

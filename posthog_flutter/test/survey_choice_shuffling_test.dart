@@ -108,7 +108,7 @@ Future<void> verifyChoiceSubmission(WidgetTester tester, bool isMultipleChoice,
   await tester.pumpAndSettle();
   expect(visibleOrder(), expectedOrder);
   if (hasOpenChoice) {
-    await tester.tap(find.text('Other:'));
+    await tester.tap(find.text('Other'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField), 'Custom answer');
     await tester.pumpAndSettle();

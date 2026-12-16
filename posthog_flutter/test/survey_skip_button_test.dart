@@ -255,7 +255,7 @@ void main() {
           (tester) async {
         await pumpQuestion(tester, choice(type, openChoice: true));
 
-        await tester.tap(find.text('Other:'));
+        await tester.tap(find.text('Other'));
         await tester.pumpAndSettle();
         expect(isSubmitEnabled(tester), isFalse);
         expect(find.text('Skip'), findsOneWidget);
@@ -273,7 +273,7 @@ void main() {
         final responses =
             await pumpQuestion(tester, choice(type, openChoice: true));
 
-        await tester.tap(find.text('Other:'));
+        await tester.tap(find.text('Other'));
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextFormField), 'Custom');
         await tester.pumpAndSettle();
