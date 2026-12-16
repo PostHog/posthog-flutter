@@ -15,11 +15,11 @@
                         "isDeprecated": false,
                         "isExperimental": false,
                         "isStatic": false,
-                        "name": "new",
+                        "name": "addPostHog",
                         "parameters": [],
-                        "relativePath": "lib/src/posthog_dio_interceptor.dart",
-                        "returnTypeName": "PostHogDioInterceptor",
-                        "type": "constructor",
+                        "relativePath": "lib/src/posthog_dio_adapter.dart",
+                        "returnTypeName": "void",
+                        "type": "method",
                         "typeParameterNames": []
                     }
                 ],
@@ -28,12 +28,9 @@
                 "isExperimental": false,
                 "isRequired": false,
                 "isSealed": false,
-                "name": "PostHogDioInterceptor",
-                "relativePath": "lib/src/posthog_dio_interceptor.dart",
-                "superTypeNames": [
-                    "Interceptor",
-                    "Object"
-                ],
+                "name": "PostHogDio",
+                "relativePath": "lib/src/posthog_dio_adapter.dart",
+                "superTypeNames": [],
                 "typeParameterNames": []
             }
         ],

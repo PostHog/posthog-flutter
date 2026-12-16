@@ -10,8 +10,14 @@ class NetworkScreen extends StatefulWidget {
 }
 
 class _NetworkScreenState extends State<NetworkScreen> {
-  final Dio _dio = Dio()..interceptors.add(PostHogDioInterceptor());
+  final Dio _dio = Dio()..addPostHog();
   String _result = 'No request yet';
+
+  @override
+  void dispose() {
+    _dio.close();
+    super.dispose();
+  }
 
   Future<void> _dioGet(String url) async {
     String result;
