@@ -106,6 +106,30 @@ jobs:
         working-directory: ${{ steps.resolve.outputs.name }}
         run: flutter pub publish --dry-run
 
+      # The dry-run resolves posthog_flutter from the workspace, so it passes before that version is on pub.dev.
+      # Runs before Setup Dart so the short-lived OIDC token is fetched after the wait.
+      - name: Wait for posthog_flutter on pub.dev
+        if: steps.on-pub-dev.outputs.exists == 'true' && steps.resolve.outputs.name != 'posthog_flutter'
+        timeout-minutes: 35
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          CORE_VERSION=$(node scripts/release-packages.cjs required-core-version "$COMMIT_MSG")
+          if [ -z "$CORE_VERSION" ]; then
+            echo "This release has no posthog_flutter version. Nothing to wait for."
+            exit 0
+          fi
+          for _ in $(seq 1 60); do
+            if curl -fsS --retry 3 --retry-all-errors --max-time 30 "https://pub.dev/api/packages/posthog_flutter" \
+              | node scripts/release-packages.cjs pub-dev-has-version "$CORE_VERSION"; then
+              echo "✓ posthog_flutter $CORE_VERSION is on pub.dev."
+              exit 0
+            fi
+            echo "posthog_flutter $CORE_VERSION is not on pub.dev yet. Checking again in 30 s."
+            sleep 30
+          done
+          echo "::error::posthog_flutter $CORE_VERSION did not appear on pub.dev within 30 minutes. This package was not uploaded. Re-run this job after posthog_flutter $CORE_VERSION is on pub.dev."
+          exit 1
+
       # setup-dart registers a pub.dev OIDC token that breaks public dependency downloads.
       # Authenticate only after dependency resolution and package validation have succeeded.
       - name: Setup Dart

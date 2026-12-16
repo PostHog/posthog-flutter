@@ -112,6 +112,18 @@ void main() {
       expect(args.containsKey('transferSize'), isFalse);
     });
 
+    test('clamps a negative duration to 0', () async {
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/'),
+        method: 'GET',
+        startTime: start,
+        duration: const Duration(milliseconds: -50),
+      );
+      await flush();
+
+      expect((networkCalls().single.arguments as Map)['durationMs'], 0);
+    });
+
     test('drops the call when captureNetworkTelemetry is false', () async {
       final config = PostHogConfig('test_project_token');
       config.sessionReplayConfig.captureNetworkTelemetry = false;

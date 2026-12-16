@@ -1336,7 +1336,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       'method': method,
       if (statusCode != null) 'statusCode': statusCode,
       'startTimestampMs': startTime.millisecondsSinceEpoch,
-      'durationMs': duration.inMilliseconds,
+      'durationMs': duration.isNegative ? 0 : duration.inMilliseconds,
       if (transferSize != null && transferSize > 0)
         'transferSize': transferSize,
     }).catchError((Object e) {

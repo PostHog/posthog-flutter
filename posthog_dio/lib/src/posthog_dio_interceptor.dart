@@ -8,6 +8,7 @@ typedef _Start = ({DateTime time, Stopwatch stopwatch});
 /// Records Dio requests into PostHog session replay.
 ///
 /// Add it last, so the request work of other interceptors is not part of the measured time.
+/// Interceptors that retry requests go after it, so that each failed attempt is recorded.
 class PostHogDioInterceptor extends Interceptor {
   PostHogDioInterceptor();
 
