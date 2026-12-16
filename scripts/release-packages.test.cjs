@@ -172,6 +172,13 @@ test('pubDevHasVersion finds an exact version in the pub.dev package response', 
     assert.equal(pubDevHasVersion(json, '6.1'), false);
 });
 
+test('pubDevHasVersion ignores a retracted version', () => {
+    const retracted = JSON.stringify({ versions: [{ version: '6.1.2', retracted: true }] });
+    const live = JSON.stringify({ versions: [{ version: '6.1.2', retracted: false }] });
+    assert.equal(pubDevHasVersion(retracted, '6.1.2'), false);
+    assert.equal(pubDevHasVersion(live, '6.1.2'), true);
+});
+
 test('pubDevHasVersion throws on a malformed response', () => {
     for (const json of ['', 'not json', '{}', '{"versions":{}}', 'null']) {
         assert.throws(() => pubDevHasVersion(json, '6.1.2'), /Malformed pub.dev package response/, json);

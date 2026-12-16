@@ -30,6 +30,7 @@ EOF
       ;;
   esac
 done
+PACKAGE="${PACKAGE%/}"
 
 if [[ ! -d "$ROOT_DIR/$PACKAGE" ]]; then
   echo "Unknown package: $PACKAGE" >&2

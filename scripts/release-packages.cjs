@@ -82,7 +82,7 @@ function pubDevHasVersion(json, version) {
         versions = JSON.parse(json)?.versions;
     } catch {}
     if (!Array.isArray(versions)) throw new Error('Malformed pub.dev package response: no versions list');
-    return versions.some(v => v && v.version === version);
+    return versions.some(v => v && v.version === version && !v.retracted);
 }
 
 function missingTagTriggers(workflowText, packages) {
