@@ -1322,6 +1322,27 @@ await Posthog().captureFeatureView('new-checkout');
 await Posthog().captureFeatureView('button-color', flagVariant: 'red');
 ```
 
+### `Posthog.captureNetworkRequest`
+
+```dart
+void captureNetworkRequest({required Uri url, required String method, int? statusCode, required DateTime startTime, required Duration duration, int? transferSize})
+```
+
+Records one network request into the session replay Network tab.
+
+Call it from a network adapter or around your own HTTP client. Pass a null
+`statusCode` when there was no response, and a null `transferSize` when
+the size is unknown. Dropped when PostHogSessionReplayConfig.captureNetworkTelemetry
+or the project's "Capture network requests" replay setting is off, or when
+session replay is not active. Never throws and does not block the caller.
+
+Credentials in the URL (`user:password@`) are removed. The rest is recorded
+as given, query string included, so strip secrets before passing it.
+Before remote config first loads, iOS drops requests
+and Android records them.
+
+**Web, Windows, Linux and macOS:** not supported, the call does nothing.
+
 ### `Posthog.capturePushNotificationOpened`
 
 ```dart
@@ -3580,6 +3601,22 @@ Can be changed at runtime after setup — turning it off before presenting
 a sensitive native screen guarantees that screen is not captured.
 
 Default: false. Requires native SDK support for on-demand capture.
+
+#### `PostHogSessionReplayConfig.captureNetworkTelemetry`
+
+```dart
+bool captureNetworkTelemetry
+```
+
+Record network requests into the session replay Network tab.
+
+The project's "Capture network requests" replay setting can still turn
+this off. Requests are not captured automatically: they need a network
+adapter package or a direct call to Posthog.captureNetworkRequest.
+
+This is a Dart-side gate and is not passed to the native SDK.
+
+Default: true. Android and iOS only.
 
 #### `PostHogSessionReplayConfig.captureTouches`
 

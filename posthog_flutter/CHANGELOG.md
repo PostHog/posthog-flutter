@@ -1,5 +1,11 @@
 ## Next
 
+## 6.5.0
+
+### Minor Changes
+
+- 88b5165: Add session replay network recording support: `captureNetworkTelemetry` and `Posthog().captureNetworkRequest()`.
+
 ## 6.4.1
 
 ### Patch Changes
