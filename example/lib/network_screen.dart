@@ -12,9 +12,16 @@ class NetworkScreen extends StatefulWidget {
 }
 
 class _NetworkScreenState extends State<NetworkScreen> {
-  final Dio _dio = Dio()..interceptors.add(PostHogDioInterceptor());
+  final Dio _dio = Dio()..addPostHog();
   final http.Client _http = PostHogHttpClient();
   String _result = 'No request yet';
+
+  @override
+  void dispose() {
+    _dio.close();
+    _http.close();
+    super.dispose();
+  }
 
   Future<void> _dioGet(String url) async {
     String result;
@@ -38,12 +45,6 @@ class _NetworkScreenState extends State<NetworkScreen> {
     }
     if (!mounted) return;
     setState(() => _result = result);
-  }
-
-  @override
-  void dispose() {
-    _http.close();
-    super.dispose();
   }
 
   @override
