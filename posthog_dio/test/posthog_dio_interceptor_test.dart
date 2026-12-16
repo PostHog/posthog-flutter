@@ -43,12 +43,15 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
 class _FakeAdapter implements HttpClientAdapter {
   _FakeAdapter({
     this.status = 200,
+    this.statuses,
     this.headers = const {},
     this.error,
     this.delay,
   });
 
   final int status;
+  final List<int>? statuses;
+  int _fetches = 0;
   final Map<String, List<String>> headers;
   final DioException Function(RequestOptions)? error;
   final Duration? delay;
@@ -63,7 +66,11 @@ class _FakeAdapter implements HttpClientAdapter {
     if (wait != null) await Future<void>.delayed(wait);
     final failure = error;
     if (failure != null) throw failure(options);
-    return ResponseBody.fromString('ok', status, headers: headers);
+    return ResponseBody.fromString(
+      'ok',
+      statuses?[_fetches++] ?? status,
+      headers: headers,
+    );
   }
 
   @override
@@ -273,6 +280,24 @@ void main() {
 
     expect(platform.calls, hasLength(1));
     expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('records each attempt when added before a retrying interceptor',
+      () async {
+    final adapter = _FakeAdapter(statuses: [401, 200]);
+    late final Dio dio;
+    dio = newDio(adapter, [
+      InterceptorsWrapper(
+        onError: (err, handler) async =>
+            handler.resolve(await dio.fetch<Object?>(err.requestOptions)),
+      ),
+    ]);
+
+    final response = await dio.get<Object?>('https://example.com');
+    await _settle();
+
+    expect(response.statusCode, 200);
+    expect(platform.calls.map((call) => call.statusCode), [401, 200]);
   });
 
   test('does not fail a request with const extra', () async {
