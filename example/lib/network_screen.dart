@@ -7,6 +7,11 @@ import 'package:http/http.dart' as http;
 import 'package:posthog_dio/posthog_dio.dart';
 import 'package:posthog_http/posthog_http.dart';
 
+/// Records with [PostHogHttpOverrides] instead of the client adapters, because
+/// with both each request is recorded twice. The hook does nothing on web.
+const kUseHttpOverrides =
+    !kIsWeb && bool.fromEnvironment('POSTHOG_HTTP_OVERRIDES');
+
 class NetworkScreen extends StatefulWidget {
   const NetworkScreen({super.key});
 
@@ -15,8 +20,11 @@ class NetworkScreen extends StatefulWidget {
 }
 
 class _NetworkScreenState extends State<NetworkScreen> {
-  final Dio _dio = Dio()..interceptors.add(PostHogDioInterceptor());
-  final http.Client _http = PostHogHttpClient();
+  final Dio _dio = Dio()
+    ..interceptors.addAll([if (!kUseHttpOverrides) PostHogDioInterceptor()]);
+  final http.Client _http = kUseHttpOverrides
+      ? http.Client()
+      : PostHogHttpClient();
   String _result = 'No request yet';
 
   Future<void> _dioGet(String url) async {

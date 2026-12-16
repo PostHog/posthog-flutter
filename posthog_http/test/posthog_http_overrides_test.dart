@@ -159,6 +159,28 @@ class _ThrowingAfterCloseRequest implements HttpClientRequest {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _FailingFlushRequest implements HttpClientRequest {
+  _FailingFlushRequest(this.error, this.stackTrace);
+
+  final Object error;
+  final StackTrace stackTrace;
+
+  @override
+  Uri get uri => Uri.parse('http://fake/flush');
+
+  @override
+  String get method => 'GET';
+
+  @override
+  int get contentLength => -1;
+
+  @override
+  Future<Object?> flush() => Future<Object?>.error(error, stackTrace);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _ChainingOverrides extends HttpOverrides {
   _ChainingOverrides(this.previous);
 
@@ -203,16 +225,9 @@ void main() {
   // install() sets the global; restore it at once and run the hook in a zone.
   HttpOverrides installedHook({HttpOverrides? previous, int installs = 1}) {
     try {
-      void installAll() {
-        for (var i = 0; i < installs; i++) {
-          PostHogHttpOverrides.install();
-        }
-      }
-
-      if (previous == null) {
-        installAll();
-      } else {
-        HttpOverrides.runWithHttpOverrides(installAll, previous);
+      if (previous != null) HttpOverrides.global = previous;
+      for (var i = 0; i < installs; i++) {
+        PostHogHttpOverrides.install();
       }
       return HttpOverrides.current!;
     } finally {
@@ -430,10 +445,8 @@ void main() {
   test('install through a chaining override wraps once', () async {
     try {
       PostHogHttpOverrides.install();
-      HttpOverrides.runWithHttpOverrides(
-        PostHogHttpOverrides.install,
-        _ChainingOverrides(HttpOverrides.current!),
-      );
+      HttpOverrides.global = _ChainingOverrides(HttpOverrides.current!);
+      PostHogHttpOverrides.install();
 
       await send((c) => c.getUrl(url('/')));
     } finally {
@@ -441,6 +454,89 @@ void main() {
     }
 
     expect(platform.calls, hasLength(1));
+  });
+
+  test('install inside a zone keeps the zone override out of the global',
+      () async {
+    final zoned = _PreviousOverrides();
+    try {
+      HttpOverrides.runWithHttpOverrides(PostHogHttpOverrides.install, zoned);
+
+      expect(HttpOverrides.current, isA<PostHogHttpOverrides>());
+      await send((c) => c.getUrl(url('/')));
+    } finally {
+      HttpOverrides.global = globalBefore;
+    }
+
+    expect(zoned.created, 0);
+    expect(platform.calls, hasLength(1));
+  });
+
+  test('a failed package:http upload records one sample with a null status',
+      () async {
+    await withHook(() async {
+      final client = http.Client();
+      final request = http.StreamedRequest('POST', url('/upload'));
+      request.sink.add([1, 2, 3]);
+      request.sink.addError(StateError('upload'));
+      unawaited(request.sink.close());
+      await expectLater(client.send(request), throwsA(isA<StateError>()));
+      client.close();
+    });
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.url, url('/upload'));
+    expect(platform.calls.single.method, 'POST');
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('a failed Dio upload records one sample with a null status', () async {
+    await withHook(() async {
+      final dio = Dio();
+      await expectLater(
+        dio.post<String>(
+          url('/upload').toString(),
+          data: Stream<List<int>>.error(StateError('upload')),
+        ),
+        throwsA(isA<DioException>()),
+      );
+      dio.close();
+    });
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.method, 'POST');
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('a failed flush records one sample and gives the caller the same error',
+      () async {
+    final error = StateError('flush');
+    final stackTrace = StackTrace.current;
+    final inner = _FakeClient(
+      (_) => Future<HttpClientRequest>.value(
+        _FailingFlushRequest(error, stackTrace),
+      ),
+    );
+
+    Object? caught;
+    StackTrace? caughtStackTrace;
+    await withHook(
+      () async {
+        final request = await HttpClient().getUrl(url('/flush'));
+        try {
+          await request.flush();
+        } catch (e, s) {
+          caught = e;
+          caughtStackTrace = s;
+        }
+      },
+      previous: _ClientOverrides(inner),
+    );
+
+    expect(caught, same(error));
+    expect(caughtStackTrace.toString(), stackTrace.toString());
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.statusCode, isNull);
   });
 
   test('an override set after install replaces the hook', () async {

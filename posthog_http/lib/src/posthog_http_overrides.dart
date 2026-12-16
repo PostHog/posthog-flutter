@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,7 +19,9 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 /// * Does not see requests made by native code, nor clients that do not use
 ///   [HttpClient], such as `cupertino_http`, `cronet_http`, Dio's native or
 ///   HTTP/2 adapters, and gRPC.
-/// * Each isolate needs its own [install].
+/// * Records in the main isolate only. Requests made in other isolates are not
+///   recorded, even when [install] runs there.
+/// * Does not record clients created before [install].
 /// * An [HttpOverrides] that the app sets after [install] replaces this one.
 /// * [install] sets the global override only. Inside an
 ///   [HttpOverrides.runZoned] zone that sets its own `createHttpClient`,
@@ -35,12 +38,14 @@ class PostHogHttpOverrides extends HttpOverrides {
 
   final HttpOverrides? _previous;
 
-  /// Installs the hook for the current isolate.
+  /// Installs the hook.
   ///
-  /// Call it before the first request, and after any [HttpOverrides] of your
-  /// own. Calling it again does nothing.
+  /// Call it in the main isolate, after any global [HttpOverrides] of your own
+  /// and before any HTTP client is created. Calling it again does nothing.
   static void install() {
-    final current = HttpOverrides.current;
+    // HttpOverrides.current prefers a zone override, which must not outlive its
+    // zone as the global one.
+    final current = Zone.root.run(() => HttpOverrides.current);
     if (current is PostHogHttpOverrides) return;
     HttpOverrides.global = PostHogHttpOverrides._(current);
   }
@@ -334,6 +339,15 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
     return future;
   }
 
+  // Clients skip close() when the upload fails, so close() can't record it.
+  Future<Object?> _recordFailure(Future<Object?> upload) => upload.then(
+        (value) => value,
+        onError: (Object error, StackTrace stackTrace) {
+          _record();
+          Error.throwWithStackTrace(error, stackTrace);
+        },
+      );
+
   void _record([HttpClientResponse? response]) {
     _sample.record(
       () => (
@@ -423,10 +437,10 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
 
   @override
   Future<Object?> addStream(Stream<List<int>> stream) =>
-      _inner.addStream(stream);
+      _recordFailure(_inner.addStream(stream));
 
   @override
-  Future<Object?> flush() => _inner.flush();
+  Future<Object?> flush() => _recordFailure(_inner.flush());
 
   @override
   void write(Object? object) => _inner.write(object);

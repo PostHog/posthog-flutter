@@ -20,7 +20,7 @@ const kMaskAllPlatformViews = true;
 PostHogSessionReplayConfig? exampleReplayConfig;
 
 Future<void> main() async {
-  if (const bool.fromEnvironment('POSTHOG_HTTP_OVERRIDES')) {
+  if (kUseHttpOverrides) {
     PostHogHttpOverrides.install();
   }
 
