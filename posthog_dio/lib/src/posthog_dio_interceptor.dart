@@ -40,7 +40,7 @@ class PostHogDioInterceptor extends Interceptor {
       final start = options.extra.remove(_startKey);
       if (start is! _Start) return;
       Posthog().captureNetworkRequest(
-        url: options.uri,
+        url: options.uri.removeFragment(),
         method: options.method,
         statusCode: response?.statusCode,
         startTime: start.time,

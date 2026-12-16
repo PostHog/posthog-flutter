@@ -24,7 +24,7 @@ The exception is an interceptor that retries requests, for example after a token
 
 ## Notes
 
-- URLs are recorded with their query strings. Credentials (`user:password@`) are removed, nothing else is. Do not put secrets in query strings.
+- URLs are recorded with their query strings. Credentials (`user:password@`) and fragments (`#...`) are removed, nothing else is. Do not put secrets in query strings.
 - Headers and bodies are not recorded.
 - The recorded duration ends when Dio has read and decoded the response body and the interceptors added before this one have processed the response.
 - For `ResponseType.stream` and `Dio.download()` the duration doesn't include reading the body, and errors while reading it are not recorded.

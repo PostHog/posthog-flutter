@@ -133,6 +133,18 @@ void main() {
     expect(call.duration >= const Duration(milliseconds: 20), isTrue);
   });
 
+  test('records the query but not the fragment', () async {
+    final response = await newDio(_FakeAdapter())
+        .get<Object?>('https://example.com/a?b=1#section');
+    await _settle();
+
+    expect(platform.calls.single.url, Uri.parse('https://example.com/a?b=1'));
+    expect(
+      response.requestOptions.uri,
+      Uri.parse('https://example.com/a?b=1#section'),
+    );
+  });
+
   test('records a 404 through onError', () async {
     final dio = newDio(_FakeAdapter(status: 404));
 
