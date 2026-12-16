@@ -359,13 +359,16 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
         url: _inner.uri,
         method: _inner.method,
         statusCode: response?.statusCode,
-        transferSize: _transferSize(response?.contentLength ?? -1),
+        transferSize: _transferSize(response),
       ),
     );
   }
 
-  int? _transferSize(int received) {
+  int? _transferSize(HttpClientResponse? response) {
     final sent = _inner.contentLength;
+    // A HEAD or 304 response can carry the length of a body it doesn't send.
+    final noBody = _inner.method == 'HEAD' || response?.statusCode == 304;
+    final received = noBody ? 0 : response?.contentLength ?? -1;
     if (sent < 0 && received < 0) return null;
     return (sent < 0 ? 0 : sent) + (received < 0 ? 0 : received);
   }

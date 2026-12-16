@@ -877,6 +877,35 @@ void main() {
       expect(platform.calls.single.transferSize, 12);
     });
 
+    for (final (method, status) in [('HEAD', 200), ('GET', 304)]) {
+      test('ignores the response content length of a $method $status',
+          () async {
+        handler = (request) async {
+          await request.drain<void>();
+          request.response
+            ..statusCode = status
+            ..contentLength = 30;
+          final socket =
+              await request.response.detachSocket(writeHeaders: true);
+          await socket.close();
+        };
+        int? contentLength;
+
+        await withHook(() async {
+          final response = await send((c) async {
+            final request = await c.openUrl(method, url('/'));
+            request.contentLength = 12;
+            request.write('y' * 12);
+            return request;
+          });
+          contentLength = response.contentLength;
+        });
+
+        expect(contentLength, 30);
+        expect(platform.calls.single.transferSize, 12);
+      });
+    }
+
     test('is null when both content lengths are unknown', () async {
       respondWith('x' * 30, knownLength: false);
 
