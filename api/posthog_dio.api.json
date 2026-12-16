@@ -42,7 +42,7 @@
         "packageDependencies": [
             {
                 "packageName": "dio",
-                "packageVersion": "^5.0.0"
+                "packageVersion": "^5.2.0"
             },
             {
                 "packageName": "posthog_flutter",

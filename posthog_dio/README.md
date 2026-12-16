@@ -20,11 +20,14 @@ dio.interceptors.add(PostHogDioInterceptor());
 
 Add the interceptor last. Interceptors added after it run their request work inside the measured time.
 
+The exception is an interceptor that retries requests, for example after a token refresh. Add that one after `PostHogDioInterceptor`. Otherwise the failed attempts it handles are not recorded.
+
 ## Notes
 
 - URLs are recorded with their query strings. Credentials (`user:password@`) are removed, nothing else is. Do not put secrets in query strings.
 - Headers and bodies are not recorded.
-- The recorded duration ends when Dio has read and decoded the response body.
+- The recorded duration ends when Dio has read and decoded the response body. For `ResponseType.stream` and `Dio.download()` it ends when the response headers arrive, and errors after that point are not recorded.
+- When several requests share a `CancelToken`, cancelling it records at most one of them.
 - Session replay must be enabled in your PostHog setup.
 - The "Capture network requests" switch, under "Network capture" in your project's session replay settings, must be on.
 - Android and iOS only. On other platforms the call does nothing.

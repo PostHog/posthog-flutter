@@ -162,6 +162,17 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     private let dispatchQueue = DispatchQueue(label: "com.posthog.PosthogFlutterPlugin",
                                               target: .global(qos: .utility))
 
+    #if os(iOS)
+        var networkCaptureGate: () -> Bool = {
+            PostHogSDK.shared.isSessionReplayNetworkTimingEnabledRemotely()
+                && PostHogSDK.shared.isSessionReplayActive()
+        }
+    #endif
+
+    func drainDispatchQueueForTesting() {
+        dispatchQueue.sync {}
+    }
+
     /// A cold launch from a notification tap delivers the response about 150ms in, before Dart can
     /// reach `Posthog().setup()`. Registration runs inside `didFinishLaunchingWithOptions`, early
     /// enough for the native SDK to hold that response until setup() installs the integration.
@@ -1332,9 +1343,7 @@ extension PosthogFlutterPlugin {
             let transferSize = (args["transferSize"] as? NSNumber)?.int64Value
 
             dispatchQueue.async {
-                guard PostHogSDK.shared.isSessionReplayNetworkTimingEnabledRemotely(),
-                      PostHogSDK.shared.isSessionReplayActive()
-                else {
+                guard self.networkCaptureGate() else {
                     return
                 }
 
