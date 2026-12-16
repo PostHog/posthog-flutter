@@ -46,7 +46,7 @@
             },
             {
                 "packageName": "posthog_flutter",
-                "packageVersion": "^6.1.1"
+                "packageVersion": "^6.5.0"
             }
         ],
         "packageName": "posthog_dio",
