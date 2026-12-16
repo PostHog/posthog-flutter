@@ -30,7 +30,7 @@ The measured time covers everything `inner` does, such as retries or token refre
 ## Notes
 
 - Each `PostHogHttpClient` records the requests it sends. Wrap a client only once: if you install `PostHogHttpClient` with `runWithClient`, a `PostHogHttpClient()` created inside that zone wraps it again and records each request twice.
-- URLs are recorded with their query strings. Credentials (`user:password@`) are removed, nothing else is. Do not put secrets in query strings.
+- URLs are recorded with their query strings. Credentials (`user:password@`) and the fragment (`#...`) are removed, nothing else is. Do not put secrets in query strings.
 - Headers and bodies are not recorded.
 - The recorded duration ends when the response headers arrive.
 - Session replay must be enabled in your PostHog setup.
