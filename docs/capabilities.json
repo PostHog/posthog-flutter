@@ -41,6 +41,7 @@
     "Posthog.Posthog.new",
     "Posthog.captureFeatureInteraction",
     "Posthog.captureFeatureView",
+    "Posthog.captureNetworkRequest",
     "Posthog.capturePushNotificationOpened",
     "Posthog.optOut",
     "Posthog.registerPushNotificationToken",
