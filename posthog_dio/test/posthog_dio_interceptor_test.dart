@@ -356,6 +356,32 @@ void main() {
       expect(platform.calls.single.transferSize, 7);
     });
 
+    for (final (method, status) in [('HEAD', 200), ('GET', 304)]) {
+      test('ignores the response content-length of a $method $status',
+          () async {
+        final dio = newDio(
+          _FakeAdapter(
+            status: status,
+            headers: {
+              'content-length': ['30'],
+            },
+          ),
+        );
+
+        await dio.request<Object?>(
+          'https://example.com',
+          options: Options(
+            method: method,
+            headers: {'Content-Length': 12},
+            validateStatus: (_) => true,
+          ),
+        );
+        await _settle();
+
+        expect(platform.calls.single.transferSize, 12);
+      });
+    }
+
     test('is null when no content-length is known', () async {
       await newDio(_FakeAdapter()).get<Object?>('https://example.com');
       await _settle();

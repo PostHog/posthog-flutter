@@ -50,7 +50,10 @@ class PostHogHttpClient extends http.BaseClient {
   int? _transferSize(
       http.BaseRequest request, http.StreamedResponse? response) {
     final sent = request.contentLength;
-    final received = response?.contentLength;
+    // A HEAD or 304 response can carry the length of a body it doesn't send.
+    final noBody =
+        request.method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
+    final received = noBody ? 0 : response?.contentLength;
     if (sent == null && received == null) return null;
     return (sent ?? 0) + (received ?? 0);
   }

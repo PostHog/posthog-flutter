@@ -52,8 +52,12 @@ class PostHogDioInterceptor extends Interceptor {
 
   int? _transferSize(RequestOptions options, Response<Object?>? response) {
     final request = _parse(options.headers[Headers.contentLengthHeader]);
-    final received =
-        _parse(response?.headers.value(Headers.contentLengthHeader));
+    // A HEAD or 304 response can carry the length of a body it doesn't send.
+    final noBody =
+        options.method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
+    final received = noBody
+        ? 0
+        : _parse(response?.headers.value(Headers.contentLengthHeader));
     if (request == null && received == null) return null;
     return (request ?? 0) + (received ?? 0);
   }
