@@ -26,7 +26,8 @@ The exception is an interceptor that retries requests, for example after a token
 
 - URLs are recorded with their query strings. Credentials (`user:password@`) are removed, nothing else is. Do not put secrets in query strings.
 - Headers and bodies are not recorded.
-- The recorded duration ends when Dio has read and decoded the response body. For `ResponseType.stream` and `Dio.download()` it ends when the response headers arrive, and errors after that point are not recorded.
+- The recorded duration ends when Dio has read and decoded the response body and the interceptors added before this one have processed the response.
+- For `ResponseType.stream` and `Dio.download()` the duration doesn't include reading the body, and errors while reading it are not recorded.
 - When several requests share a `CancelToken`, cancelling it records at most one of them.
 - Session replay must be enabled in your PostHog setup.
 - The "Capture network requests" switch, under "Network capture" in your project's session replay settings, must be on.
