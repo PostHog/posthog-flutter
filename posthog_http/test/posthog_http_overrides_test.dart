@@ -576,6 +576,20 @@ void main() {
     expect(platform.calls.single.transferSize, isNull);
   });
 
+  test('a failed open by URL records no fragment', () async {
+    await withHook(
+      () async {
+        await expectLater(
+          HttpClient().getUrl(Uri.parse('http://h/p?q=1#token=secret')),
+          throwsA(isA<StateError>()),
+        );
+      },
+      previous: _FailingOverrides(StateError('open'), StackTrace.current),
+    );
+
+    expect(platform.calls.single.url, Uri.parse('http://h/p?q=1'));
+  });
+
   test('a failed open gives the caller the same error and stack trace',
       () async {
     final error = StateError('open failed');

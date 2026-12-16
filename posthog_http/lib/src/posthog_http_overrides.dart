@@ -96,8 +96,13 @@ class _RecordingHttpClient implements HttpClient {
     );
   }
 
-  _Fields Function() _failedOpen(String method, Uri Function() url) =>
-      () => (url: url(), method: method, statusCode: null, transferSize: null);
+  // dart:io drops the fragment before it opens the request.
+  _Fields Function() _failedOpen(String method, Uri Function() url) => () => (
+        url: url().removeFragment(),
+        method: method,
+        statusCode: null,
+        transferSize: null,
+      );
 
   Future<HttpClientRequest> _trackHost(
     String method,
