@@ -212,6 +212,27 @@ void main() {
       expect(platform.calls.single.transferSize, 12);
     });
 
+    for (final (method, status) in [('HEAD', 200), ('GET', 304)]) {
+      test('ignores the response content length of a $method $status',
+          () async {
+        final client = PostHogHttpClient(
+          inner: MockClient.streaming(
+            (_, __) async => http.StreamedResponse(
+              const Stream.empty(),
+              status,
+              contentLength: 30,
+            ),
+          ),
+        );
+        final request = http.Request(method, Uri.parse('https://example.com'))
+          ..body = 'y' * 12;
+
+        await client.send(request);
+
+        expect(platform.calls.single.transferSize, 12);
+      });
+    }
+
     test('is null when both content lengths are unknown', () async {
       final client = PostHogHttpClient(
         inner: MockClient.streaming(
