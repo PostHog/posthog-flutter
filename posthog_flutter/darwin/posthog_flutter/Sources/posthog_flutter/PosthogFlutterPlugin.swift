@@ -184,7 +184,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     /// from `application(_:didFinishLaunchingWithOptions:)` when native code such as an App
     /// Intent can capture events before the Flutter engine starts: apps using the UIScene
     /// lifecycle register plugins only once a scene connects, and a background App Intent
-    /// launch connects none. Does nothing when `com.posthog.posthog.AUTO_INIT` is `false` or
+    /// launch may not connect one. Does nothing when `com.posthog.posthog.AUTO_INIT` is `false` or
     /// `com.posthog.posthog.PROJECT_TOKEN` is missing. Later calls, including the one made at
     /// plugin registration, are ignored by the native SDK, so calling it early is safe.
     ///

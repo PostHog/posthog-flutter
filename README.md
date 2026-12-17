@@ -76,7 +76,7 @@ capture these events when no Flutter engine runs.
 - **iOS:** call `PosthogFlutterPlugin.initPlugin()` (`import posthog_flutter`) in
   `application(_:didFinishLaunchingWithOptions:)`. Apps on the UIScene lifecycle
   register plugins only once a scene connects, which a background App Intent
-  launch doesn't do. Add `PosthogFlutterPlugin.addBeforeSend` blocks before
+  launch may not do. Add `PosthogFlutterPlugin.addBeforeSend` blocks before
   calling `initPlugin()`.
 - **iOS app extensions** that run App Intents don't load Flutter plugins. Set up
   posthog-ios in the extension with `PostHogSDK.shared.setup(config)`, and set the
