@@ -73,7 +73,6 @@
                 "name": "PostHogHttpOverrides",
                 "relativePath": "lib/src/posthog_http_overrides.dart",
                 "superTypeNames": [
-                    "HttpOverrides",
                     "Object"
                 ],
                 "typeParameterNames": []

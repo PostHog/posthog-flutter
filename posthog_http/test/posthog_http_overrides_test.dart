@@ -453,17 +453,20 @@ void main() {
     expect(platform.calls, hasLength(1));
   });
 
-  test('install sets the global override once', () {
+  test('install sets the global override once', () async {
     try {
       PostHogHttpOverrides.install();
       final installed = HttpOverrides.current;
       PostHogHttpOverrides.install();
 
-      expect(installed, isA<PostHogHttpOverrides>());
+      expect(installed, allOf(isNotNull, isNot(same(globalBefore))));
       expect(HttpOverrides.current, same(installed));
+      await send((c) => c.getUrl(url('/')));
     } finally {
       HttpOverrides.global = globalBefore;
     }
+
+    expect(platform.calls, hasLength(1));
   });
 
   test('install through a chaining override wraps once', () async {
@@ -486,7 +489,10 @@ void main() {
     try {
       HttpOverrides.runWithHttpOverrides(PostHogHttpOverrides.install, zoned);
 
-      expect(HttpOverrides.current, isA<PostHogHttpOverrides>());
+      expect(
+        HttpOverrides.current,
+        allOf(isNotNull, isNot(same(globalBefore)), isNot(same(zoned))),
+      );
       await send((c) => c.getUrl(url('/')));
     } finally {
       HttpOverrides.global = globalBefore;

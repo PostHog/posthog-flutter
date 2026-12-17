@@ -2,7 +2,7 @@
 ///
 /// On other platforms this class records every `dart:io` `HttpClient`
 /// request into PostHog session replay.
-class PostHogHttpOverrides {
+abstract final class PostHogHttpOverrides {
   PostHogHttpOverrides._();
 
   /// Does nothing on web.

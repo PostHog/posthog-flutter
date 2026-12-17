@@ -33,10 +33,8 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 /// with both, a request is recorded twice. The exception is an adapter over a
 /// native client, such as `cupertino_http` or `cronet_http`, which this hook
 /// cannot see.
-class PostHogHttpOverrides extends HttpOverrides {
-  PostHogHttpOverrides._(this._previous);
-
-  final HttpOverrides? _previous;
+abstract final class PostHogHttpOverrides {
+  PostHogHttpOverrides._();
 
   /// Installs the hook.
   ///
@@ -46,9 +44,15 @@ class PostHogHttpOverrides extends HttpOverrides {
     // HttpOverrides.current prefers a zone override, which must not outlive its
     // zone as the global one.
     final current = Zone.root.run(() => HttpOverrides.current);
-    if (current is PostHogHttpOverrides) return;
-    HttpOverrides.global = PostHogHttpOverrides._(current);
+    if (current is _PostHogHttpOverrides) return;
+    HttpOverrides.global = _PostHogHttpOverrides(current);
   }
+}
+
+class _PostHogHttpOverrides extends HttpOverrides {
+  _PostHogHttpOverrides(this._previous);
+
+  final HttpOverrides? _previous;
 
   @override
   HttpClient createHttpClient(SecurityContext? context) {
