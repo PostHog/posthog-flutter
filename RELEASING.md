@@ -72,6 +72,7 @@ This repository publishes these pub.dev packages:
 | --- | --- | --- |
 | [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) | `posthog_flutter/` | `X.Y.Z` |
 | [`posthog_dio`](https://pub.dev/packages/posthog_dio) | `posthog_dio/` | `posthog_dio-vX.Y.Z` |
+| [`posthog_http`](https://pub.dev/packages/posthog_http) | `posthog_http/` | `posthog_http-vX.Y.Z` |
 
 The package name is the directory name.
 

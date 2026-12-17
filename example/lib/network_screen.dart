@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:posthog_dio/posthog_dio.dart';
+import 'package:posthog_http/posthog_http.dart';
 
 class NetworkScreen extends StatefulWidget {
   const NetworkScreen({super.key});
@@ -11,11 +13,13 @@ class NetworkScreen extends StatefulWidget {
 
 class _NetworkScreenState extends State<NetworkScreen> {
   final Dio _dio = Dio()..addPostHog();
+  final http.Client _http = PostHogHttpClient();
   String _result = 'No request yet';
 
   @override
   void dispose() {
     _dio.close();
+    _http.close();
     super.dispose();
   }
 
@@ -26,6 +30,18 @@ class _NetworkScreenState extends State<NetworkScreen> {
       result = 'Dio: ${response.statusCode}';
     } on DioException catch (e) {
       result = 'Dio error: ${e.response?.statusCode ?? e.type.name}';
+    }
+    if (!mounted) return;
+    setState(() => _result = result);
+  }
+
+  Future<void> _httpGet(String url) async {
+    String result;
+    try {
+      final response = await _http.get(Uri.parse(url));
+      result = 'http: ${response.statusCode}';
+    } on http.ClientException catch (e) {
+      result = 'http error: ${e.message}';
     }
     if (!mounted) return;
     setState(() => _result = result);
@@ -51,6 +67,21 @@ class _NetworkScreenState extends State<NetworkScreen> {
             ElevatedButton(
               onPressed: () => _dioGet('http://localhost:1'),
               child: const Text('Dio connection error'),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () => _httpGet('https://httpbin.org/status/200'),
+              child: const Text('http 200'),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () => _httpGet('https://httpbin.org/status/500'),
+              child: const Text('http 500'),
+            ),
+            const SizedBox(height: 8),
+            ElevatedButton(
+              onPressed: () => _httpGet('http://localhost:1'),
+              child: const Text('http connection error'),
             ),
             const SizedBox(height: 16),
             Text(_result),

@@ -1,0 +1,72 @@
+{
+    "missingEntryPoints": [],
+    "packageApi": {
+        "androidPlatformConstraints": null,
+        "executableDeclarations": [],
+        "fieldDeclarations": [],
+        "interfaceDeclarations": [
+            {
+                "entryPoints": [
+                    "posthog_http.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "inner",
+                                "relativePath": "lib/src/posthog_http_client.dart",
+                                "typeName": "Client?"
+                            }
+                        ],
+                        "relativePath": "lib/src/posthog_http_client.dart",
+                        "returnTypeName": "PostHogHttpClient",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogHttpClient",
+                "relativePath": "lib/src/posthog_http_client.dart",
+                "superTypeNames": [
+                    "BaseClient",
+                    "Object",
+                    "Client"
+                ],
+                "typeParameterNames": []
+            }
+        ],
+        "iosPlatformConstraints": null,
+        "minSdkVersion": "3.6.0",
+        "packageDependencies": [
+            {
+                "packageName": "http",
+                "packageVersion": ">=1.0.0 <2.0.0"
+            },
+            {
+                "packageName": "posthog_flutter",
+                "packageVersion": "^6.5.0"
+            }
+        ],
+        "packageName": "posthog_http",
+        "packageVersion": "<version>",
+        "sdkType": "flutter",
+        "semantics": [
+            "containsPlatformConstraints"
+        ],
+        "typeAliasDeclarations": []
+    },
+    "version": 3
+}
