@@ -94,7 +94,15 @@ jobs:
         run: flutter pub get
 
       - name: Check Dart public API snapshot
-        run: make checkApiDart
+        run: |
+          packages=$(node scripts/release-packages.cjs list)
+          if [ -z "$packages" ]; then
+            echo "::error::No workspace packages found"
+            exit 1
+          fi
+          for package in $packages; do
+            make checkApiDart PACKAGE="$package"
+          done
 
   kotlin-format:
     needs: detect-markdown-only
@@ -174,6 +182,14 @@ jobs:
         working-directory: ./posthog_flutter
         run: flutter test
 
+      - name: Test other packages
+        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
+        run: |
+          packages=$(node scripts/release-packages.cjs list --exclude-core)
+          for package in $packages; do
+            (cd "$package" && flutter test)
+          done
+
       - name: Test compliance adapter
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         working-directory: ./sdk_compliance_adapter
@@ -193,6 +209,18 @@ jobs:
         timeout-minutes: 5
         working-directory: ./posthog_flutter
         run: flutter test --platform chrome --wasm test/posthog_isolate_error_handler_web_test.dart
+
+      - name: Test posthog_http (web)
+        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
+        timeout-minutes: 5
+        working-directory: ./posthog_http
+        run: flutter test --platform chrome test/posthog_http_overrides_web_test.dart
+
+      - name: Test posthog_http (web, wasm)
+        if: needs.detect-markdown-only.outputs.markdown_only != 'true'
+        timeout-minutes: 5
+        working-directory: ./posthog_http
+        run: flutter test --platform chrome --wasm test/posthog_http_overrides_web_test.dart
 
   test-build-windows:
     needs: detect-markdown-only
@@ -309,10 +337,17 @@ jobs:
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
         run: flutter pub get
 
-      - name: Validate pub package
+      - name: Validate pub packages
         if: needs.detect-markdown-only.outputs.markdown_only != 'true'
-        working-directory: ./posthog_flutter
-        run: flutter pub publish --dry-run
+        run: |
+          packages=$(node scripts/release-packages.cjs list)
+          if [ -z "$packages" ]; then
+            echo "::error::No workspace packages found"
+            exit 1
+          fi
+          for package in $packages; do
+            (cd "$package" && flutter pub publish --dry-run)
+          done
 
   # Apple builds (iOS and macOS) with Swift Package Manager
   build-apple:

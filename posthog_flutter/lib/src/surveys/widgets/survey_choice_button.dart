@@ -49,7 +49,7 @@ class SurveyChoiceButton extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '$label:',
+                            label,
                             style: TextStyle(
                               color: isSelected
                                   ? appearance.choiceButtonTextColor
