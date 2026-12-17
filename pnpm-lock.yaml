@@ -12,11 +12,19 @@ importers:
         specifier: ^3.1.0
         version: 3.1.0
 
-  posthog_dio: {}
+  posthog_dio:
+    dependencies:
+      posthog_flutter:
+        specifier: workspace:^
+        version: link:../posthog_flutter
 
   posthog_flutter: {}
 
-  posthog_http: {}
+  posthog_http:
+    dependencies:
+      posthog_flutter:
+        specifier: workspace:^
+        version: link:../posthog_flutter
 
 packages:
 

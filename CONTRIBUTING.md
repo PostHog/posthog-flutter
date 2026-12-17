@@ -23,11 +23,17 @@ make checkFormatSwift
 (cd posthog_dio && flutter test)
 (cd posthog_http && flutter test)
 (cd sdk_compliance_adapter && flutter test test/feature_flag_has_experiment_test.dart test/flags_retry_test.dart test/minimal_flag_called_events_test.dart test/recording_proxy_test.dart test/timestamp_test.dart)
+node --test scripts/*.test.cjs
+scripts/check-published-adapters.sh
 ```
 
 The adapter's `test/adapter_server_test.dart` is the long-running compliance server,
 not a finite unit test. Use the explicit list above rather than an unfiltered
 `flutter test` in that package.
+
+`scripts/check-published-adapters.sh` downloads the latest published adapters from pub.dev and
+analyzes them against your local `posthog_flutter`. It needs network access, and a failure
+means the change breaks apps that use a published adapter.
 
 Use `flutter test --coverage` in `posthog_flutter` to generate `coverage/lcov.info`.
 This measures Dart VM coverage, not browser or native code coverage.
