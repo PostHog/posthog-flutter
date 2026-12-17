@@ -91,6 +91,22 @@ void main() {
     expect(call.duration >= const Duration(milliseconds: 20), isTrue);
   });
 
+  test('records the query string but not the fragment', () async {
+    late Uri sent;
+    final client = PostHogHttpClient(
+      inner: MockClient((request) async {
+        sent = request.url;
+        return http.Response('', 200);
+      }),
+    );
+    final url = Uri.parse('https://example.com/a?b=1#token');
+
+    await client.get(url);
+
+    expect(platform.calls.single.url.toString(), 'https://example.com/a?b=1');
+    expect(sent, url);
+  });
+
   test('records a 500 response', () async {
     final response =
         await clientReturning(500).post(Uri.parse('https://example.com'));

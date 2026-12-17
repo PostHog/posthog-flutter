@@ -37,7 +37,8 @@ class PostHogHttpClient extends http.BaseClient {
     // Recording must never fail the request.
     try {
       Posthog().captureNetworkRequest(
-        url: request.url,
+        // The fragment is never sent.
+        url: request.url.removeFragment(),
         method: request.method,
         statusCode: response?.statusCode,
         startTime: startTime,

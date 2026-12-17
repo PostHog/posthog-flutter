@@ -49,9 +49,9 @@ It records:
 - Network images (`Image.network`) and `NetworkAssetBundle` requests. Local assets do not use HTTP and are not recorded.
 - Requests from third-party Dart packages.
 
-Use the hook or an adapter (`PostHogHttpClient`, `PostHogDioInterceptor`), not both. Both record the same request, so it shows up twice. The exception is an adapter over a native client such as `cupertino_http` or `cronet_http`, which the hook cannot see.
+Use the hook or an adapter (`PostHogHttpClient`, `dio.addPostHog()`), not both. Both record the same request, so it shows up twice. The exception is an adapter the hook cannot see: one over a native client such as `cupertino_http` or `cronet_http`, or a Dio HTTP/2 adapter.
 
-The hook records every URL with its query string, including URLs your own code does not build. A presigned `Image.network` URL or a third-party package can carry a token in the query string, and the recording keeps it. The hook has no URL filter yet. The per-client adapters keep query strings too, so they only limit recording to the clients you wrap. If your app fetches URLs that carry tokens, skip `PostHogHttpOverrides` and wrap only the clients that don't: `PostHogHttpClient` for `package:http`, and `PostHogDioInterceptor` from `posthog_dio` for Dio.
+The hook records every URL with its query string, including URLs your own code does not build. A presigned `Image.network` URL or a third-party package can carry a token in the query string, and the recording keeps it. The hook has no URL filter yet. The per-client adapters keep query strings too, so they only limit recording to the clients you wrap. If your app fetches URLs that carry tokens, skip `PostHogHttpOverrides` and wrap only the clients that don't: `PostHogHttpClient` for `package:http`, and `dio.addPostHog()` from `posthog_dio` for Dio.
 
 Limits:
 
@@ -67,7 +67,7 @@ Limits:
 ## Notes
 
 - Each `PostHogHttpClient` records the requests it sends. Wrap a client only once: if you install `PostHogHttpClient` with `runWithClient`, a `PostHogHttpClient()` created inside that zone wraps it again and records each request twice.
-- URLs are recorded with their query strings. Credentials (`user:password@`) are removed, nothing else is. Do not put secrets in query strings. With [`PostHogHttpOverrides`](#record-all-dartio-requests), this includes URLs from `Image.network` and third-party packages.
+- URLs are recorded with their query strings. Credentials (`user:password@`) and the fragment (`#...`) are removed, nothing else is. Do not put secrets in query strings. With [`PostHogHttpOverrides`](#record-all-dartio-requests), this includes URLs from `Image.network` and third-party packages.
 - Headers and bodies are not recorded.
 - The recorded duration ends when the response headers arrive.
 - Session replay must be enabled in your PostHog setup.

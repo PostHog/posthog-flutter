@@ -2,4 +2,4 @@
 "posthog_dio": minor
 ---
 
-Add `PostHogDioInterceptor` to record Dio requests into session replay.
+Add `dio.addPostHog()` to record Dio requests into session replay.
