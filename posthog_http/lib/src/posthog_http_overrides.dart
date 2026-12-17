@@ -24,7 +24,8 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 /// * Does not record clients created before [install].
 /// * An [HttpOverrides] that the app sets after [install] replaces this one.
 /// * [install] sets the global override only. Inside an
-///   [HttpOverrides.runZoned] zone that sets its own `createHttpClient`,
+///   [HttpOverrides.runZoned] zone created before [install], one that sets its
+///   own `createHttpClient`, or an [HttpOverrides.runWithHttpOverrides] zone,
 ///   requests are not recorded.
 /// * Redirects followed by hand with [HttpClientResponse.redirect] record only
 ///   the first request.
