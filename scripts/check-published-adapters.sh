@@ -7,24 +7,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE_DIR="$ROOT_DIR/posthog_flutter"
+CORE_MAJOR="$(sed -nE 's/^version: *([0-9]+)\..*/\1/p' "$CORE_DIR/pubspec.yaml")"
 
-has_core_major_changeset() {
-  local file
-  for file in "$ROOT_DIR"/.changeset/*.md; do
-    [ -e "$file" ] || continue
-    if awk '
-      FNR == 1 { delimiters = 0 }
-      /^---[[:space:]]*$/ { delimiters++; next }
-      delimiters == 1 && /^[[:space:]]*["\047]?posthog_flutter["\047]?[[:space:]]*:[[:space:]]*["\047]?major["\047]?[[:space:]]*$/ { found = 1 }
-      END { exit !found }
-    ' "$file"; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-if has_core_major_changeset; then
+if grep -qsE "^[\"']?posthog_flutter[\"']?:[[:space:]]*[\"']?major" "$ROOT_DIR"/.changeset/*.md; then
   echo "::notice::A pending changeset bumps posthog_flutter by a major. Published adapters don't accept that version, so the published adapter check is skipped."
   exit 0
 fi
@@ -63,6 +48,11 @@ for package in $packages; do
   fi
 
   version="$(jq -er '.latest.version' "$dir/meta.json")"
+  accepted_major="$(jq -er '.latest.pubspec.dependencies.posthog_flutter' "$dir/meta.json" | sed -E 's/^[^0-9]*([0-9]+)\..*/\1/')"
+  if [ "$accepted_major" != "$CORE_MAJOR" ]; then
+    echo "::notice::$package $version accepts posthog_flutter $accepted_major.x, not $CORE_MAJOR.x, skipping"
+    continue
+  fi
   archive_url="$(jq -er '.latest.archive_url' "$dir/meta.json")"
   curl -sSfL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 \
     -o "$dir/archive.tar.gz" "$archive_url" || {
