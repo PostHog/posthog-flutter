@@ -31,7 +31,7 @@ dependencies:
 
   posthog_dio:
     path: ../posthog_dio
-  dio: ^5.0.0
+  dio: ^5.2.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
