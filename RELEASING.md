@@ -96,7 +96,7 @@ Each adapter (`posthog_dio`, `posthog_http`) depends on `posthog_flutter` with a
 
 - When an adapter is released, the release sets the lower bound to the `posthog_flutter` version in that commit.
 - A `posthog_flutter` major release also releases the adapters through Changesets, because the old constraint no longer accepts the new major.
-- A `posthog_flutter` minor or patch release does not release the adapters. In pre-release mode it does, because a pre-release version is outside the caret range.
+- A `posthog_flutter` minor or patch release does not release the adapters. In pre-release mode, the first pre-release of a version does, because Changesets treats it as outside the caret range. Later pre-releases of that version don't.
 
 ### New package
 
