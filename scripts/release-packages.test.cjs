@@ -208,6 +208,15 @@ test('every adapter depends on core as workspace:^ in package.json and as a care
     }
 });
 
+test('adapter API snapshots hold no core version, so a release does not change them', () => {
+    const root = join(__dirname, '..');
+    for (const { name } of workspacePackages(root).filter(p => p.name !== 'posthog_flutter')) {
+        const { packageApi } = JSON.parse(readFileSync(join(root, 'api', `${name}.api.json`), 'utf8'));
+        const core = packageApi.packageDependencies.find(d => d.packageName === 'posthog_flutter');
+        assert.equal(core?.packageVersion, '<version>', name);
+    }
+});
+
 const bumpScript = join(__dirname, 'bump-version.sh');
 
 function makeBumpRepo({ coreVersion, adapterDependency = '  posthog_flutter: ^6.5.0\n' }) {
