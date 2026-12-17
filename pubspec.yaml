@@ -9,5 +9,6 @@ dev_dependencies:
 
 workspace:
   - posthog_flutter
+  - posthog_dio
   - example
   - sdk_compliance_adapter

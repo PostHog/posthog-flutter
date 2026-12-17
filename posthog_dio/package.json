@@ -1,0 +1,6 @@
+{
+  "name": "posthog_dio",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PostHog Dio integration - version tracking for changesets"
+}
