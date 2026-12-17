@@ -31,7 +31,7 @@ dependencies:
 
   posthog_dio:
     path: ../posthog_dio
-  dio: ^5.0.0
+  dio: ^5.2.0
   posthog_http:
     path: ../posthog_http
   http: ^1.0.0
