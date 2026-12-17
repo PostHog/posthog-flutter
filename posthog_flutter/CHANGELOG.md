@@ -1,5 +1,11 @@
 ## Next
 
+## 6.5.1
+
+### Patch Changes
+
+- 10f0a53: Show a survey's open choice label as written, so existing open choices lose the colon that was always added ("Other:" now shows as "Other"); to keep it, add the colon to the choice text
+
 ## 6.5.0
 
 ### Minor Changes
