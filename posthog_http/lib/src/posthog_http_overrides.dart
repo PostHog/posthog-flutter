@@ -337,11 +337,25 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   final HttpClientRequest _inner;
   final _Sample _sample;
 
+  Future<HttpClientResponse>? _source;
+  Future<HttpClientResponse>? _observed;
+
+  // Rethrows, so an error the app leaves unhandled stays unhandled. The cache
+  // keeps close() and done identical, as dart:io returns one future for both.
   Future<HttpClientResponse> _observe(Future<HttpClientResponse> future) {
-    // The handlers complete the derived future normally, so observing adds
-    // no unhandled error; the caller still gets the original future.
-    future.then(_record, onError: (Object _) => _record());
-    return future;
+    final observed = _observed;
+    if (observed != null && identical(future, _source)) return observed;
+    _source = future;
+    return _observed = future.then(
+      (response) {
+        _record(response);
+        return response;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        _record();
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
   }
 
   // Clients skip close() when the upload fails, so close() can't record it.

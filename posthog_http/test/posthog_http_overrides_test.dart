@@ -181,6 +181,30 @@ class _FailingFlushRequest implements HttpClientRequest {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _SplitRequest implements HttpClientRequest {
+  _SplitRequest(this.closeError);
+
+  final Object closeError;
+
+  @override
+  Uri get uri => Uri.parse('http://fake/split');
+
+  @override
+  String get method => 'GET';
+
+  @override
+  int get contentLength => -1;
+
+  @override
+  Future<HttpClientResponse> get done => Future.value(_FakeResponse());
+
+  @override
+  Future<HttpClientResponse> close() => Future.error(closeError);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _ChainingOverrides extends HttpOverrides {
   _ChainingOverrides(this.previous);
 
@@ -931,5 +955,133 @@ void main() {
     });
 
     expect(platform.calls, hasLength(2));
+  });
+
+  group('a close() failure the app leaves unhandled reaches the zone', () {
+    for (final hook in [false, true]) {
+      final label = hook ? 'with the hook' : 'without the hook';
+
+      void dropConnection() {
+        handler = (request) async {
+          final socket =
+              await request.response.detachSocket(writeHeaders: false);
+          socket.destroy();
+        };
+      }
+
+      Future<void> expectOneZoneError(
+        void Function(HttpClientRequest request) use,
+      ) async {
+        dropConnection();
+        final errors = <Object>[];
+
+        await runZonedGuarded(
+          () async {
+            Future<void> body() async {
+              final client = HttpClient();
+              use(await client.getUrl(url('/')));
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+              client.close(force: true);
+            }
+
+            if (hook) {
+              await withHook(body);
+            } else {
+              await body();
+            }
+          },
+          (error, _) => errors.add(error),
+        );
+
+        expect(errors, [isA<HttpException>()]);
+        if (hook) expect(platform.calls.single.statusCode, isNull);
+      }
+
+      test('unawaited close() $label', () {
+        return expectOneZoneError((request) => unawaited(request.close()));
+      });
+
+      test('close() skipped by a throw before its await $label', () {
+        return expectOneZoneError((request) {
+          try {
+            request.close();
+            throw StateError('before await');
+          } on StateError catch (_) {}
+        });
+      });
+
+      test('done and close() both read $label', () {
+        late bool sameFuture;
+        return expectOneZoneError((request) {
+          sameFuture = identical(request.done, request.close());
+        }).then((_) => expect(sameFuture, isTrue));
+      });
+
+      test('an awaited close() failure reaches only the caller $label',
+          () async {
+        dropConnection();
+        final errors = <Object>[];
+        Object? caught;
+
+        await runZonedGuarded(
+          () async {
+            Future<void> body() async {
+              final client = HttpClient();
+              final request = await client.getUrl(url('/'));
+              try {
+                await request.close();
+              } on HttpException catch (e) {
+                caught = e;
+              }
+              client.close(force: true);
+            }
+
+            if (hook) {
+              await withHook(body);
+            } else {
+              await body();
+            }
+          },
+          (error, _) => errors.add(error),
+        );
+
+        expect(caught, isA<HttpException>());
+        expect(errors, isEmpty);
+        if (hook) expect(platform.calls.single.statusCode, isNull);
+      });
+    }
+
+    test('close() keeps its own error when the inner done differs', () async {
+      final closeError = StateError('close');
+      final errors = <Object>[];
+      Object? caught;
+
+      await runZonedGuarded(
+        () async {
+          await withHook(
+            () async {
+              final request = await HttpClient().getUrl(url('/'));
+              request.done.ignore();
+              try {
+                await request.close();
+              } on StateError catch (e) {
+                caught = e;
+              }
+            },
+            previous: _ClientOverrides(
+              _FakeClient(
+                (_) => Future<HttpClientRequest>.value(
+                  _SplitRequest(closeError),
+                ),
+              ),
+            ),
+          );
+        },
+        (error, _) => errors.add(error),
+      );
+
+      expect(caught, same(closeError));
+      expect(errors, isEmpty);
+    });
   });
 }
