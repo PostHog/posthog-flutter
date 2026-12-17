@@ -5,7 +5,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-// The curl stub serves the pub.dev metadata, then records and fails the archive download.
+// The curl stub serves the pub.dev metadata and records the archive download.
 // That tells "checked" from "skipped" without network access.
 const CURL_STUB = `#!/usr/bin/env bash
 while [ $# -gt 1 ]; do
@@ -14,16 +14,18 @@ while [ $# -gt 1 ]; do
 done
 if [ "$1" = stub://archive ]; then
   touch "$STUB_ROOT/archive-requested"
-  exit 22
+  exec tar -czf "$out" -C "$STUB_ROOT/archive" pubspec.yaml
 fi
 cp "$STUB_ROOT/meta.json" "$out"
 printf 200
 `;
 
-function check({ coreVersion, changeset, constraint = '^6.5.0' }) {
+function check({ coreVersion, changeset, constraint = '^6.5.0', analyzeExit = 0 }) {
     const root = mkdtempSync(join(tmpdir(), 'published-adapters-'));
     try {
-        for (const dir of ['scripts', 'bin', 'posthog_flutter', 'posthog_dio', '.changeset']) mkdirSync(join(root, dir));
+        for (const dir of ['scripts', 'bin', 'archive', 'posthog_flutter', 'posthog_dio', '.changeset']) {
+            mkdirSync(join(root, dir));
+        }
         for (const name of ['check-published-adapters.sh', 'release-packages.cjs']) {
             copyFileSync(join(__dirname, name), join(root, 'scripts', name));
         }
@@ -43,7 +45,10 @@ function check({ coreVersion, changeset, constraint = '^6.5.0' }) {
                 },
             })
         );
+        writeFileSync(join(root, 'archive', 'pubspec.yaml'), 'name: posthog_dio\nresolution: workspace\n');
         writeFileSync(join(root, 'bin', 'curl'), CURL_STUB, { mode: 0o755 });
+        writeFileSync(join(root, 'bin', 'flutter'), '#!/usr/bin/env bash\n', { mode: 0o755 });
+        writeFileSync(join(root, 'bin', 'dart'), `#!/usr/bin/env bash\nexit ${analyzeExit}\n`, { mode: 0o755 });
         const { status } = spawnSync('bash', [join(root, 'scripts', 'check-published-adapters.sh')], {
             encoding: 'utf8',
             env: { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}`, STUB_ROOT: root },
@@ -65,6 +70,11 @@ test('checks the published adapters when core stays on the major they accept', (
 test('checks the published adapters when no pending changeset bumps core by a major', () => {
     assert.equal(check({ coreVersion: '6.5.1', changeset: '"posthog_flutter": minor' }).checked, true);
     assert.equal(check({ coreVersion: '6.5.1', changeset: '"posthog_dio": major' }).checked, true);
+});
+
+test('fails only when a published adapter does not compile', () => {
+    assert.deepEqual(check({ coreVersion: '6.5.1', analyzeExit: 3 }), { status: 1, checked: true });
+    assert.deepEqual(check({ coreVersion: '6.5.1', analyzeExit: 0 }), { status: 0, checked: true });
 });
 
 test('skips when a pending changeset bumps core by a major', () => {
