@@ -130,6 +130,10 @@ jobs:
             ./scripts/bump-version.sh "$version" "$name"
           done <<< "$ROWS"
 
+      # An adapter that doesn't pin core's new version fails here, before anything is committed or tagged.
+      - name: Check that the workspace resolves
+        run: flutter pub get
+
       - name: Check for version bump changes
         id: check-changes
         run: |

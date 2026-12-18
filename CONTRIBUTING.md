@@ -23,6 +23,7 @@ make checkFormatSwift
 (cd posthog_dio && flutter test)
 (cd posthog_http && flutter test)
 (cd sdk_compliance_adapter && flutter test test/feature_flag_has_experiment_test.dart test/flags_retry_test.dart test/minimal_flag_called_events_test.dart test/recording_proxy_test.dart test/timestamp_test.dart)
+node --test scripts/*.test.cjs
 ```
 
 The adapter's `test/adapter_server_test.dart` is the long-running compliance server,

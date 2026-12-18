@@ -69,6 +69,9 @@ package_api = data.get("packageApi", {})
 package_api.pop("packagePath", None)
 # Keep the checked-in public API snapshot independent from release bumps.
 package_api["packageVersion"] = "<version>"
+for dependency in package_api.get("packageDependencies", []):
+    if dependency["packageName"] == "posthog_flutter":
+        dependency["packageVersion"] = "<version>"
 # File enumeration order differs between platforms. Preserve the baseline's
 # declaration order without sorting parameters or other ordered API members.
 snapshot_path = Path(sys.argv[3])

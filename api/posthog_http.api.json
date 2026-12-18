@@ -87,7 +87,7 @@
             },
             {
                 "packageName": "posthog_flutter",
-                "packageVersion": "^6.5.0"
+                "packageVersion": "<version>"
             }
         ],
         "packageName": "posthog_http",
