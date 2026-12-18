@@ -1,7 +1,10 @@
 package com.posthog.flutter
 
+import android.app.ActivityManager
+import android.content.Context
 import android.os.Bundle
 import android.os.Looper
+import android.os.Process
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -29,6 +32,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
@@ -137,6 +141,24 @@ class PostHogFlutterInitializerTest {
             lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         }
     }
+
+    @Test
+    @Config(sdk = [27])
+    fun isMainProcess_beforeApi28_readsRunningProcesses() {
+        val activityManager = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+
+        shadowOf(activityManager).setProcesses(listOf(runningProcess(app.packageName)))
+        assertTrue(PostHogFlutterInitializer.isMainProcess(app))
+
+        shadowOf(activityManager).setProcesses(listOf(runningProcess("${app.packageName}:remote")))
+        assertFalse(PostHogFlutterInitializer.isMainProcess(app))
+    }
+
+    private fun runningProcess(name: String) =
+        ActivityManager.RunningAppProcessInfo().apply {
+            processName = name
+            pid = Process.myPid()
+        }
 
     private fun assertNoSetup(block: () -> Unit) {
         val before = PostHog.getConfig<PostHogAndroidConfig>()
