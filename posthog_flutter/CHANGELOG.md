@@ -1,5 +1,16 @@
 ## Next
 
+## 6.6.0
+
+### Minor Changes
+
+- 1c9d879: Set up the native SDK from the Android manifest when the app process starts, and let iOS apps call `PosthogFlutterPlugin.initPlugin()` from `didFinishLaunchingWithOptions`, so App Functions and App Intents that run without a Flutter engine are captured. Android apps with manifest auto-init now set up the SDK on every main-process start, including background starts, which can send `Application Installed` or `Application Updated`, start a session, load remote config and feature flags, and register a push token; remove `com.posthog.flutter.PostHogFlutterInitializer` from the manifest with `tools:node="remove"` to opt out. Requires posthog-ios 4.6.0 and posthog-android 4.4.0 or later.
+- 20af0de: Add `PostHogConfig.tracingHeaders`, which sends `X-POSTHOG-DISTINCT-ID` and `X-POSTHOG-SESSION-ID` headers on requests to the hosts you list. For HTTP clients the adapters don't cover, use `Posthog().getTracingHeaders()`.
+
+### Patch Changes
+
+- 1c9d879: Apply Android `PosthogFlutterPlugin.addBeforeSend` hooks added after the SDK is set up.
+
 ## 6.5.1
 
 ### Patch Changes

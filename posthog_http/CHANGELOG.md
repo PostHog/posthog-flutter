@@ -1,5 +1,15 @@
 ## Next
 
+## 0.1.1
+
+### Patch Changes
+
+- 1239ed1: `posthog_http` now depends on one exact `posthog_flutter` version. Upgrade both together, for example `flutter pub upgrade posthog_flutter posthog_http`.
+- Updated dependencies [1c9d879]
+- Updated dependencies [1c9d879]
+- Updated dependencies [20af0de]
+  - posthog_flutter@6.6.0
+
 ## 0.1.0
 
 ### Minor Changes
