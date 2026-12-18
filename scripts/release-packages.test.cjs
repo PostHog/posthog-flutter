@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, readFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { join, dirname } = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const {
     workspacePackages,
@@ -243,7 +243,16 @@ function makeBumpRepo({ coreVersion, adapterDependency = "  posthog_flutter: '>=
 
 function bump(root, version, name) {
     const result = spawnSync('bash', [join(root, 'scripts', 'bump-version.sh'), version, name], { encoding: 'utf8' });
-    return { status: result.status, stderr: result.stderr };
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+// bump-version.sh runs with set -x, so its trace echoes the message on stderr behind a '+'. Only the real output counts.
+function assertPrintedToStderr(result, pattern) {
+    assert.ok(
+        result.stderr.split('\n').some(line => !line.startsWith('+') && pattern.test(line)),
+        'the message was not printed to stderr'
+    );
+    assert.doesNotMatch(result.stdout, pattern);
 }
 
 function withBumpRepo(options, fn) {
@@ -277,7 +286,7 @@ test('bump-version.sh rejects a core version that is not X.Y.Z and leaves the ad
         const before = readFileSync(join(root, 'posthog_dio', 'pubspec.yaml'), 'utf8');
         const result = bump(root, '0.2.0', 'posthog_dio');
         assert.notEqual(result.status, 0);
-        assert.match(result.stderr, /is not X\.Y\.Z/);
+        assertPrintedToStderr(result, /is not X\.Y\.Z/);
         assert.equal(readFileSync(join(root, 'posthog_dio', 'pubspec.yaml'), 'utf8'), before);
     });
 });
@@ -287,6 +296,43 @@ test('bump-version.sh fails when the adapter has no posthog_flutter dependency',
         const result = bump(root, '0.2.0', 'posthog_dio');
         assert.notEqual(result.status, 0);
         assert.match(result.stderr, /no posthog_flutter dependency/);
+    });
+});
+
+function addCoreVersionFiles(root) {
+    const files = {
+        'posthog_flutter/darwin/posthog_flutter/Sources/posthog_flutter/PostHogFlutterVersion.swift': 'let postHogFlutterVersion = "6.5.1"\n',
+        'posthog_flutter/android/src/main/kotlin/com/posthog/flutter/PostHogVersion.kt': 'val postHogVersion = "6.5.1"\n',
+        'posthog_flutter/lib/src/posthog_flutter_version.dart': "const postHogFlutterVersion = '6.5.1';\n",
+    };
+    for (const [path, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, path)), { recursive: true });
+        writeFileSync(join(root, path), content);
+    }
+    return Object.keys(files).concat(['posthog_flutter/pubspec.yaml', 'posthog_dio/pubspec.yaml']);
+}
+
+test('bump-version.sh bumps every core version file for an X.Y.Z version', () => {
+    withBumpRepo({ coreVersion: '6.5.1' }, root => {
+        addCoreVersionFiles(root);
+        assert.equal(bump(root, '6.6.0', 'posthog_flutter').status, 0);
+        const read = path => readFileSync(join(root, path), 'utf8');
+        assert.match(read('posthog_flutter/pubspec.yaml'), /^version: 6\.6\.0$/m);
+        assert.match(read('posthog_flutter/darwin/posthog_flutter/Sources/posthog_flutter/PostHogFlutterVersion.swift'), /"6\.6\.0"/);
+        assert.match(read('posthog_flutter/android/src/main/kotlin/com/posthog/flutter/PostHogVersion.kt'), /"6\.6\.0"/);
+        assert.match(read('posthog_flutter/lib/src/posthog_flutter_version.dart'), /'6\.6\.0'/);
+    });
+});
+
+test('bump-version.sh rejects a core pre-release version and changes no file', () => {
+    withBumpRepo({ coreVersion: '6.5.1' }, root => {
+        const files = addCoreVersionFiles(root);
+        const snapshot = () => files.map(f => readFileSync(join(root, f), 'utf8'));
+        const before = snapshot();
+        const result = bump(root, '6.5.2-alpha.0', 'posthog_flutter');
+        assert.notEqual(result.status, 0);
+        assertPrintedToStderr(result, /is not X\.Y\.Z/);
+        assert.deepEqual(snapshot(), before);
     });
 });
 

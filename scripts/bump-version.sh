@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # ./scripts/bump-version.sh <new version> [package]
-# eg ./scripts/bump-version.sh "3.0.0-alpha.1"
+# eg ./scripts/bump-version.sh "6.6.0"
 # package defaults to posthog_flutter
 
 set -eux
@@ -13,6 +13,10 @@ NEW_VERSION="$1"
 PACKAGE="${2:-posthog_flutter}"
 
 if [ "$PACKAGE" = "posthog_flutter" ]; then
+  if ! [[ "$NEW_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+    echo "posthog_flutter version '$NEW_VERSION' is not X.Y.Z, and the adapters can't pin a pre-release" >&2
+    exit 1
+  fi
   # Replace iOS `postHogFlutterVersion` with the given version
   perl -pi -e "s/postHogFlutterVersion = \".*\"/postHogFlutterVersion = \"$NEW_VERSION\"/" posthog_flutter/darwin/posthog_flutter/Sources/posthog_flutter/PostHogFlutterVersion.swift
 
