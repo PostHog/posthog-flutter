@@ -20,6 +20,9 @@ tableOfContents:
   - value: "Logs"
     url: logs
     depth: 0
+  - value: "Tracing headers"
+    url: tracing-headers
+    depth: 0
   - value: "Alias"
     url: alias
     depth: 0
@@ -464,6 +467,21 @@ once on first access and cached.
 Posthog().logger.info('user signed in', {'method': 'google'});
 Posthog().logger.error('payment failed', {'error_code': 'E001'});
 ```
+
+## Tracing headers
+
+### `Posthog.getTracingHeaders`
+
+```dart
+Future<Map<String, String>> getTracingHeaders(Uri url)
+```
+
+Returns the PostHog tracing headers for a request to `url`, or an empty
+map when its host isn't in PostHogConfig.tracingHeaders.
+
+`posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
+you. With any other HTTP client, call it for each request and set the
+returned headers, replacing existing values. Never throws.
 
 ## Alias
 
@@ -2582,6 +2600,30 @@ Enable Surveys
   ignored.
 
 Defaults to true.
+
+#### `PostHogConfig.tracingHeaders`
+
+```dart
+List<String>? tracingHeaders
+```
+
+Hostnames whose requests get PostHog tracing headers, so your backend can
+tie its own events and logs to the user and session that sent them.
+
+Matching requests get `X-POSTHOG-DISTINCT-ID`, plus `X-POSTHOG-SESSION-ID`
+when a session is active. Existing values are replaced.
+
+- List bare hostnames, like `api.example.com`. Matching is exact and
+  ignores case, with no subdomain wildcards.
+- Only `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` add the
+  headers. For other HTTP clients, use Posthog.getTracingHeaders.
+- Needs PostHog set up from Dart with Posthog.setup.
+- No headers are sent when the distinct ID has characters outside
+  printable ASCII.
+- On web, the backend's CORS config must allow these headers, or the
+  browser blocks cross-origin requests.
+
+Defaults to `null`, which sends no tracing headers.
 
 ### `PostHogDataMode`
 
