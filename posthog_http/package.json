@@ -1,0 +1,6 @@
+{
+  "name": "posthog_http",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PostHog http client - version tracking for changesets"
+}

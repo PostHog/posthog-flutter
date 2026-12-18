@@ -48,6 +48,7 @@ import io.flutter.plugin.common.PluginRegistry
 import java.util.Date
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 private const val FLUTTER_VIEW_CLASS_PREFIX = "io.flutter"
@@ -171,7 +172,20 @@ class PosthogFlutterPlugin :
     // config.dateProvider, which prefers the network-time clock on API 33+ and
     // can diverge from System.currentTimeMillis. Replay is ordered by
     // timestamp, so Flutter frames must use the same clock.
-    private val snapshotSender = SnapshotSender(::replayTimeMillis)
+    private val snapshotSender = SnapshotSender(currentTimeMillis = ::replayTimeMillis)
+
+    @VisibleForTesting
+    internal var networkCaptureGate: () -> Boolean = { isNetworkCaptureEnabled() }
+
+    @VisibleForTesting
+    internal var networkEventSender: (String, String, Int?, Long, Long, Long?) -> Unit = { url, method, status, start, duration, size ->
+        snapshotSender.sendNetworkEvent(url, method, status, start, duration, size)
+    }
+
+    @VisibleForTesting
+    internal fun awaitSnapshotWork() {
+        snapshotSendExecutor.submit {}.get(5, TimeUnit.SECONDS)
+    }
 
     private fun replayTimeMillis(): Long = postHogConfig?.dateProvider?.currentTimeMillis() ?: System.currentTimeMillis()
 
@@ -399,6 +413,10 @@ class PosthogFlutterPlugin :
                 handleMetaEvent(call, result)
             }
 
+            "sendNetworkEvent" -> {
+                handleNetworkEvent(call, result)
+            }
+
             "sendFullSnapshot" -> {
                 handleSendFullSnapshot(call, result)
             }
@@ -538,6 +556,50 @@ class PosthogFlutterPlugin :
 
             val timestampMs = replayTimeMillis()
             submitSnapshotWork(result) { snapshotSender.sendMetaEvent(width, height, screen, timestampMs) }
+        } catch (e: Throwable) {
+            result.error("PosthogFlutterException", e.localizedMessage, null)
+        }
+    }
+
+    @VisibleForTesting
+    internal fun isNetworkCaptureEnabled(
+        remoteEnabled: Boolean? = PostHog.getConfig<PostHogConfig>()?.remoteConfigHolder?.isCaptureNetworkTimingEnabled(),
+        replayActive: Boolean = isSessionReplayActive(),
+    ): Boolean = (remoteEnabled ?: true) && replayActive
+
+    private fun handleNetworkEvent(
+        call: MethodCall,
+        result: Result,
+    ) {
+        try {
+            val url = call.argument<String>("url")
+            val method = call.argument<String>("method")
+            val startMs = call.argument<Number>("startTimestampMs")?.toLong()
+            val durationMs = call.argument<Number>("durationMs")?.toLong()
+            if (url == null || method == null || startMs == null || durationMs == null) {
+                result.error("INVALID_ARGUMENT", "Missing network event arguments", null)
+                return
+            }
+            val statusCode = call.argument<Number>("statusCode")?.toInt()
+            val transferSize = call.argument<Number>("transferSize")?.toLong()
+
+            // Dart doesn't await the reply; the work runs on the snapshot executor so it
+            // stays ordered after queued meta and full-snapshot work.
+            result.success(null)
+            try {
+                snapshotSendExecutor.execute {
+                    try {
+                        if (networkCaptureGate()) {
+                            networkEventSender(url, method, statusCode, startMs, durationMs, transferSize)
+                        }
+                    } catch (e: Throwable) {
+                        Log.w("PostHog", "Network request dropped: $e")
+                    }
+                }
+            } catch (e: Throwable) {
+                // Already replied above, so a submit failure must not reach the outer result.error.
+                Log.w("PostHog", "Network request dropped, executor is shut down: $e")
+            }
         } catch (e: Throwable) {
             result.error("PosthogFlutterException", e.localizedMessage, null)
         }

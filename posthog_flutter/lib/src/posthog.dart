@@ -15,6 +15,7 @@ import 'posthog_flutter_platform_interface.dart';
 import 'posthog_internal_events.dart';
 import 'posthog_observer.dart';
 import 'replay/mask/posthog_mask_controller.dart';
+import 'util/logging.dart';
 import 'utils/project_token.dart';
 
 /// Entry point for the PostHog Flutter SDK.
@@ -1366,6 +1367,42 @@ class Posthog {
   ///
   /// **Windows/Linux:** not supported.
   Future<bool> isSessionReplayActive() => _posthog.isSessionReplayActive();
+
+  /// Records one network request into the session replay Network tab.
+  ///
+  /// Call it from a network adapter or around your own HTTP client. Pass a null
+  /// [statusCode] when there was no response, and a null [transferSize] when
+  /// the size is unknown. Dropped when [PostHogSessionReplayConfig.captureNetworkTelemetry]
+  /// or the project's "Capture network requests" replay setting is off, or when
+  /// session replay is not active. Never throws and does not block the caller.
+  ///
+  /// Credentials in the URL (`user:password@`) are removed. The rest is recorded
+  /// as given, query string included, so strip secrets before passing it.
+  /// Before remote config first loads, iOS drops requests
+  /// and Android records them.
+  ///
+  /// **Web, Windows, Linux and macOS:** not supported, the call does nothing.
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {
+    try {
+      _posthog.captureNetworkRequest(
+        url: url,
+        method: method,
+        statusCode: statusCode,
+        startTime: startTime,
+        duration: duration,
+        transferSize: transferSize,
+      );
+    } catch (e) {
+      printIfDebug('Exception on captureNetworkRequest: $e');
+    }
+  }
 
   Posthog._internal();
 }

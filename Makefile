@@ -1,3 +1,5 @@
+PACKAGE ?= posthog_flutter
+
 .PHONY: format formatKotlin formatSwift formatDart checkFormatDart checkFormatKotlin checkFormatSwift checkApiDart updateApiDart analyzeDart installLinters test
 
 format: formatSwift formatKotlin formatDart
@@ -29,10 +31,10 @@ analyzeDart:
 	dart analyze .
 
 checkApiDart:
-	scripts/check-api-dart.sh
+	scripts/check-api-dart.sh $(PACKAGE)
 
 updateApiDart:
-	scripts/check-api-dart.sh --update
+	scripts/check-api-dart.sh --update $(PACKAGE)
 
 test: 
 	cd posthog_flutter && flutter test -r expanded

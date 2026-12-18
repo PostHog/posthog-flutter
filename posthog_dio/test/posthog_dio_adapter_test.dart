@@ -1,0 +1,559 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+import 'package:posthog_dio/posthog_dio.dart';
+
+typedef _Call = ({
+  Uri url,
+  String method,
+  int? statusCode,
+  DateTime startTime,
+  Duration duration,
+  int? transferSize,
+});
+
+class _FakePlatform extends PosthogFlutterPlatformInterface {
+  final List<_Call> calls = [];
+  bool throwOnCapture = false;
+
+  @override
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {
+    if (throwOnCapture) throw StateError('recorder failure');
+    calls.add((
+      url: url,
+      method: method,
+      statusCode: statusCode,
+      startTime: startTime,
+      duration: duration,
+      transferSize: transferSize,
+    ));
+  }
+}
+
+class _FakeAdapter implements HttpClientAdapter {
+  _FakeAdapter({
+    this.status = 200,
+    this.statuses,
+    this.headers = const {},
+    this.error,
+    this.delay,
+    this.body,
+    this.neverComplete = false,
+  });
+
+  final int status;
+  final List<int>? statuses;
+  final Map<String, List<String>> headers;
+  final Object Function(RequestOptions)? error;
+  final Duration? delay;
+  final ResponseBody? body;
+  final bool neverComplete;
+  int fetches = 0;
+  bool? closedWithForce;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final index = fetches++;
+    if (neverComplete) return Completer<ResponseBody>().future;
+    final wait = delay;
+    if (wait != null) await Future<void>.delayed(wait);
+    final failure = error;
+    if (failure != null) throw failure(options);
+    return body ??
+        ResponseBody.fromString(
+          'ok',
+          statuses?[index] ?? status,
+          headers: headers,
+        );
+  }
+
+  @override
+  void close({bool force = false}) => closedWithForce = force;
+}
+
+Future<void> _settle() => Future<void>.delayed(Duration.zero);
+
+Future<void> _untilFetched(_FakeAdapter adapter, int fetches) async {
+  while (adapter.fetches < fetches) {
+    await _settle();
+  }
+}
+
+DioException _connectionError(RequestOptions options) =>
+    DioException.connectionError(requestOptions: options, reason: 'down');
+
+void main() {
+  late _FakePlatform platform;
+  late PosthogFlutterPlatformInterface previous;
+
+  setUp(() {
+    previous = PosthogFlutterPlatformInterface.instance;
+    platform = _FakePlatform();
+    PosthogFlutterPlatformInterface.instance = platform;
+  });
+
+  tearDown(() {
+    PosthogFlutterPlatformInterface.instance = previous;
+  });
+
+  Dio newDio(_FakeAdapter adapter,
+      [List<Interceptor> interceptors = const []]) {
+    final dio = Dio()..httpClientAdapter = adapter;
+    dio.interceptors.addAll(interceptors);
+    return dio..addPostHog();
+  }
+
+  test('records a 200 response', () async {
+    final before = DateTime.now();
+    await newDio(_FakeAdapter(delay: const Duration(milliseconds: 20)))
+        .get<Object?>('https://example.com/a?b=1');
+
+    expect(platform.calls, hasLength(1));
+    final call = platform.calls.single;
+    expect(call.url, Uri.parse('https://example.com/a?b=1'));
+    expect(call.method, 'GET');
+    expect(call.statusCode, 200);
+    expect(call.startTime.isBefore(before), isFalse);
+    expect(
+      call.startTime
+          .add(call.duration)
+          .isAfter(DateTime.now().add(const Duration(milliseconds: 5))),
+      isFalse,
+    );
+    expect(call.duration >= const Duration(milliseconds: 20), isTrue);
+  });
+
+  test('records the query but not the fragment', () async {
+    final response = await newDio(_FakeAdapter())
+        .get<Object?>('https://example.com/a?b=1#section');
+
+    expect(platform.calls.single.url, Uri.parse('https://example.com/a?b=1'));
+    expect(
+      response.requestOptions.uri,
+      Uri.parse('https://example.com/a?b=1#section'),
+    );
+  });
+
+  test('records a 404', () async {
+    final dio = newDio(_FakeAdapter(status: 404));
+
+    await expectLater(
+      dio.get<Object?>('https://example.com/missing'),
+      throwsA(
+        isA<DioException>()
+            .having((e) => e.response?.statusCode, 'status', 404),
+      ),
+    );
+
+    expect(platform.calls.single.statusCode, 404);
+  });
+
+  test('records a connection error with a null status', () async {
+    final dio = newDio(_FakeAdapter(error: _connectionError));
+
+    await expectLater(
+      dio.get<Object?>('https://example.com/a'),
+      throwsA(
+        isA<DioException>().having(
+          (e) => e.type,
+          'type',
+          DioExceptionType.connectionError,
+        ),
+      ),
+    );
+
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  test('rethrows the error of the inner adapter unchanged', () async {
+    final failure = StateError('inner');
+    final dio = newDio(_FakeAdapter(error: (_) => failure));
+
+    await expectLater(
+      dio.httpClientAdapter
+          .fetch(RequestOptions(path: 'https://example.com'), null, null),
+      throwsA(same(failure)),
+    );
+
+    expect(platform.calls.single.statusCode, isNull);
+  });
+
+  group('cancel', () {
+    Future<void> expectCancelled(Future<Object?> request) => expectLater(
+          request,
+          throwsA(
+            isA<DioException>().having(
+              (e) => e.type,
+              'type',
+              DioExceptionType.cancel,
+            ),
+          ),
+        );
+
+    test('records a cancelled request once with a null status', () async {
+      final token = CancelToken();
+      final dio = newDio(_FakeAdapter(delay: const Duration(milliseconds: 50)));
+
+      final expectation = expectCancelled(
+        dio.get<Object?>('https://example.com', cancelToken: token),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      token.cancel();
+      await expectation;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, isNull);
+    });
+
+    test('records when the inner fetch never completes', () async {
+      final token = CancelToken();
+      final adapter = _FakeAdapter(neverComplete: true);
+      final dio = newDio(adapter);
+
+      final expectation = expectCancelled(
+        dio.get<Object?>('https://example.com', cancelToken: token),
+      );
+      await _untilFetched(adapter, 1);
+      token.cancel();
+      await expectation;
+      await _settle();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, isNull);
+    });
+
+    test('records each request that shares a token', () async {
+      final token = CancelToken();
+      final adapter = _FakeAdapter(neverComplete: true);
+      final dio = newDio(adapter);
+
+      final expectations = [
+        for (final path in ['a', 'b'])
+          expectCancelled(
+            dio.get<Object?>('https://example.com/$path', cancelToken: token),
+          ),
+      ];
+      await _untilFetched(adapter, 2);
+      token.cancel();
+      await Future.wait(expectations);
+      await _settle();
+
+      expect(
+        platform.calls.map((call) => call.url.path),
+        unorderedEquals(['/a', '/b']),
+      );
+      expect(platform.calls.map((call) => call.statusCode), [null, null]);
+    });
+
+    test('a cancel after the request finished records nothing more', () async {
+      final token = CancelToken();
+
+      await newDio(_FakeAdapter())
+          .get<Object?>('https://example.com', cancelToken: token);
+      token.cancel();
+      await _settle();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+    });
+  });
+
+  test('a throwing recorder does not break the request', () async {
+    platform.throwOnCapture = true;
+
+    final response =
+        await newDio(_FakeAdapter()).get<Object?>('https://example.com');
+
+    expect(response.statusCode, 200);
+    expect(platform.calls, isEmpty);
+  });
+
+  test('a throwing recorder does not break the error path', () async {
+    platform.throwOnCapture = true;
+
+    await expectLater(
+      newDio(_FakeAdapter(status: 404)).get<Object?>('https://example.com'),
+      throwsA(
+        isA<DioException>()
+            .having((e) => e.response?.statusCode, 'status', 404),
+      ),
+    );
+
+    expect(platform.calls, isEmpty);
+  });
+
+  for (final installFirst in [true, false]) {
+    test(
+        'records each attempt of a retrying interceptor added '
+        '${installFirst ? 'after' : 'before'} addPostHog', () async {
+      final adapter = _FakeAdapter(statuses: [401, 200]);
+      final dio = Dio()..httpClientAdapter = adapter;
+      final retry = InterceptorsWrapper(
+        onError: (err, handler) async =>
+            handler.resolve(await dio.fetch<Object?>(err.requestOptions)),
+      );
+      if (installFirst) dio.addPostHog();
+      dio.interceptors.add(retry);
+      if (!installFirst) dio.addPostHog();
+
+      final response = await dio.get<Object?>('https://example.com');
+
+      expect(response.statusCode, 200);
+      expect(platform.calls.map((call) => call.statusCode), [401, 200]);
+    });
+  }
+
+  test('records nothing when a later onRequest throws', () async {
+    final adapter = _FakeAdapter();
+    final dio = newDio(adapter, [
+      InterceptorsWrapper(
+          onRequest: (options, handler) => throw StateError('x')),
+    ]);
+
+    await expectLater(
+      dio.get<Object?>('https://example.com'),
+      throwsA(isA<DioException>()),
+    );
+    await _settle();
+
+    expect(adapter.fetches, 0);
+    expect(platform.calls, isEmpty);
+  });
+
+  test('records nothing when onRequest answers from a cache', () async {
+    final adapter = _FakeAdapter();
+    final dio = newDio(adapter, [
+      InterceptorsWrapper(
+        onRequest: (options, handler) => handler.resolve(
+          Response<Object?>(requestOptions: options, statusCode: 200),
+        ),
+      ),
+    ]);
+
+    final response = await dio.get<Object?>('https://example.com');
+    await _settle();
+
+    expect(response.statusCode, 200);
+    expect(adapter.fetches, 0);
+    expect(platform.calls, isEmpty);
+  });
+
+  test('records the response when an onResponse interceptor throws', () async {
+    final dio = newDio(
+      _FakeAdapter(
+        headers: {
+          'content-length': ['30'],
+        },
+      ),
+      [
+        InterceptorsWrapper(
+          onResponse: (response, handler) => throw StateError('x'),
+        ),
+      ],
+    );
+
+    await expectLater(
+      dio.get<Object?>('https://example.com'),
+      throwsA(isA<DioException>()),
+    );
+    await _settle();
+
+    expect(platform.calls, hasLength(1));
+    expect(platform.calls.single.statusCode, 200);
+    expect(platform.calls.single.transferSize, 30);
+  });
+
+  group('extra', () {
+    test('stays encodable for other interceptors', () async {
+      final dio = newDio(_FakeAdapter(), [
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            jsonEncode(response.requestOptions.extra);
+            handler.next(response);
+          },
+        ),
+      ]);
+
+      final response = await dio.get<Object?>('https://example.com');
+
+      expect(response.statusCode, 200);
+      expect(platform.calls, hasLength(1));
+    });
+
+    test('records a request with const extra', () async {
+      final response = await newDio(_FakeAdapter()).fetch<Object?>(
+        RequestOptions(path: 'https://example.com', extra: const {'k': 1}),
+      );
+
+      expect(response.statusCode, 200);
+      expect(platform.calls, hasLength(1));
+    });
+
+    test('is not changed', () async {
+      final response = await newDio(_FakeAdapter()).get<Object?>(
+        'https://example.com',
+        options: Options(extra: {'k': 1}),
+      );
+
+      expect(response.requestOptions.extra, {'k': 1});
+    });
+  });
+
+  test('returns the response body untouched and records at the headers',
+      () async {
+    final controller = StreamController<Uint8List>();
+    final stream = controller.stream;
+    final body = ResponseBody(
+      stream,
+      200,
+      headers: {
+        'content-length': ['2'],
+      },
+    );
+    final dio = newDio(_FakeAdapter(body: body));
+
+    final result = await dio.httpClientAdapter
+        .fetch(RequestOptions(path: 'https://example.com'), null, null);
+
+    expect(result, same(body));
+    expect(result.stream, same(stream));
+    expect(platform.calls.single.transferSize, 2);
+    final received = result.stream.toList();
+    controller.add(Uint8List.fromList([1, 2]));
+    await controller.close();
+    expect(await received, [
+      [1, 2],
+    ]);
+    expect(platform.calls, hasLength(1));
+  });
+
+  test('wraps once when addPostHog is called twice', () async {
+    final dio = newDio(_FakeAdapter())..addPostHog();
+
+    await dio.get<Object?>('https://example.com');
+
+    expect(platform.calls, hasLength(1));
+  });
+
+  test('close forwards force to the inner adapter', () {
+    final adapter = _FakeAdapter();
+
+    newDio(adapter).close(force: true);
+
+    expect(adapter.closedWithForce, isTrue);
+  });
+
+  group('transferSize', () {
+    Future<int?> transferSize({
+      String method = 'GET',
+      int status = 200,
+      Object? requestLength,
+      List<String>? responseLength,
+      Object Function(RequestOptions)? error,
+    }) async {
+      final dio = newDio(
+        _FakeAdapter(
+          status: status,
+          error: error,
+          headers: {
+            if (responseLength != null) 'content-length': responseLength,
+          },
+        ),
+      );
+      try {
+        await dio.request<Object?>(
+          'https://example.com',
+          options: Options(
+            method: method,
+            headers: {
+              if (requestLength != null) 'Content-Length': requestLength,
+            },
+            validateStatus: (_) => true,
+          ),
+        );
+      } on DioException {
+        // The recorded size is what matters here.
+      }
+      return platform.calls.single.transferSize;
+    }
+
+    test('sums request and response content-length', () async {
+      expect(
+        await transferSize(
+            method: 'POST', requestLength: 12, responseLength: ['30']),
+        42,
+      );
+    });
+
+    test('accepts a string request content-length', () async {
+      expect(await transferSize(method: 'POST', requestLength: '7'), 7);
+    });
+
+    test('accepts repeated identical response content-length', () async {
+      expect(await transferSize(responseLength: ['30', '30']), 30);
+    });
+
+    test('ignores conflicting response content-length', () async {
+      expect(await transferSize(responseLength: ['30', '31']), isNull);
+    });
+
+    test('ignores an empty response content-length', () async {
+      expect(await transferSize(responseLength: []), isNull);
+    });
+
+    test('ignores negative and non-numeric lengths', () async {
+      expect(
+        await transferSize(requestLength: -5, responseLength: ['-1']),
+        isNull,
+      );
+      platform.calls.clear();
+      expect(
+        await transferSize(requestLength: 'abc', responseLength: ['abc']),
+        isNull,
+      );
+    });
+
+    for (final (method, status) in [('HEAD', 200), ('GET', 304)]) {
+      test('ignores the response content-length of a $method $status',
+          () async {
+        expect(
+          await transferSize(
+            method: method,
+            status: status,
+            requestLength: 12,
+            responseLength: ['30'],
+          ),
+          12,
+        );
+      });
+    }
+
+    test('is null for a failed HEAD without a content-length', () async {
+      expect(
+        await transferSize(method: 'HEAD', error: _connectionError),
+        isNull,
+      );
+    });
+
+    test('is null when no content-length is known', () async {
+      expect(await transferSize(), isNull);
+    });
+  });
+}

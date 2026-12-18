@@ -329,5 +329,16 @@ abstract class PosthogFlutterPlatformInterface extends PlatformInterface {
     );
   }
 
+  /// Records one network request into session replay. Drops the call when
+  /// unsupported.
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {}
+
   // TODO: missing capture with more parameters
 }

@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 import 'package:posthog_flutter_example/error_example.dart';
+import 'package:posthog_http/posthog_http.dart';
 
 import 'exception_steps_screen.dart';
 import 'masking_tests_screen.dart';
+import 'network_screen.dart';
 import 'text_mask_policy_screen.dart';
 import 'platform_view_spill_screen.dart';
 import 'platform_views_screen.dart';
@@ -18,6 +20,10 @@ const kMaskAllPlatformViews = true;
 PostHogSessionReplayConfig? exampleReplayConfig;
 
 Future<void> main() async {
+  if (kUseHttpOverrides) {
+    PostHogHttpOverrides.install();
+  }
+
   final config = PostHogConfig(
     'phc_6lqCaCDCBEWdIGieihq5R2dZpPVbAUFISA75vFZow06',
   );
@@ -175,6 +181,20 @@ class InitialScreenState extends State<InitialScreen> {
                     );
                   },
                   child: const Text('Nested Navigator Survey'),
+                ),
+                const SizedBox(height: 8),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => const NetworkScreen(),
+                        settings: const RouteSettings(name: 'network'),
+                      ),
+                    );
+                  },
+                  child: const Text('Network'),
                 ),
                 const SizedBox(height: 8),
                 ElevatedButton(

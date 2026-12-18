@@ -144,6 +144,141 @@ class RunnerTests: XCTestCase {
         XCTAssertNil(sendFullSnapshot(png))
     }
 
+    func testSendNetworkEventWithMissingOrInvalidArgumentsReturnsErrorAndCapturesNothing() {
+        let capture = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
+        let invalidArguments: [Any?] = [
+            nil,
+            ["url": "https://x.test/a"],
+            ["url": "https://x.test/a", "method": "GET", "startTimestampMs": 1000],
+            ["url": "https://x.test/a", "method": "GET", "startTimestampMs": "1000", "durationMs": 250],
+            ["url": 1, "method": "GET", "startTimestampMs": 1000, "durationMs": 250],
+        ]
+
+        for arguments in invalidArguments {
+            let (plugin, reply) = sendNetworkEvent(arguments, gateOpen: true)
+            let error = reply as? FlutterError
+            XCTAssertNotNil(error, "arguments: \(String(describing: arguments))")
+            XCTAssertEqual(error?.code, "PosthogFlutterException")
+            plugin.drainDispatchQueueForTesting()
+        }
+
+        XCTAssertTrue(capture.events.isEmpty)
+    }
+
+    func testSendNetworkEventCapturesNothingWhenGateIsClosed() {
+        let capture = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
+        let (plugin, reply) = sendNetworkEvent(networkArguments(), gateOpen: false)
+        plugin.drainDispatchQueueForTesting()
+
+        XCTAssertNil(reply)
+        XCTAssertTrue(capture.events.isEmpty)
+    }
+
+    func testSendNetworkEventCapturesSnapshotWhenGateIsOpen() throws {
+        let capture = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
+        let (plugin, reply) = sendNetworkEvent(networkArguments(), gateOpen: true)
+        plugin.drainDispatchQueueForTesting()
+
+        XCTAssertNil(reply)
+        XCTAssertEqual(capture.events.count, 1)
+        let event = try XCTUnwrap(capture.events.first)
+        XCTAssertEqual(event.event, "$snapshot")
+        XCTAssertEqual(event.properties["$snapshot_source"] as? String, "mobile")
+
+        let snapshots = try XCTUnwrap(event.properties["$snapshot_data"] as? [[String: Any]])
+        XCTAssertEqual(snapshots.count, 1)
+        XCTAssertEqual(snapshots.first?["type"] as? Int, 6)
+        XCTAssertEqual(snapshots.first?["timestamp"] as? Int64, 1_700_000_000_000)
+
+        let data = try XCTUnwrap(snapshots.first?["data"] as? [String: Any])
+        XCTAssertEqual(data["plugin"] as? String, "rrweb/network@1")
+        let payload = try XCTUnwrap(data["payload"] as? [String: Any])
+        let requests = try XCTUnwrap(payload["requests"] as? [[String: Any]])
+        XCTAssertEqual(requests.count, 1)
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertEqual(request["name"] as? String, "https://x.test/a?b=1")
+        XCTAssertEqual(request["method"] as? String, "POST")
+        XCTAssertEqual(request["timestamp"] as? Int64, 1_700_000_000_000)
+        XCTAssertEqual(request["duration"] as? Int64, 250)
+        XCTAssertEqual(request["responseStatus"] as? Int, 201)
+        XCTAssertEqual(request["transferSize"] as? Int64, 512)
+        XCTAssertEqual(request["initiatorType"] as? String, "fetch")
+        XCTAssertEqual(request["entryType"] as? String, "resource")
+    }
+
+    func testSendNetworkEventOmitsAbsentStatusCodeAndZeroTransferSize() throws {
+        let capture = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
+        var arguments = networkArguments()
+        arguments["statusCode"] = nil
+        arguments["transferSize"] = 0
+        let (plugin, reply) = sendNetworkEvent(arguments, gateOpen: true)
+        plugin.drainDispatchQueueForTesting()
+
+        XCTAssertNil(reply)
+        let snapshots = try XCTUnwrap(capture.events.first?.properties["$snapshot_data"] as? [[String: Any]])
+        let data = try XCTUnwrap(snapshots.first?["data"] as? [String: Any])
+        let payload = try XCTUnwrap(data["payload"] as? [String: Any])
+        let request = try XCTUnwrap((payload["requests"] as? [[String: Any]])?.first)
+        XCTAssertEqual(request["name"] as? String, "https://x.test/a?b=1")
+        XCTAssertNil(request["responseStatus"])
+        XCTAssertNil(request["transferSize"])
+    }
+
+    func testDefaultNetworkCaptureGateIsClosedWhenPostHogIsNotSetUp() {
+        PostHogSDK.shared.close()
+
+        XCTAssertFalse(PosthogFlutterPlugin().networkCaptureGate())
+    }
+
+    private final class CapturedEvents {
+        var events: [PostHogEvent] = []
+    }
+
+    private func startCapturingSnapshots() -> CapturedEvents {
+        let capture = CapturedEvents()
+        let config = PostHogConfig(projectToken: "network-event-test", host: "http://127.0.0.1:1")
+        config.preloadFeatureFlags = false
+        config.captureApplicationLifecycleEvents = false
+        config.setBeforeSend { event in
+            if event.event == "$snapshot" {
+                capture.events.append(event)
+            }
+            return nil
+        }
+        PostHogSDK.shared.close()
+        PostHogSDK.shared.setup(config)
+        return capture
+    }
+
+    private func networkArguments() -> [String: Any] {
+        [
+            "url": "https://x.test/a?b=1",
+            "method": "POST",
+            "statusCode": 201,
+            "startTimestampMs": 1_700_000_000_000,
+            "durationMs": 250,
+            "transferSize": 512,
+        ]
+    }
+
+    private func sendNetworkEvent(_ arguments: Any?, gateOpen: Bool) -> (PosthogFlutterPlugin, Any?) {
+        let plugin = PosthogFlutterPlugin()
+        plugin.networkCaptureGate = { gateOpen }
+        var reply: Any?
+        plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: arguments)) { value in
+            reply = value
+        }
+        return (plugin, reply)
+    }
+
     private func sendFullSnapshot(_ imageBytes: Data) -> Any? {
         let call = FlutterMethodCall(
             methodName: "sendFullSnapshot",

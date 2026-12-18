@@ -1316,6 +1316,38 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   }
 
   @override
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {
+    if (!isSupportedPlatform() || isMacOS()) {
+      return;
+    }
+    if (_config?.sessionReplayConfig.captureNetworkTelemetry == false) {
+      return;
+    }
+
+    _invoke('sendNetworkEvent', {
+      'url': _withoutCredentials(url).toString(),
+      'method': method,
+      if (statusCode != null) 'statusCode': statusCode,
+      'startTimestampMs': startTime.millisecondsSinceEpoch,
+      'durationMs': duration.isNegative ? 0 : duration.inMilliseconds,
+      if (transferSize != null && transferSize > 0)
+        'transferSize': transferSize,
+    }).catchError((Object e) {
+      printIfDebug('Exception on captureNetworkRequest: $e');
+    });
+  }
+
+  Uri _withoutCredentials(Uri url) =>
+      url.userInfo.isEmpty ? url : url.replace(userInfo: '');
+
+  @override
   Future<bool> isSessionReplayActive() async {
     if (!isSupportedPlatform() || isMacOS()) {
       return false;
