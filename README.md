@@ -57,8 +57,11 @@ capture these events when no Flutter engine runs.
   hooks in `Application.onCreate` so they also see events sent at process start.
   Add `com.posthog:posthog-android` to your
   app's dependencies to call `PostHog.captureAppFunction` (import
-  `com.posthog.android.appfunctions.captureAppFunction`). To keep setup at Flutter
-  engine start instead, remove the initializer in your app's manifest:
+  `com.posthog.android.appfunctions.captureAppFunction`). As in a native app that
+  sets up in `Application.onCreate`, this runs on background starts too, so one
+  can send `Application Installed` or `Application Updated`, start a session,
+  load remote config and feature flags, and register a push token. To keep setup
+  at Flutter engine start instead, remove the initializer in your app's manifest:
 
   ```xml
   <manifest xmlns:android="http://schemas.android.com/apk/res/android"
