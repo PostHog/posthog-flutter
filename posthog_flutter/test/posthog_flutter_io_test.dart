@@ -252,6 +252,39 @@ isolate_dso_base: 7000000000
     });
   });
 
+  group('PosthogFlutterIO getTracingIds', () {
+    test('reads both IDs in one native call', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        log.add(call);
+        return {'distinctId': 'user-1', 'sessionId': 'session-1'};
+      });
+
+      final ids = await posthogFlutterIO.getTracingIds();
+
+      expect(ids, (distinctId: 'user-1', sessionId: 'session-1'));
+      expect(log.map((call) => call.method), ['getTracingIds']);
+    });
+
+    test('returns a missing session as null', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              channel, (call) async => {'distinctId': 'user-1'});
+
+      expect(await posthogFlutterIO.getTracingIds(),
+          (distinctId: 'user-1', sessionId: null));
+    });
+
+    test('returns empty IDs when the native call fails', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+              channel, (call) async => throw PlatformException(code: 'x'));
+
+      expect(await posthogFlutterIO.getTracingIds(),
+          (distinctId: '', sessionId: null));
+    });
+  });
+
   group('PosthogFlutterIO onFeatureFlags via setup', () {
     // The native SDKs tag each load with the generation they last got.
     Map<String, Object?> nativeFlagsArgs(Map<String, Object?> args,

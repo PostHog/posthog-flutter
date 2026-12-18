@@ -1338,8 +1338,7 @@ class Posthog {
           !hosts.any((entry) => entry.trim().toLowerCase() == host)) {
         return const {};
       }
-      final (distinctId, sessionId) =
-          await (getDistinctId(), getSessionId()).wait;
+      final (:distinctId, :sessionId) = await _posthog.getTracingIds();
       // Sending the session ID alone would hide the person from the backend,
       // so send neither.
       if (!_isHeaderValue(distinctId)) return const {};

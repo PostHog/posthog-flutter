@@ -766,6 +766,16 @@ internal class PosthogFlutterPluginTest {
     }
 
     @Test
+    fun getTracingIds_answersBothIdsInOneMap() {
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        PosthogFlutterPlugin().onMethodCall(MethodCall("getTracingIds", null), result)
+
+        val captor = ArgumentCaptor.forClass(Map::class.java)
+        Mockito.verify(result).success(captor.capture())
+        assertEquals(setOf("distinctId", "sessionId"), captor.value.keys)
+    }
+
+    @Test
     fun setup_maskFlags_reachSessionReplayConfigWhenSessionReplayIsOff() {
         val plugin = PosthogFlutterPlugin()
         attach(plugin, Mockito.mock(BinaryMessenger::class.java))
