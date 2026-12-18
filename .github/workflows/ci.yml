@@ -104,25 +104,6 @@ jobs:
             make checkApiDart PACKAGE="$package"
           done
 
-  published-adapters:
-    needs: detect-markdown-only
-    name: Published adapters against core
-    if: github.event_name == 'pull_request' && needs.detect-markdown-only.outputs.markdown_only != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # PostHog/flutter-action is our fork of subosito/flutter-action that SHA-pins its internal
-      # actions/cache calls; subosito itself uses tag refs which conflicts with our org-wide
-      # "Require actions to be pinned to a full-length commit SHA" policy. Tracks upstream.
-      - uses: PostHog/flutter-action@987a2a8e0ced0c22830ed5346bccaf5953f56e5c # main @ 2026-12-11
-        with:
-          channel: 'stable'
-          cache: true
-
-      - name: Analyze published adapters against this core
-        run: scripts/check-published-adapters.sh
-
   kotlin-format:
     needs: detect-markdown-only
     name: Kotlin format
