@@ -44,8 +44,8 @@ SDK also sends the queue whenever the app becomes inactive.
 
 ## App Intents and App Functions
 
-iOS App Intents (posthog-ios `captureAppIntent`) and Android App Functions
-(posthog-android `PostHog.captureAppFunction`) run natively, often
+iOS App Intents (posthog-ios `captureAppIntent`, 4.6.0 or later) and Android App
+Functions (posthog-android `PostHog.captureAppFunction`, 4.4.0 or later) run natively, often
 before or without a Flutter engine. They report through the native SDK, so the
 native SDK must be set up from `Info.plist` or `AndroidManifest.xml`
 (`com.posthog.posthog.AUTO_INIT` on, the default, with
