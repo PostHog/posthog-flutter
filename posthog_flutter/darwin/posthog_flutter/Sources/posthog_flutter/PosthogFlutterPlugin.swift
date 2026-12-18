@@ -142,8 +142,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         // prewarming again would hold taps for a user who is opted out or disabled push-open capture.
         if PostHogSDK.shared.getDistinctId().isEmpty {
             prewarmPushNotificationOpenCapture()
+            initPlugin()
         }
-        initPlugin()
         registrar.addMethodCallDelegate(instance, channel: methodChannel)
     }
 
@@ -189,8 +189,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     /// Intent can capture events before the Flutter engine starts: apps using the UIScene
     /// lifecycle register plugins only once a scene connects, and a background App Intent
     /// launch may not connect one. Does nothing when `com.posthog.posthog.AUTO_INIT` is `false` or
-    /// `com.posthog.posthog.PROJECT_TOKEN` is missing. Later calls, including the one made at
-    /// plugin registration, are ignored by the native SDK, so calling it early is safe.
+    /// `com.posthog.posthog.PROJECT_TOKEN` is missing, or when PostHog is already set up, so
+    /// calling it early is safe and plugin registration then skips it.
     ///
     /// ```swift
     /// import posthog_flutter
@@ -204,6 +204,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     /// }
     /// ```
     public static func initPlugin() {
+        // A second setup() is ignored natively but still resets debug logging to the Info.plist value.
+        guard PostHogSDK.shared.getDistinctId().isEmpty else { return }
         let autoInit = Bundle.main.object(forInfoDictionaryKey: "com.posthog.posthog.AUTO_INIT") as? Bool ?? true
         if !autoInit {
             print("[PostHog] com.posthog.posthog.AUTO_INIT is disabled!")
