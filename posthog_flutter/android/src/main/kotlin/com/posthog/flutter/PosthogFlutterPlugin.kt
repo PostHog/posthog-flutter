@@ -2363,6 +2363,11 @@ class PosthogFlutterPlugin :
                 }
                 current = result
             }
+            // posthog-android gives a returned copy without options the ones it passed in, so clear
+            // them there too, or a hook's `event.options = null` after a copy gets undone.
+            if (current !== event && current.options == null) {
+                event.options = null
+            }
             return current
         }
 
