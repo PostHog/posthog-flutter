@@ -32,7 +32,7 @@ No release label is required. When the PR is merged to `main`, the release workf
 4. Once approved:
    - Apply changesets and bump the version of each package that has one
    - Update each package's `CHANGELOG.md`
-   - Sync each version to the package's `pubspec.yaml`. For an adapter, also set its `posthog_flutter` constraint (see [Adapter constraint on core](#adapter-constraint-on-core)). For `posthog_flutter`, also sync iOS (`PostHogFlutterVersion.swift`), Android (`PostHogVersion.kt`) and the Dart version constant
+   - Sync each version to the package's `pubspec.yaml`. For an adapter, also set its `posthog_flutter` pin (see [Adapter pin on core](#adapter-pin-on-core)). For `posthog_flutter`, also sync iOS (`PostHogFlutterVersion.swift`), Android (`PostHogVersion.kt`) and the Dart version constant
    - Run `flutter pub get` to check that the workspace still resolves, before anything is committed or tagged
    - Commit the version bumps to `main` in one commit
    - Push one git tag per bumped package
@@ -65,6 +65,8 @@ To exit pre-release mode:
 pnpm changeset pre exit
 ```
 
+Do not use pre-release mode for `posthog_flutter`. The adapters pin an exact core version, and the version bump script stops on a core pre-release (see [Adapter pin on core](#adapter-pin-on-core)).
+
 ## Packages
 
 This repository publishes these pub.dev packages:
@@ -86,23 +88,28 @@ The package name is the directory name.
 
 ### Publish order
 
-The `posthog_flutter` tag is pushed first, so its publish run starts first. An adapter package can depend on the new `posthog_flutter` version, and its validation resolves `posthog_flutter` from the workspace, not from pub.dev.
+The `posthog_flutter` tag is pushed first, so its publish run starts first. Each adapter pins the new `posthog_flutter` version, and its validation resolves `posthog_flutter` from the workspace, not from pub.dev.
 
-If the release commit also releases `posthog_flutter`, the adapter run waits before it uploads. It checks pub.dev every 30 seconds, for up to 30 minutes, until that `posthog_flutter` version is there. If the version does not appear, the adapter run fails and uploads nothing. Wait until the `posthog_flutter` version is on pub.dev, then re-run the failed job of the adapter run.
+When the release commit also releases `posthog_flutter`, which every core release does, each adapter run waits before it uploads. It checks pub.dev every 30 seconds, for up to 30 minutes, until that `posthog_flutter` version is there. If the version does not appear, the adapter run fails and uploads nothing. Wait until the `posthog_flutter` version is on pub.dev, then re-run the failed job of the adapter run.
 
-### Adapter constraint on core
+If an adapter publish fails for another reason, `posthog_flutter` is on pub.dev without a matching adapter. Fix the cause, then re-run the failed job of that adapter's publish run, the same way. Do this soon, because apps cannot upgrade `posthog_flutter` together with that adapter until it is published. The tag is already pushed, so do not push it again.
 
-Each adapter (`posthog_dio`, `posthog_http`) depends on `posthog_flutter` with a caret constraint, for example `posthog_flutter: ^6.5.0`. Its `package.json` declares `"posthog_flutter": "workspace:^"`, so Changesets knows about the dependency.
+### Adapter pin on core
 
-- When an adapter is released, the release sets the lower bound to the `posthog_flutter` version in that commit.
-- A `posthog_flutter` major release also releases the adapters through Changesets, because the old constraint no longer accepts the new major.
-- A `posthog_flutter` minor or patch release does not release the adapters. In pre-release mode, the first pre-release of a version does, because Changesets treats it as outside the caret range. Later pre-releases of that version don't.
+Each adapter (`posthog_dio`, `posthog_http`) pins one exact `posthog_flutter` version, so there is always an adapter that matches each core release. The adapters keep their own version numbers. For example, `posthog_dio` 0.1.1 can pin `posthog_flutter` 6.6.0.
+
+The pin is a range in `pubspec.yaml`, for example `posthog_flutter: '>=6.6.0 <6.6.1'`, not a bare `6.6.0`. With a bare version, `flutter pub publish --dry-run` warns that the dependency "should allow more than one version" and exits 65, which fails the CI dry run and the release's "Validate package" step. The range passes and resolves to the same single version.
+
+- The adapters' `package.json` declares `"posthog_flutter": "workspace:*"`. With `updateInternalDependencies` set to `patch` in `.changeset/config.json`, every `posthog_flutter` release gives both adapters a patch release. Their changelog entry may say only that dependencies were updated.
+- The release rewrites each released adapter's pin to the `posthog_flutter` version in that commit.
+- An adapter-only change releases only that adapter. Its pin stays on the current `posthog_flutter` version.
+- Core pre-release versions are not supported by the pin. The version bump script stops on them.
 
 ### New package
 
 pub.dev cannot automate the first publish of a package. A package that is not on pub.dev yet needs these steps:
 
-1. Merge the package directory together with a changeset for it, at a version below the first one to release, for example `0.0.0` with a `minor` changeset for `0.1.0`. The release run tags only packages whose version the changesets change. The directory needs a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` that depends on `posthog_flutter` as `workspace:^` (an adapter only), an `analysis_options.yaml` that excludes `node_modules/**` (pnpm links `posthog_flutter` there), and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass. Add the `<name>-v[0-9]+.[0-9]+.[0-9]+*` tag pattern to the `on.push.tags` list in `publish-pub-dev.yml`. A test fails if a workspace package has no pattern. Add `dart_apitool` to the package's `dev_dependencies`, and create its public API snapshot `api/<name>.api.json` with `make updateApiDart PACKAGE=<name>`.
+1. Merge the package directory together with a changeset for it, at a version below the first one to release, for example `0.0.0` with a `minor` changeset for `0.1.0`. The release run tags only packages whose version the changesets change. The directory needs a valid `pubspec.yaml`, `resolution: workspace`, a private `package.json` that depends on `posthog_flutter` as `workspace:*` (an adapter only), an `analysis_options.yaml` that excludes `node_modules/**` (pnpm links `posthog_flutter` there), and a `CHANGELOG.md`. List it in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`. `flutter pub publish --dry-run` must pass. Add the `<name>-v[0-9]+.[0-9]+.[0-9]+*` tag pattern to the `on.push.tags` list in `publish-pub-dev.yml`. A test fails if a workspace package has no pattern. Add `dart_apitool` to the package's `dev_dependencies`, and create its public API snapshot `api/<name>.api.json` with `make updateApiDart PACKAGE=<name>`.
 2. The release run tags `<name>-vX.Y.Z`. The pub.dev publish run sees that the package is not on pub.dev. It skips publishing and prints a notice.
 3. A person who is an admin of the `posthog.com` verified publisher publishes that first version by hand from the tagged commit: run `flutter pub get` at the repository root, then `cd <name> && flutter pub publish`. This is manual because pub.dev cannot publish a new package straight to a verified publisher.
 4. The same person creates the GitHub release by hand, for example `gh release create <name>-vX.Y.Z --title <name>-vX.Y.Z --notes-file <file> --latest=false`, where the file holds that version's section of the package's `CHANGELOG.md`. The publish run created none. `--latest=false` keeps the latest release on `posthog_flutter`.
