@@ -41,7 +41,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         private static let endDebounceTicks = 1
     #endif
 
-    private static var instance: PosthogFlutterPlugin?
+    static var instance: PosthogFlutterPlugin?
     private var channel: FlutterMethodChannel?
 
     // Events built for the Dart beforeSend callbacks, keyed by uuid, until Dart
@@ -138,7 +138,11 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         let instance = PosthogFlutterPlugin()
         instance.channel = methodChannel
         PosthogFlutterPlugin.instance = instance
-        prewarmPushNotificationOpenCapture()
+        // Setup already ran (an early `initPlugin()` or another engine) and settled the prewarm;
+        // prewarming again would hold taps for a user who is opted out or disabled push-open capture.
+        if PostHogSDK.shared.getDistinctId().isEmpty {
+            prewarmPushNotificationOpenCapture()
+        }
         initPlugin()
         registrar.addMethodCallDelegate(instance, channel: methodChannel)
     }
@@ -167,8 +171,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     /// enough for the native SDK to hold that response until setup() installs the integration.
     ///
     /// The Info.plist key is the only opt-out reachable this early. `setup()` releases an unwanted
-    /// prewarm afterwards, except when PostHog is already set up with push-open capture disabled and
-    /// a later `FlutterEngine` registers — that setup() has already run, so use the plist key there.
+    /// prewarm afterwards. Registration skips the prewarm when PostHog is already set up, since that
+    /// setup() has already run and won't release it.
     private static func prewarmPushNotificationOpenCapture() {
         guard plistCapturePushNotificationOpened else { return }
         PostHogSDK.prewarmPushNotificationOpenCapture()
@@ -254,7 +258,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     // Info.plist auto-setup fallback. Resolving from `instance` would bind the mint
     // route to whichever engine registered last. Both are nil when the app calls
     // initPlugin() before any engine registers; the Info.plist path needs neither.
-    private static func setupPostHog(_ posthogConfig: [String: Any], anchor: PosthogFlutterPlugin? = nil) {
+    static func setupPostHog(_ posthogConfig: [String: Any], anchor: PosthogFlutterPlugin? = nil) {
         let instance = anchor ?? PosthogFlutterPlugin.instance
         let projectToken = (posthogConfig["projectToken"] as? String ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
