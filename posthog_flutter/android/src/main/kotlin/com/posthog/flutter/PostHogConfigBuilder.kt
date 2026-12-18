@@ -22,7 +22,10 @@ internal fun <T> Map<String, Any>.getIfNotNull(
     }
 }
 
-internal fun manifestSetupArgs(context: Context): Map<String, Any>? {
+internal fun manifestSetupArgs(
+    context: Context,
+    logMissingToken: Boolean = true,
+): Map<String, Any>? {
     val bundle = getApplicationInfo(context).metaData ?: Bundle()
     val autoInit = bundle.getBoolean("com.posthog.posthog.AUTO_INIT", true)
 
@@ -34,7 +37,7 @@ internal fun manifestSetupArgs(context: Context): Map<String, Any>? {
     val projectToken = bundle.getString("com.posthog.posthog.PROJECT_TOKEN")?.trim()
 
     if (projectToken.isNullOrEmpty()) {
-        Log.e("PostHog", "com.posthog.posthog.PROJECT_TOKEN must be provided!")
+        if (logMissingToken) Log.e("PostHog", "com.posthog.posthog.PROJECT_TOKEN must be provided!")
         return null
     }
 

@@ -11,7 +11,6 @@ import android.util.Log
 import androidx.startup.Initializer
 import com.posthog.PostHog
 import com.posthog.android.PostHogAndroid
-import com.posthog.android.internal.getApplicationInfo
 
 /**
  * Sets up the native SDK from the manifest meta-data at process start, so events captured
@@ -42,9 +41,8 @@ internal class PostHogFlutterInitializer : Initializer<Unit> {
                 // Already set up (by the app in Application.onCreate): a second PostHogAndroid.setup()
                 // still reapplies its Android config, marking the app as backgrounded.
                 if (PostHog.distinctId().isNotEmpty()) return
-                val token = getApplicationInfo(context).metaData?.getString("com.posthog.posthog.PROJECT_TOKEN")
-                if (token.isNullOrBlank()) return
-                val args = manifestSetupArgs(context) ?: return
+                // Apps that set up only from Dart have no token here, so skip without logging.
+                val args = manifestSetupArgs(context, logMissingToken = false) ?: return
                 val config = buildPostHogConfig(args) ?: return
                 PostHogAndroid.setup(context, config)
             } catch (e: Throwable) {
