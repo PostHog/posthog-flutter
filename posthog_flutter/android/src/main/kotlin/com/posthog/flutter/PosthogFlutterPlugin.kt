@@ -2350,7 +2350,16 @@ class PosthogFlutterPlugin :
 
         internal fun runNativeBeforeSend(event: PostHogEvent): PostHogEvent? {
             val hooks = synchronized(nativeBeforeSend) { nativeBeforeSend.toList() }
-            return hooks.fold<PostHogBeforeSend, PostHogEvent?>(event) { current, hook -> current?.let { hook.run(it) } }
+            var current = event
+            for (hook in hooks) {
+                val result = hook.run(current) ?: return null
+                // copy() and the constructor don't carry options, so keep the previous hook's (as PostHogStateless.runBeforeSend does).
+                if (result !== current && result.options == null) {
+                    result.options = current.options
+                }
+                current = result
+            }
+            return current
         }
 
         @VisibleForTesting

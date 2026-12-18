@@ -428,6 +428,36 @@ internal class PosthogFlutterPluginTest {
     }
 
     @Test
+    fun runNativeBeforeSend_copiedEvent_keepsIncomingOptions() {
+        var seen: Any? = null
+        PosthogFlutterPlugin.addBeforeSend { event -> event.copy(event = "renamed") }
+        PosthogFlutterPlugin.addBeforeSend { event ->
+            seen = event.options?.get("process_person_profile")
+            event
+        }
+        val event = PostHogEvent("custom", "id", properties = mutableMapOf())
+        event.options = mutableMapOf("process_person_profile" to false)
+
+        val result = assertNotNull(PosthogFlutterPlugin.runNativeBeforeSend(event))
+
+        assertEquals(false, seen)
+        assertEquals(false, result.options?.get("process_person_profile"))
+    }
+
+    @Test
+    fun runNativeBeforeSend_copiedEvent_keepsPreviousHookOptions() {
+        PosthogFlutterPlugin.addBeforeSend { event ->
+            event.copy().also { it.options = mutableMapOf("cookieless_mode" to true) }
+        }
+        PosthogFlutterPlugin.addBeforeSend { event -> event.copy(event = "step2") }
+
+        val result = assertNotNull(PosthogFlutterPlugin.runNativeBeforeSend(PostHogEvent("custom", "id", properties = mutableMapOf())))
+
+        assertEquals("step2", result.event)
+        assertEquals(true, result.options?.get("cookieless_mode"))
+    }
+
+    @Test
     fun setup_disableGeoIp_forwardsTrueToNativeConfig() {
         val plugin = PosthogFlutterPlugin()
         attach(plugin, Mockito.mock(BinaryMessenger::class.java))
