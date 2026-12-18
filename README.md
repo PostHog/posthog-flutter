@@ -79,8 +79,11 @@ capture these events when no Flutter engine runs.
   launch may not do. Add `PosthogFlutterPlugin.addBeforeSend` blocks before
   calling `initPlugin()`.
 - **iOS app extensions** that run App Intents don't load Flutter plugins. Set up
-  posthog-ios in the extension with `PostHogSDK.shared.setup(config)`, and set the
-  same `appGroupIdentifier` in the app and the extension.
+  posthog-ios in the extension with `PostHogSDK.shared.setup(config)`. To share
+  identity with the app, set the same `appGroupIdentifier` in both. posthog_flutter
+  doesn't forward `appGroupIdentifier`, so in the app set
+  `com.posthog.posthog.AUTO_INIT` to `false` and call `PostHogSDK.shared.setup(config)`
+  yourself in `application(_:didFinishLaunchingWithOptions:)`.
 
 Dart `Posthog().setup(config)` options don't apply once the native SDK is set up
 this way.
