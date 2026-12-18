@@ -23,8 +23,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/PostHog/posthog-ios",
       "state" : {
-        "revision" : "3309b8150fc532bb10a953045c53951715aa9ee4",
-        "version" : "4.5.8"
+        "revision" : "bc4b266ee154c5ceb619557ac429a9769792a026",
+        "version" : "4.6.0"
       }
     }
   ],
