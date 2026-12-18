@@ -93,6 +93,25 @@ class RunnerTests: XCTestCase {
         XCTAssertNil(PosthogFlutterPlugin.flutterVersionBeforeSend([:]))
     }
 
+    func testSetupBeforeRegistrationSetsUpNativeSdk() {
+        let registered = PosthogFlutterPlugin.instance
+        PosthogFlutterPlugin.instance = nil
+        PostHogSDK.shared.close()
+        defer {
+            PostHogSDK.shared.close()
+            PosthogFlutterPlugin.instance = registered
+        }
+
+        PosthogFlutterPlugin.setupPostHog([
+            "projectToken": "pre-registration-test",
+            "host": "http://127.0.0.1:1",
+            "preloadFeatureFlags": false,
+            "captureApplicationLifecycleEvents": false,
+        ])
+
+        XCTAssertFalse(PostHogSDK.shared.getDistinctId().isEmpty)
+    }
+
     func testCaptureLogMissingBodyReturnsError() {
         let plugin = PosthogFlutterPlugin()
 
