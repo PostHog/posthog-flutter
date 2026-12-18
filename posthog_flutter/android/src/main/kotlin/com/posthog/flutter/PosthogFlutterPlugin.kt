@@ -695,7 +695,11 @@ class PosthogFlutterPlugin :
         }
 
         lastBuiltConfig = config
-        PostHogAndroid.setup(applicationContext, config)
+        // Native ignores a second setup but still reapplies its Android config, which marks a
+        // foreground app as backgrounded, so skip it when early setup or another engine got there first.
+        if (PostHog.distinctId().isEmpty()) {
+            PostHogAndroid.setup(applicationContext, config)
+        }
         // Native ignores setup while an instance is active, so follow the config it actually holds.
         val activeConfig = PostHog.getConfig<PostHogConfig>() as? PostHogAndroidConfig
         if (activeConfig !== postHogConfig) {

@@ -2,11 +2,15 @@ package com.posthog.flutter
 
 import android.os.Bundle
 import android.os.Looper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.posthog.PostHog
 import com.posthog.PostHogBeforeSend
 import com.posthog.PostHogEvent
 import com.posthog.android.PostHogAndroid
 import com.posthog.android.PostHogAndroidConfig
+import com.posthog.logs.PostHogLogSeverity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
@@ -110,6 +114,28 @@ class PostHogFlutterInitializerTest {
 
         assertSame(early, PostHog.getConfig<PostHogAndroidConfig>())
         assertNotSame(early, plugin.lastBuiltConfig)
+    }
+
+    @Test
+    fun engineAttach_inForeground_afterEarlySetup_keepsAppInForeground() {
+        val lifecycle = ProcessLifecycleOwner.get().lifecycle as LifecycleRegistry
+        lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        setMetaData()
+        runInitializer(processName = app.packageName)
+        val appStates = mutableListOf<String?>()
+        assertNotNull(PostHog.getConfig<PostHogAndroidConfig>()).logs.addBeforeSend { record ->
+            appStates.add(record.appState)
+            null
+        }
+        lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        try {
+            attach(PosthogFlutterPlugin())
+            PostHog.captureLog("after-attach", PostHogLogSeverity.INFO)
+
+            assertEquals(listOf<String?>("foreground"), appStates)
+        } finally {
+            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
     }
 
     private fun assertNoSetup(block: () -> Unit) {

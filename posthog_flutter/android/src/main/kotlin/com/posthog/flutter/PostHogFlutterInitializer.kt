@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.Process
 import android.util.Log
 import androidx.startup.Initializer
+import com.posthog.PostHog
 import com.posthog.android.PostHogAndroid
 import com.posthog.android.internal.getApplicationInfo
 
@@ -38,6 +39,9 @@ internal class PostHogFlutterInitializer : Initializer<Unit> {
     internal companion object {
         fun setupFromManifest(context: Context) {
             try {
+                // Already set up (by the app in Application.onCreate): a second PostHogAndroid.setup()
+                // still reapplies its Android config, marking the app as backgrounded.
+                if (PostHog.distinctId().isNotEmpty()) return
                 val token = getApplicationInfo(context).metaData?.getString("com.posthog.posthog.PROJECT_TOKEN")
                 if (token.isNullOrBlank()) return
                 val args = manifestSetupArgs(context) ?: return
