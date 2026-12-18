@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_http/posthog_http.dart';
@@ -21,6 +22,20 @@ typedef _Call = ({
 class _FakePlatform extends PosthogFlutterPlatformInterface {
   final List<_Call> calls = [];
   bool throwOnCapture = false;
+  String distinctId = 'user-123';
+  String? sessionId = 'session-123';
+
+  @override
+  Future<void> setup(PostHogConfig config) async {}
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<String> getDistinctId() async => distinctId;
+
+  @override
+  Future<String?> getSessionId() async => sessionId;
 
   @override
   void captureNetworkRequest({
@@ -1088,6 +1103,66 @@ void main() {
 
       expect(caught, same(closeError));
       expect(errors, isEmpty);
+    });
+  });
+
+  group('tracing headers', () {
+    setUp(() => Posthog().setup(PostHogConfig('test_project_token')
+      ..tracingHeaders = [InternetAddress.loopbackIPv4.address]));
+    tearDown(() => Posthog().close());
+
+    Future<HttpHeaders> received(
+      Future<HttpClientRequest> Function(HttpClient client) open,
+    ) async {
+      late HttpHeaders headers;
+      handler = (request) async {
+        headers = request.headers;
+        await request.response.close();
+      };
+      await withHook(() => send(open));
+      return headers;
+    }
+
+    test('are added to a request to a listed host', () async {
+      final headers = await received((client) => client.getUrl(url('/a')));
+
+      expect(headers['x-posthog-distinct-id'], ['user-123']);
+      expect(headers['x-posthog-session-id'], ['session-123']);
+      expect(platform.calls, hasLength(1));
+    });
+
+    test('are added to a request opened with host, port and path', () async {
+      final headers = await received(
+        (client) => client.get(server.address.host, server.port, '/a'),
+      );
+
+      expect(headers['x-posthog-distinct-id'], ['user-123']);
+    });
+
+    test('are not added to a request to an unlisted host', () async {
+      await Posthog().setup(PostHogConfig('test_project_token')
+        ..tracingHeaders = ['example.com']);
+
+      final headers = await received((client) => client.getUrl(url('/a')));
+
+      expect(headers['x-posthog-distinct-id'], isNull);
+      expect(headers['x-posthog-session-id'], isNull);
+    });
+
+    test('are added to a package:http default client request', () async {
+      late HttpHeaders headers;
+      handler = (request) async {
+        headers = request.headers;
+        await request.response.close();
+      };
+      await withHook(() async {
+        final client = http.Client();
+        await client
+            .get(url('/a'), headers: {'X-PostHog-Distinct-Id': 'stale'});
+        client.close();
+      });
+
+      expect(headers['x-posthog-distinct-id'], ['user-123']);
     });
   });
 }

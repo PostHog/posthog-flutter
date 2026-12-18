@@ -221,6 +221,25 @@ class PostHogConfig {
   /// set `$geoip_disable: true` on events in its `before_send` instead.
   var disableGeoIp = false;
 
+  /// Hostnames whose requests get PostHog tracing headers, so your backend can
+  /// tie its own events and logs to the user and session that sent them.
+  ///
+  /// Matching requests get `X-POSTHOG-DISTINCT-ID`, plus `X-POSTHOG-SESSION-ID`
+  /// when a session is active. Existing values are replaced.
+  ///
+  /// - List bare hostnames, like `api.example.com`. Matching is exact and
+  ///   ignores case, with no subdomain wildcards.
+  /// - Only `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` add the
+  ///   headers. For other HTTP clients, use [Posthog.getTracingHeaders].
+  /// - Needs PostHog set up from Dart with [Posthog.setup].
+  /// - No headers are sent when the distinct ID has characters outside
+  ///   printable ASCII.
+  /// - On web, the backend's CORS config must allow these headers, or the
+  ///   browser blocks cross-origin requests.
+  ///
+  /// Defaults to `null`, which sends no tracing headers.
+  List<String>? tracingHeaders;
+
   /// Controls how request bodies are compressed before being sent to PostHog.
   ///
   /// Set this to [PostHogCompression.none] when something between the app and

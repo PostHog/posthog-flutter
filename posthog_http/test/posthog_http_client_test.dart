@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_http/posthog_http.dart';
@@ -19,6 +20,20 @@ typedef _Call = ({
 class _FakePlatform extends PosthogFlutterPlatformInterface {
   final List<_Call> calls = [];
   bool throwOnCapture = false;
+  String distinctId = 'user-123';
+  String? sessionId = 'session-123';
+
+  @override
+  Future<void> setup(PostHogConfig config) async {}
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<String> getDistinctId() async => distinctId;
+
+  @override
+  Future<String?> getSessionId() async => sessionId;
 
   @override
   void captureNetworkRequest({
@@ -272,5 +287,50 @@ void main() {
     PostHogHttpClient(inner: inner).close();
 
     expect(inner.closed, isTrue);
+  });
+
+  group('tracing headers', () {
+    setUp(() => Posthog().setup(
+        PostHogConfig('test_project_token')..tracingHeaders = ['example.com']));
+    tearDown(() => Posthog().close());
+
+    PostHogHttpClient capturing(List<Map<String, String>> seen) =>
+        PostHogHttpClient(
+          inner: MockClient((request) async {
+            final lower = {
+              for (final e in request.headers.entries)
+                e.key.toLowerCase(): e.value,
+            };
+            expect(lower, hasLength(request.headers.length));
+            seen.add(lower);
+            return http.Response('ok', 200);
+          }),
+        );
+
+    test('are added to a request to a listed host', () async {
+      final seen = <Map<String, String>>[];
+      await capturing(seen).get(Uri.parse('https://example.com/a'));
+
+      expect(seen.single, containsPair('x-posthog-distinct-id', 'user-123'));
+      expect(seen.single, containsPair('x-posthog-session-id', 'session-123'));
+      expect(platform.calls, hasLength(1));
+    });
+
+    test('are not added to a request to an unlisted host', () async {
+      final seen = <Map<String, String>>[];
+      await capturing(seen).get(Uri.parse('https://other.example/a'));
+
+      expect(seen.single.keys, isNot(contains(startsWith('x-posthog-'))));
+    });
+
+    test('replace a stale value set with other casing', () async {
+      final seen = <Map<String, String>>[];
+      await capturing(seen).get(
+        Uri.parse('https://example.com/a'),
+        headers: {'x-PostHog-Distinct-Id': 'stale'},
+      );
+
+      expect(seen.single, containsPair('x-posthog-distinct-id', 'user-123'));
+    });
   });
 }

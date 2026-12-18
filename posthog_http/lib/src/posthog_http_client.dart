@@ -5,6 +5,9 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 ///
 /// Wraps [inner], or a new [http.Client] when [inner] is null. The recorded
 /// duration ends when the response headers arrive.
+///
+/// Requests to the hosts in [PostHogConfig.tracingHeaders] also get PostHog
+/// tracing headers.
 class PostHogHttpClient extends http.BaseClient {
   PostHogHttpClient({http.Client? inner}) : _inner = inner ?? http.Client();
 
@@ -12,6 +15,11 @@ class PostHogHttpClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    // The header map ignores case, so this replaces stale tracing headers.
+    // A request with read-only headers is sent without them.
+    try {
+      request.headers.addAll(await Posthog().getTracingHeaders(request.url));
+    } catch (_) {}
     final startTime = DateTime.now();
     final stopwatch = Stopwatch()..start();
     final http.StreamedResponse response;
