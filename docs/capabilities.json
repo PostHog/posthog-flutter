@@ -14,6 +14,7 @@
   "Posthog.getFeatureFlag": "get-feature-flag",
   "Posthog.getFeatureFlagResult": "get-feature-flag-result",
   "Posthog.getSessionId": "get-session-id",
+  "Posthog.getTracingHeaders": "tracing-headers",
   "Posthog.group": "group",
   "Posthog.identify": "identify",
   "Posthog.isFeatureEnabled": "is-feature-enabled",

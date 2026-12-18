@@ -14,6 +14,9 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 /// response headers arrive, and the transfer size when the content lengths
 /// are known.
 ///
+/// Requests to the hosts in [PostHogConfig.tracingHeaders] also get PostHog
+/// tracing headers.
+///
 /// Limits:
 /// * Does nothing on web.
 /// * Does not see requests made by native code, nor clients that do not use
@@ -92,8 +95,15 @@ class _RecordingHttpClient implements HttpClient {
       sample.record(_failedOpen(method, url));
       rethrow;
     }
+    // Runs during the connect, so it adds nothing to the recorded duration.
+    // After open() succeeds, url() can't throw.
+    final tracingHeaders = Posthog().getTracingHeaders(url());
     return opened.then(
-      (request) => _RecordingHttpClientRequest(request, sample),
+      (request) async => _RecordingHttpClientRequest(
+        request,
+        sample,
+        await tracingHeaders,
+      ),
       onError: (Object error, StackTrace stackTrace) {
         sample.record(_failedOpen(method, url));
         Error.throwWithStackTrace(error, stackTrace);
@@ -337,10 +347,22 @@ class _Sample {
 }
 
 class _RecordingHttpClientRequest implements HttpClientRequest {
-  _RecordingHttpClientRequest(this._inner, this._sample);
+  _RecordingHttpClientRequest(this._inner, this._sample, this._tracingHeaders);
 
   final HttpClientRequest _inner;
   final _Sample _sample;
+  Map<String, String>? _tracingHeaders;
+
+  // Applied on first write, so they also replace headers the app set after
+  // open().
+  void _setTracingHeaders() {
+    final headers = _tracingHeaders;
+    if (headers == null) return;
+    _tracingHeaders = null;
+    try {
+      headers.forEach(_inner.headers.set);
+    } catch (_) {}
+  }
 
   Future<HttpClientResponse>? _source;
   Future<HttpClientResponse>? _observed;
@@ -393,7 +415,10 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   }
 
   @override
-  Future<HttpClientResponse> close() => _observe(_inner.close());
+  Future<HttpClientResponse> close() {
+    _setTracingHeaders();
+    return _observe(_inner.close());
+  }
 
   @override
   Future<HttpClientResponse> get done => _observe(_inner.done);
@@ -456,29 +481,48 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   set encoding(Encoding value) => _inner.encoding = value;
 
   @override
-  void add(List<int> data) => _inner.add(data);
+  void add(List<int> data) {
+    _setTracingHeaders();
+    _inner.add(data);
+  }
 
   @override
   void addError(Object error, [StackTrace? stackTrace]) =>
       _inner.addError(error, stackTrace);
 
   @override
-  Future<Object?> addStream(Stream<List<int>> stream) =>
-      _recordFailure(_inner.addStream(stream));
+  Future<Object?> addStream(Stream<List<int>> stream) {
+    _setTracingHeaders();
+    return _recordFailure(_inner.addStream(stream));
+  }
 
   @override
-  Future<Object?> flush() => _recordFailure(_inner.flush());
+  Future<Object?> flush() {
+    _setTracingHeaders();
+    return _recordFailure(_inner.flush());
+  }
 
   @override
-  void write(Object? object) => _inner.write(object);
+  void write(Object? object) {
+    _setTracingHeaders();
+    _inner.write(object);
+  }
 
   @override
-  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
-      _inner.writeAll(objects, separator);
+  void writeAll(Iterable<Object?> objects, [String separator = '']) {
+    _setTracingHeaders();
+    _inner.writeAll(objects, separator);
+  }
 
   @override
-  void writeln([Object? object = '']) => _inner.writeln(object);
+  void writeln([Object? object = '']) {
+    _setTracingHeaders();
+    _inner.writeln(object);
+  }
 
   @override
-  void writeCharCode(int charCode) => _inner.writeCharCode(charCode);
+  void writeCharCode(int charCode) {
+    _setTracingHeaders();
+    _inner.writeCharCode(charCode);
+  }
 }

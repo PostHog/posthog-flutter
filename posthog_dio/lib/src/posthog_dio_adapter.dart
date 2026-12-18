@@ -21,6 +21,9 @@ extension PostHogDio on Dio {
   /// Android and iOS only. On other platforms nothing is recorded, but the
   /// adapter is still wrapped. Session replay and the "Capture network requests"
   /// setting of your project must be enabled.
+  ///
+  /// On every platform, requests to the hosts in
+  /// [PostHogConfig.tracingHeaders] also get PostHog tracing headers.
   void addPostHog() {
     final adapter = httpClientAdapter;
     if (adapter is _PostHogAdapter) return;
@@ -39,6 +42,8 @@ class _PostHogAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    // Dio's header map ignores case, so this replaces stale tracing headers.
+    options.headers.addAll(await Posthog().getTracingHeaders(options.uri));
     final pending = _PendingRecord(options);
     _recordOnCancel(cancelFuture, pending);
     final ResponseBody response;

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_dio/posthog_dio.dart';
@@ -20,6 +21,20 @@ typedef _Call = ({
 class _FakePlatform extends PosthogFlutterPlatformInterface {
   final List<_Call> calls = [];
   bool throwOnCapture = false;
+  String distinctId = 'user-123';
+  String? sessionId = 'session-123';
+
+  @override
+  Future<void> setup(PostHogConfig config) async {}
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<String> getDistinctId() async => distinctId;
+
+  @override
+  Future<String?> getSessionId() async => sessionId;
 
   @override
   void captureNetworkRequest({
@@ -61,6 +76,7 @@ class _FakeAdapter implements HttpClientAdapter {
   final ResponseBody? body;
   final bool neverComplete;
   int fetches = 0;
+  final List<Map<String, Object?>> headersSeen = [];
   bool? closedWithForce;
 
   @override
@@ -70,6 +86,7 @@ class _FakeAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     final index = fetches++;
+    headersSeen.add(_lowerKeys(options.headers));
     if (neverComplete) return Completer<ResponseBody>().future;
     final wait = delay;
     if (wait != null) await Future<void>.delayed(wait);
@@ -85,6 +102,15 @@ class _FakeAdapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) => closedWithForce = force;
+}
+
+// Fails on a header sent twice under different casings.
+Map<String, Object?> _lowerKeys(Map<String, Object?> headers) {
+  final lower = {
+    for (final e in headers.entries) e.key.toLowerCase(): e.value,
+  };
+  expect(lower, hasLength(headers.length), reason: 'duplicate header');
+  return lower;
 }
 
 Future<void> _settle() => Future<void>.delayed(Duration.zero);
@@ -554,6 +580,53 @@ void main() {
 
     test('is null when no content-length is known', () async {
       expect(await transferSize(), isNull);
+    });
+  });
+
+  group('tracing headers', () {
+    setUp(() => Posthog().setup(
+        PostHogConfig('test_project_token')..tracingHeaders = ['example.com']));
+    tearDown(() => Posthog().close());
+
+    test('are added to a request to a listed host', () async {
+      final adapter = _FakeAdapter();
+      await newDio(adapter).get<Object?>('https://example.com/a');
+
+      expect(adapter.headersSeen.single,
+          containsPair('x-posthog-distinct-id', 'user-123'));
+      expect(adapter.headersSeen.single,
+          containsPair('x-posthog-session-id', 'session-123'));
+      expect(platform.calls, hasLength(1));
+    });
+
+    test('are not added to a request to an unlisted host', () async {
+      final adapter = _FakeAdapter();
+      await newDio(adapter).get<Object?>('https://api.example.com/a');
+
+      expect(adapter.headersSeen.single.keys,
+          isNot(contains(startsWith('x-posthog-'))));
+    });
+
+    test('replace a stale value set with other casing', () async {
+      final adapter = _FakeAdapter();
+      await newDio(adapter).get<Object?>(
+        'https://example.com/a',
+        options: Options(headers: {'x-PostHog-Distinct-Id': 'stale'}),
+      );
+
+      expect(adapter.headersSeen.single,
+          containsPair('x-posthog-distinct-id', 'user-123'));
+    });
+
+    test('are read for each request', () async {
+      final adapter = _FakeAdapter();
+      final dio = newDio(adapter);
+      await dio.get<Object?>('https://example.com/a');
+      platform.distinctId = 'user-456';
+      await dio.get<Object?>('https://example.com/a');
+
+      expect(adapter.headersSeen.last,
+          containsPair('x-posthog-distinct-id', 'user-456'));
     });
   });
 }

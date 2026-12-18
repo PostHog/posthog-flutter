@@ -1324,6 +1324,42 @@ class Posthog {
   /// session ID.
   Future<String?> getSessionId() => _posthog.getSessionId();
 
+  /// Returns the PostHog tracing headers for a request to [url], or an empty
+  /// map when its host isn't in [PostHogConfig.tracingHeaders].
+  ///
+  /// `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
+  /// you. With any other HTTP client, call it for each request and set the
+  /// returned headers, replacing existing values. Never throws.
+  Future<Map<String, String>> getTracingHeaders(Uri url) async {
+    try {
+      final hosts = _config?.tracingHeaders ?? const <String>[];
+      final host = url.host.toLowerCase();
+      if (host.isEmpty ||
+          !hosts.any((entry) => entry.trim().toLowerCase() == host)) {
+        return const {};
+      }
+      final (distinctId, sessionId) =
+          await (getDistinctId(), getSessionId()).wait;
+      // Sending the session ID alone would hide the person from the backend,
+      // so send neither.
+      if (!_isHeaderValue(distinctId)) return const {};
+      return {
+        if (distinctId.isNotEmpty) 'X-POSTHOG-DISTINCT-ID': distinctId,
+        if (sessionId != null &&
+            sessionId.isNotEmpty &&
+            _isHeaderValue(sessionId))
+          'X-POSTHOG-SESSION-ID': sessionId,
+      };
+    } catch (e) {
+      printIfDebug('Exception on getTracingHeaders: $e');
+      return const {};
+    }
+  }
+
+  // dart:io throws on header values with control or non-ASCII characters.
+  static bool _isHeaderValue(String value) =>
+      value.codeUnits.every((unit) => unit >= 0x20 && unit <= 0x7E);
+
   /// Starts session recording.
   ///
   /// This method will have no effect if PostHog is not enabled, or if session

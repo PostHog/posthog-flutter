@@ -3020,6 +3020,17 @@
                         "isReadable": true,
                         "isStatic": false,
                         "isWriteable": true,
+                        "name": "tracingHeaders",
+                        "relativePath": "lib/src/posthog_config.dart",
+                        "typeName": "List<String>?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
                         "name": "compression",
                         "relativePath": "lib/src/posthog_config.dart",
                         "typeName": "PostHogCompression"
@@ -5872,6 +5883,28 @@
                         "parameters": [],
                         "relativePath": "lib/src/posthog.dart",
                         "returnTypeName": "Future<String?>",
+                        "type": "method",
+                        "typeParameterNames": []
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "getTracingHeaders",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": false,
+                                "isRequired": true,
+                                "name": "url",
+                                "relativePath": "lib/src/posthog.dart",
+                                "typeName": "Uri"
+                            }
+                        ],
+                        "relativePath": "lib/src/posthog.dart",
+                        "returnTypeName": "Future<Map<String, String>>",
                         "type": "method",
                         "typeParameterNames": []
                     },
