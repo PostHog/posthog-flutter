@@ -130,7 +130,7 @@ jobs:
             ./scripts/bump-version.sh "$version" "$name"
           done <<< "$ROWS"
 
-      # An adapter constraint that core's new version doesn't satisfy fails here, before anything is committed or tagged.
+      # An adapter that doesn't pin core's new version fails here, before anything is committed or tagged.
       - name: Check that the workspace resolves
         run: flutter pub get
 

@@ -15,7 +15,7 @@ importers:
   posthog_dio:
     dependencies:
       posthog_flutter:
-        specifier: workspace:^
+        specifier: workspace:*
         version: link:../posthog_flutter
 
   posthog_flutter: {}
@@ -23,7 +23,7 @@ importers:
   posthog_http:
     dependencies:
       posthog_flutter:
-        specifier: workspace:^
+        specifier: workspace:*
         version: link:../posthog_flutter
 
 packages:

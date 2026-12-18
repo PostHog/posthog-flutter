@@ -4,6 +4,6 @@
   "private": true,
   "description": "PostHog http client - version tracking for changesets",
   "dependencies": {
-    "posthog_flutter": "workspace:^"
+    "posthog_flutter": "workspace:*"
   }
 }

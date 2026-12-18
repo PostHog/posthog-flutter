@@ -197,14 +197,22 @@ test('publish-pub-dev.yml has a tag trigger for every workspace package', () => 
     assert.deepEqual(missingTagTriggers(workflow, workspacePackages(root)), []);
 });
 
-test('every adapter depends on core as workspace:^ in package.json and as a caret in pubspec.yaml', () => {
+function pinFor(coreVersion) {
+    const [major, minor, patch] = coreVersion.split('.').map(Number);
+    return `'>=${coreVersion} <${major}.${minor}.${patch + 1}'`;
+}
+
+test('every adapter depends on core as workspace:* in package.json and pins the current core in pubspec.yaml', () => {
     const root = join(__dirname, '..');
+    const coreVersion = readFileSync(join(root, 'posthog_flutter', 'pubspec.yaml'), 'utf8').match(/^version: (\d+\.\d+\.\d+)$/m)?.[1];
+    assert.ok(coreVersion, 'core pubspec version is X.Y.Z');
     const adapters = workspacePackages(root).filter(p => p.name !== 'posthog_flutter');
     assert.ok(adapters.length > 0);
     for (const { name } of adapters) {
         const manifest = JSON.parse(readFileSync(join(root, name, 'package.json'), 'utf8'));
-        assert.equal(manifest.dependencies?.posthog_flutter, 'workspace:^', name);
-        assert.match(readFileSync(join(root, name, 'pubspec.yaml'), 'utf8'), /^  posthog_flutter: \^\d+\.\d+\.\d+/m, name);
+        assert.equal(manifest.dependencies?.posthog_flutter, 'workspace:*', name);
+        const constraint = readFileSync(join(root, name, 'pubspec.yaml'), 'utf8').match(/^  posthog_flutter: (.*)$/m)?.[1];
+        assert.equal(constraint, pinFor(coreVersion), name);
     }
 });
 
@@ -219,7 +227,7 @@ test('adapter API snapshots hold no core version, so a release does not change t
 
 const bumpScript = join(__dirname, 'bump-version.sh');
 
-function makeBumpRepo({ coreVersion, adapterDependency = '  posthog_flutter: ^6.5.0\n' }) {
+function makeBumpRepo({ coreVersion, adapterDependency = "  posthog_flutter: '>=6.5.0 <6.5.1'\n" }) {
     const root = mkdtempSync(join(tmpdir(), 'bump-version-'));
     mkdirSync(join(root, 'scripts'));
     copyFileSync(bumpScript, join(root, 'scripts', 'bump-version.sh'));
@@ -247,20 +255,30 @@ function withBumpRepo(options, fn) {
     }
 }
 
-test('bump-version.sh sets an adapter to its version and a caret on the core version', () => {
+test('bump-version.sh sets an adapter to its version and pins the core version', () => {
     withBumpRepo({ coreVersion: '6.6.0' }, root => {
         assert.equal(bump(root, '0.2.0', 'posthog_dio').status, 0);
         const pubspec = readFileSync(join(root, 'posthog_dio', 'pubspec.yaml'), 'utf8');
         assert.match(pubspec, /^version: 0\.2\.0$/m);
-        assert.match(pubspec, /^  posthog_flutter: \^6\.6\.0$/m);
+        assert.match(pubspec, /^  posthog_flutter: '>=6\.6\.0 <6\.6\.1'$/m);
         assert.match(pubspec, /^  dio: \^5\.2\.0$/m);
     });
 });
 
-test('bump-version.sh keeps a prerelease core version in the adapter constraint', () => {
+test('bump-version.sh rolls the pin upper bound over to the next patch', () => {
+    withBumpRepo({ coreVersion: '6.5.9' }, root => {
+        assert.equal(bump(root, '0.1.1', 'posthog_dio').status, 0);
+        assert.match(readFileSync(join(root, 'posthog_dio', 'pubspec.yaml'), 'utf8'), /^  posthog_flutter: '>=6\.5\.9 <6\.5\.10'$/m);
+    });
+});
+
+test('bump-version.sh rejects a core version that is not X.Y.Z and leaves the adapter alone', () => {
     withBumpRepo({ coreVersion: '6.6.0-alpha.0' }, root => {
-        assert.equal(bump(root, '0.2.0-alpha.0', 'posthog_dio').status, 0);
-        assert.match(readFileSync(join(root, 'posthog_dio', 'pubspec.yaml'), 'utf8'), /^  posthog_flutter: \^6\.6\.0-alpha\.0$/m);
+        const before = readFileSync(join(root, 'posthog_dio', 'pubspec.yaml'), 'utf8');
+        const result = bump(root, '0.2.0', 'posthog_dio');
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /is not X\.Y\.Z/);
+        assert.equal(readFileSync(join(root, 'posthog_dio', 'pubspec.yaml'), 'utf8'), before);
     });
 });
 
