@@ -2338,7 +2338,9 @@ class PosthogFlutterPlugin :
          * are added by default.
          *
          * Hooks apply to every event sent after they're added, including when the SDK
-         * is already set up.
+         * is already set up. Add them in `Application.onCreate` to also see events sent
+         * at process start, such as `Application Installed` and `Application Updated`,
+         * and events from background starts.
          *
          * ```kotlin
          * // MainApplication.onCreate

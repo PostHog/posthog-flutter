@@ -20,7 +20,7 @@ import com.posthog.android.internal.getApplicationInfo
  * Runs only in the main process, and only when `com.posthog.posthog.AUTO_INIT` is on and
  * `com.posthog.posthog.PROJECT_TOKEN` is set. Setup runs right after `Application.onCreate` and
  * before any queued component (service, receiver, App Function) is created. The plugin's own setup
- * at engine attach is then ignored natively and adopts this config.
+ * at engine attach then skips the native call and adopts this config.
  */
 internal class PostHogFlutterInitializer : Initializer<Unit> {
     override fun create(context: Context) {
