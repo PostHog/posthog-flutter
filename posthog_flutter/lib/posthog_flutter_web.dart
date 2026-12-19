@@ -704,6 +704,9 @@ class PosthogFlutterWeb extends PosthogFlutterPlatformInterface {
   }
 
   @override
+  bool sendsTracingHeaders(Uri url) => webSendsTracingHeaders(url);
+
+  @override
   Future<void> openUrl(String url) async {
     // Not supported on web
   }

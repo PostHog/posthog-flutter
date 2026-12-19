@@ -238,6 +238,42 @@ class RunnerTests: XCTestCase {
         XCTAssertFalse(PosthogFlutterPlugin().networkCaptureGate())
     }
 
+    func testGetTracingIdsReportsOptedOutBeforeSetupAndAfterClose() {
+        PostHogSDK.shared.close()
+        let plugin = PosthogFlutterPlugin()
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, true)
+
+        _ = startCapturingSnapshots()
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, false)
+
+        PostHogSDK.shared.close()
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, true)
+    }
+
+    func testGetTracingIdsFollowsOptOutAndOptIn() {
+        _ = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+        let plugin = PosthogFlutterPlugin()
+
+        let optedIn = tracingIds(plugin)
+        XCTAssertEqual(optedIn["optedOut"] as? Bool, false)
+        XCTAssertFalse((optedIn["distinctId"] as? String ?? "").isEmpty)
+
+        plugin.handle(FlutterMethodCall(methodName: "disable", arguments: nil)) { _ in }
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, true)
+
+        plugin.handle(FlutterMethodCall(methodName: "enable", arguments: nil)) { _ in }
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, false)
+    }
+
+    private func tracingIds(_ plugin: PosthogFlutterPlugin) -> [String: Any] {
+        var ids: [String: Any] = [:]
+        plugin.handle(FlutterMethodCall(methodName: "getTracingIds", arguments: nil)) { value in
+            ids = value as? [String: Any] ?? [:]
+        }
+        return ids
+    }
+
     private final class CapturedEvents {
         var events: [PostHogEvent] = []
     }

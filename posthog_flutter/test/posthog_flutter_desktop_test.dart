@@ -98,6 +98,7 @@ void main() {
           platform.getFeatureFlagResult(key: 'flag'),
       'getAllFeatureFlags': (platform) => platform.getAllFeatureFlags(),
       'getSessionId': (platform) => platform.getSessionId(),
+      'getTracingIds': (platform) => platform.getTracingIds(),
     };
 
     for (final entry in nullReadsByName.entries) {
@@ -2477,6 +2478,20 @@ void main() {
       await platform.close();
 
       expect(await platform.isOptOut(), isTrue);
+    });
+
+    test('getTracingIds returns the IDs only while opted in', () async {
+      final server = await LocalPostHogServer.start();
+      final platform = await setUpPlatform(configFor(server));
+
+      await platform.optOut();
+      expect(await platform.getTracingIds(), isNull);
+
+      await platform.optIn();
+      expect(await platform.getTracingIds(), (
+        distinctId: await platform.getDistinctId(),
+        sessionId: await platform.getSessionId(),
+      ));
     });
 
     test('calls after close are ignored with a debug warning', () async {
