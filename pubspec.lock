@@ -262,10 +262,10 @@ packages:
     dependency: transitive
     description:
       name: google_maps_flutter
-      sha256: "5242ad4688b15470914121188740f2b54fb46be8addb7289b1a877d9e5e99ee8"
+      sha256: a6778cd1024e90a18213d81454ad4dd60f5c28d9f062d965c62debce51f360cb
       url: "https://pub.dev"
     source: hosted
-    version: "2.20.0"
+    version: "2.20.1"
   google_maps_flutter_android:
     dependency: transitive
     description:
