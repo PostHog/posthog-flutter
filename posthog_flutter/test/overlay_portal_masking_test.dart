@@ -266,6 +266,50 @@ void main() {
     expect(maskRects().where((rect) => rect.overlaps(field)), isNotEmpty);
   });
 
+  final unpaintedMaterialHosts = <String, Widget Function(Widget)>{
+    'a list item in the cache extent': (item) =>
+        listWith(Material(child: item)),
+    'an Offstage': (item) => Offstage(child: Material(child: item)),
+  };
+
+  for (final MapEntry(key: host, value: wrap)
+      in unpaintedMaterialHosts.entries) {
+    testWidgets(
+        'does not mask Ink.image in the overlay of a portal that paints on a '
+        'Material in $host', (tester) async {
+      await setup();
+      await pumpTree(tester, wrap(withOverlay(inkImage())));
+
+      expect(find.byKey(overlayKey, skipOffstage: false), findsOneWidget);
+      expect(await imagePixels(tester), isEmpty);
+      expect(maskRects(), isEmpty);
+    });
+  }
+
+  testWidgets(
+      'masks an Image next to Ink.image that paints on an offstage Material',
+      (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      Offstage(
+        child: Material(
+          child: withOverlay(
+            Column(
+              children: [
+                inkImage(),
+                Image(image: provider, width: 80, height: 60),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(maskRects(), hasLength(1));
+    await expectEveryImagePixelMasked(tester);
+  });
+
   testWidgets(
       'does not mask the overlay of a hidden portal in the cache extent',
       (tester) async {

@@ -14,6 +14,10 @@ class WidgetElementsDecipher {
   late ElementData _rootElementData;
   final Set<RenderObject> _paintedMaterials = Set.identity();
 
+  /// Materials the walk found offstage. Ink in an overlay that sits under one
+  /// still paints on it, so it never shows, even when the overlay does.
+  final Set<RenderObject> _unpaintedMaterials = Set.identity();
+
   final Set<RenderObject> _rootTheaters = Set.identity();
 
   /// Overlay children that onstage overlays paint and the walk has not
@@ -48,6 +52,7 @@ class WidgetElementsDecipher {
       _parseAllElements(_rootElementData, rootElement);
     } finally {
       _paintedMaterials.clear();
+      _unpaintedMaterials.clear();
       _rootTheaters.clear();
       _unparsedOverlayChildren.clear();
     }
@@ -66,6 +71,7 @@ class WidgetElementsDecipher {
       element,
       unmask: unmaskSubtree,
       sensitiveText: sensitiveSubtree,
+      unpaintedMaterials: _unpaintedMaterials,
     );
 
     if (element is RenderObjectElement) {
@@ -157,6 +163,10 @@ class WidgetElementsDecipher {
     var findsInk = findInk && !unmaskSubtree;
     if (element is RenderObjectElement) {
       final renderObject = element.renderObject;
+      if (renderObject is MaterialInkController &&
+          !_paintedMaterials.contains(renderObject)) {
+        _unpaintedMaterials.add(renderObject);
+      }
       // Ink below a Material paints on it, and an offstage Material never
       // paints, so stop looking for ink here.
       if (renderObject is MaterialInkController ||
