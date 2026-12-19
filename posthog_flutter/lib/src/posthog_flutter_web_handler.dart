@@ -330,6 +330,28 @@ String? currentWebDistinctId() =>
 bool currentWebUserIdentified() =>
     posthog?.get_property(r'$user_state'.toJS)?.dartify() == 'identified';
 
+/// Whether posthog-js's own option covers [url]. It patches XMLHttpRequest,
+/// whose `setRequestHeader` appends, so adding the headers here too would send
+/// each ID twice.
+///
+/// Matches hosts the way posthog-js does: exact entries, or every host for any
+/// other truthy value.
+bool webSendsTracingHeaders(Uri url) {
+  try {
+    final config = posthog?.config;
+    final hostnames = config?.getProperty<JSAny?>('tracing_headers'.toJS) ??
+        config?.getProperty<JSAny?>('addTracingHeaders'.toJS) ??
+        config?.getProperty<JSAny?>('__add_tracing_headers'.toJS);
+    if (!hostnames.isA<JSArray>()) return hostnames.isTruthy.toDart;
+    final hostname = web.URL(url.toString(), web.window.location.href).hostname;
+    return (hostnames as JSObject)
+        .callMethod<JSBoolean>('includes'.toJS, hostname.toJS)
+        .toDart;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// posthog-js capture options carrying `$set` and `$set_once`.
 /// See: https://github.com/PostHog/posthog-js/blob/main/packages/types/src/capture.ts
 Map<String, Object> _personCaptureOptions(Map args) {

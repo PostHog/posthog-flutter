@@ -234,6 +234,11 @@ class PostHogConfig {
   /// - Needs PostHog set up from Dart with [Posthog.setup].
   /// - No headers are sent when the distinct ID has characters outside
   ///   printable ASCII.
+  /// - No headers are sent while the user is opted out.
+  /// - If the IDs aren't read within 100 ms, the request is sent without
+  ///   headers.
+  /// - On web, hosts that posthog-js's own `tracing_headers` option covers are
+  ///   left to posthog-js, and the limits above don't apply to them.
   /// - On web, the backend's CORS config must allow these headers, or the
   ///   browser blocks cross-origin requests.
   ///

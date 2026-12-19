@@ -8,6 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posthog_flutter/posthog_flutter_web.dart';
 import 'package:posthog_flutter/src/feature_flag_result.dart';
+import 'package:posthog_flutter/src/posthog.dart';
+import 'package:posthog_flutter/src/posthog_config.dart';
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_flutter/src/posthog_flutter_web_handler.dart';
 
 // Browser-only: handleWebMethodCall talks to the posthog-js instance on
@@ -530,6 +533,169 @@ void main() {
 
       expect(await PosthogFlutterWeb().getAllFeatureFlags(), isNull);
     });
+  });
+
+  group('PosthogFlutterWeb tracing headers', () {
+    const host = 'api.example.com';
+    const url = 'https://api.example.com/a';
+
+    void installFake({Map<String, Object?>? config, bool optedOut = false}) {
+      final fake = JSObject()
+        ..setProperty('get_distinct_id'.toJS, (() => 'user-1'.toJS).toJS)
+        ..setProperty('get_session_id'.toJS, (() => 'session-1'.toJS).toJS)
+        ..setProperty(
+            'has_opted_out_capturing'.toJS, (() => optedOut.toJS).toJS);
+      if (config != null) fake.setProperty('config'.toJS, config.jsify());
+      globalContext.setProperty('posthog'.toJS, fake);
+    }
+
+    for (final (name, config, requestUrl, expected)
+        in <(String, Map<String, Object?>?, String, bool)>[
+      ('no option', {}, url, false),
+      ('a config that has not loaded', null, url, false),
+      (
+        'tracing_headers with the host',
+        {
+          'tracing_headers': [host]
+        },
+        url,
+        true
+      ),
+      (
+        'tracing_headers with another host',
+        {
+          'tracing_headers': ['other.example']
+        },
+        url,
+        false
+      ),
+      (
+        'an empty tracing_headers over an alias',
+        {
+          'tracing_headers': <String>[],
+          'addTracingHeaders': [host]
+        },
+        url,
+        false
+      ),
+      (
+        'a false tracing_headers over an alias',
+        {
+          'tracing_headers': false,
+          'addTracingHeaders': [host]
+        },
+        url,
+        false
+      ),
+      (
+        'a null tracing_headers before an alias',
+        {
+          'tracing_headers': null,
+          'addTracingHeaders': [host]
+        },
+        url,
+        true
+      ),
+      (
+        'addTracingHeaders',
+        {
+          'addTracingHeaders': [host]
+        },
+        url,
+        true
+      ),
+      (
+        '__add_tracing_headers',
+        {
+          '__add_tracing_headers': [host]
+        },
+        url,
+        true
+      ),
+      ('a legacy true', {'__add_tracing_headers': true}, url, true),
+      (
+        'an entry in another case',
+        {
+          'tracing_headers': ['API.example.com']
+        },
+        url,
+        false
+      ),
+      (
+        'an IPv6 host',
+        {
+          'tracing_headers': ['[::1]']
+        },
+        'http://[::1]:8080/a',
+        true
+      ),
+      (
+        'an internationalized host',
+        {
+          'tracing_headers': ['xn--mnchen-3ya.example']
+        },
+        'https://münchen.example/a',
+        true
+      ),
+      (
+        'a URL without a scheme',
+        {
+          'tracing_headers': [host]
+        },
+        '//api.example.com/a',
+        true
+      ),
+      (
+        'a URL the browser cannot parse',
+        {
+          'tracing_headers': [host]
+        },
+        'https://256.256.256.256/',
+        false
+      ),
+    ]) {
+      test('posthog-js sends them with $name: $expected', () {
+        installFake(config: config);
+
+        expect(PosthogFlutterWeb().sendsTracingHeaders(Uri.parse(requestUrl)),
+            expected);
+      });
+    }
+
+    test('posthog-js does not send them when it is missing', () {
+      globalContext.delete('posthog'.toJS);
+
+      expect(PosthogFlutterWeb().sendsTracingHeaders(Uri.parse(url)), isFalse);
+    });
+
+    for (final (name, config, optedOut, expected)
+        in <(String, Map<String, Object?>, bool, Map<String, String>)>[
+      (
+        'adds them when posthog-js does not',
+        {},
+        false,
+        {'X-POSTHOG-DISTINCT-ID': 'user-1', 'X-POSTHOG-SESSION-ID': 'session-1'}
+      ),
+      (
+        'leaves them to posthog-js when it covers the host',
+        {
+          'tracing_headers': [host]
+        },
+        false,
+        {}
+      ),
+      ('adds none while opted out', {}, true, {}),
+    ]) {
+      test('getTracingHeaders $name', () async {
+        installFake(config: config, optedOut: optedOut);
+        PosthogFlutterPlatformInterface.instance = PosthogFlutterWeb();
+        addTearDown(Posthog().close);
+        await Posthog().setup(
+            PostHogConfig('test_project_token')..tracingHeaders = [host]);
+
+        expect(await Posthog().getTracingHeaders(Uri.parse(url)), expected);
+      });
+    }
   });
 
   group('PosthogFlutterWeb captureException', () {
