@@ -98,3 +98,7 @@ Run the dependency report again, build your app, and check that events arrive in
 - The pins cover PostHog only. To pin other plugins and build tools, use [Gradle dependency locking](https://docs.gradle.org/current/userguide/dependency_locking.html).
 - Pins also block automatic native bug fixes. When you upgrade PostHog, choose compatible native versions together and test event capture before a new app store release.
 - Don't upgrade native dependencies in a Dart-only patch, and don't force a version below the minimum that `posthog_flutter` requires.
+
+## App store privacy forms
+
+Releasing on the App Store or Google Play? See [what the stores ask for](https://posthog.com/docs/session-replay/mobile#app-store-and-google-play-requirements), including which data types to declare for PostHog.
