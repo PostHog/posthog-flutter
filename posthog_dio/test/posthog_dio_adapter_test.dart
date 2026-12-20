@@ -65,6 +65,7 @@ class _FakeAdapter implements HttpClientAdapter {
     this.error,
     this.delay,
     this.body,
+    this.bodyBuilder,
     this.neverComplete = false,
   });
 
@@ -74,9 +75,11 @@ class _FakeAdapter implements HttpClientAdapter {
   final Object? Function(RequestOptions)? error;
   final Duration? delay;
   final ResponseBody? body;
+  final ResponseBody? Function(RequestOptions)? bodyBuilder;
   final bool neverComplete;
   int fetches = 0;
   final List<Map<String, Object?>> headersSeen = [];
+  final List<RequestOptions> optionsSeen = [];
   bool? closedWithForce;
 
   @override
@@ -87,12 +90,14 @@ class _FakeAdapter implements HttpClientAdapter {
   ) async {
     final index = fetches++;
     headersSeen.add(_lowerKeys(options.headers));
+    optionsSeen.add(options);
     if (neverComplete) return Completer<ResponseBody>().future;
     final wait = delay;
     if (wait != null) await Future<void>.delayed(wait);
     final failure = error?.call(options);
     if (failure != null) throw failure;
-    return body ??
+    return bodyBuilder?.call(options) ??
+        body ??
         ResponseBody.fromString(
           'ok',
           statuses?[index] ?? status,
@@ -123,6 +128,41 @@ Future<void> _untilFetched(_FakeAdapter adapter, int fetches) async {
 
 DioException _connectionError(RequestOptions options) =>
     DioException.connectionError(requestOptions: options, reason: 'down');
+
+class _ThrowingCopyRequestOptions extends RequestOptions {
+  _ThrowingCopyRequestOptions({required super.path});
+
+  @override
+  RequestOptions copyWith({
+    String? method,
+    Duration? sendTimeout,
+    Duration? receiveTimeout,
+    Duration? transformTimeout,
+    Duration? connectTimeout,
+    Object? data,
+    String? path,
+    Map<String, dynamic>? queryParameters,
+    String? baseUrl,
+    ProgressCallback? onReceiveProgress,
+    ProgressCallback? onSendProgress,
+    CancelToken? cancelToken,
+    Map<String, dynamic>? extra,
+    Map<String, dynamic>? headers,
+    bool? preserveHeaderCase,
+    ResponseType? responseType,
+    String? contentType,
+    ValidateStatus? validateStatus,
+    bool? receiveDataWhenStatusError,
+    bool? followRedirects,
+    int? maxRedirects,
+    bool? persistentConnection,
+    RequestEncoder? requestEncoder,
+    ResponseDecoder? responseDecoder,
+    ListFormat? listFormat,
+    bool? setRequestContentTypeWhenNoPayload,
+  }) =>
+      throw StateError('copyWith failed');
+}
 
 void main() {
   late _FakePlatform platform;
@@ -813,6 +853,96 @@ void main() {
         adapter.headersSeen.last.keys,
         isNot(contains('x-posthog-session-id')),
       );
+    });
+
+    test('are not retained on DioException emitted by response.stream',
+        () async {
+      final requestOptions = RequestOptions(path: 'https://example.com/a');
+      final adapter = _FakeAdapter(
+        bodyBuilder: (options) => ResponseBody(
+          Stream<Uint8List>.error(
+            DioException.receiveTimeout(
+              timeout: const Duration(milliseconds: 50),
+              requestOptions: options,
+            ),
+          ),
+          200,
+        ),
+      );
+      DioException? caught;
+      try {
+        await newDio(adapter).fetch<Object?>(requestOptions);
+      } on DioException catch (e) {
+        caught = e;
+      }
+
+      expect(caught?.type, DioExceptionType.receiveTimeout);
+      expect(caught!.requestOptions, same(requestOptions));
+      expect(
+        _lowerKeys(caught.requestOptions.headers).keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+    });
+
+    test('do not leak into a retry after a response.stream DioException',
+        () async {
+      var attempt = 0;
+      final adapter = _FakeAdapter(
+        bodyBuilder: (options) => attempt++ == 0
+            ? ResponseBody(
+                Stream<Uint8List>.error(
+                  DioException.receiveTimeout(
+                    timeout: const Duration(milliseconds: 50),
+                    requestOptions: options,
+                  ),
+                ),
+                200,
+              )
+            : null,
+      );
+      final response = await retryOnError(adapter, () => Posthog().close());
+
+      expect(response.statusCode, 200);
+      expect(adapter.headersSeen, hasLength(2));
+      expect(adapter.headersSeen.first,
+          containsPair('x-posthog-distinct-id', 'user-123'));
+      expect(adapter.headersSeen.first,
+          containsPair('x-posthog-session-id', 'session-123'));
+      expect(
+        adapter.headersSeen.last.keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+    });
+
+    test('fail open when RequestOptions.copyWith throws', () async {
+      final adapter = _FakeAdapter();
+      final response = await newDio(adapter).fetch<Object?>(
+        _ThrowingCopyRequestOptions(path: 'https://example.com/a'),
+      );
+
+      expect(response.statusCode, 200);
+      expect(
+        adapter.headersSeen.single.keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+      expect(platform.calls, hasLength(1));
+    });
+
+    test('preserve const and mutable extra references on a listed host',
+        () async {
+      final adapter = _FakeAdapter();
+      final constResponse = await newDio(adapter).fetch<Object?>(
+        RequestOptions(path: 'https://example.com/a', extra: const {'k': 1}),
+      );
+      expect(constResponse.statusCode, 200);
+      expect(constResponse.requestOptions.extra, {'k': 1});
+
+      final mutableExtra = <String, dynamic>{'k': 1};
+      final mutableAdapter = _FakeAdapter();
+      await newDio(mutableAdapter).fetch<Object?>(
+        RequestOptions(path: 'https://example.com/a', extra: mutableExtra),
+      );
+      expect(mutableAdapter.optionsSeen.single.extra, same(mutableExtra));
     });
 
     test('are read for each request', () async {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -54,20 +55,41 @@ class _PostHogAdapter implements HttpClientAdapter {
           await _inner.fetch(requestOptions, requestStream, cancelFuture);
     } catch (error, stackTrace) {
       pending.record(null);
-      // Inner adapters attach the options they received to thrown
-      // DioExceptions; swap back so retries don't inherit injected headers.
-      if (error is DioException &&
-          !identical(requestOptions, options) &&
-          identical(error.requestOptions, requestOptions)) {
-        Error.throwWithStackTrace(
-          error.copyWith(requestOptions: options),
-          stackTrace,
-        );
+      final restored = _restoreRequestOptions(error, requestOptions, options);
+      if (!identical(restored, error)) {
+        Error.throwWithStackTrace(restored, stackTrace);
       }
       rethrow;
     }
+    if (!identical(requestOptions, options)) {
+      // On Dio <5.4.1 (and third-party adapters that fail the body stream),
+      // stream errors carry the options passed to fetch.
+      response.stream = response.stream.transform(
+        StreamTransformer<Uint8List, Uint8List>.fromHandlers(
+          handleError: (error, stackTrace, sink) => sink.addError(
+            _restoreRequestOptions(error, requestOptions, options),
+            stackTrace,
+          ),
+        ),
+      );
+    }
     pending.record(response);
     return response;
+  }
+
+  // Inner adapters attach the options they received to DioExceptions; swap back
+  // so retries don't inherit injected headers.
+  static Object _restoreRequestOptions(
+    Object error,
+    RequestOptions requestOptions,
+    RequestOptions options,
+  ) {
+    if (error is DioException &&
+        !identical(requestOptions, options) &&
+        identical(error.requestOptions, requestOptions)) {
+      return error.copyWith(requestOptions: options);
+    }
+    return error;
   }
 
   static RequestOptions _withTracingHeaders(
