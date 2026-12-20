@@ -42,19 +42,53 @@ class _PostHogAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    // Dio's header map ignores case, so this replaces stale tracing headers.
-    options.headers.addAll(await Posthog().getTracingHeaders(options.uri));
+    final requestOptions = _withTracingHeaders(
+      options,
+      await Posthog().getTracingHeaders(options.uri),
+    );
     final pending = _PendingRecord(options);
     _recordOnCancel(cancelFuture, pending);
     final ResponseBody response;
     try {
-      response = await _inner.fetch(options, requestStream, cancelFuture);
-    } catch (_) {
+      response =
+          await _inner.fetch(requestOptions, requestStream, cancelFuture);
+    } catch (error, stackTrace) {
       pending.record(null);
+      // Inner adapters attach the options they received to thrown
+      // DioExceptions; swap back so retries don't inherit injected headers.
+      if (error is DioException &&
+          !identical(requestOptions, options) &&
+          identical(error.requestOptions, requestOptions)) {
+        Error.throwWithStackTrace(
+          error.copyWith(requestOptions: options),
+          stackTrace,
+        );
+      }
       rethrow;
     }
     pending.record(response);
     return response;
+  }
+
+  static RequestOptions _withTracingHeaders(
+    RequestOptions options,
+    Map<String, String> tracingHeaders,
+  ) {
+    if (tracingHeaders.isEmpty) return options;
+    try {
+      // copyWith wraps headers in a new case-insensitive map, so addAll
+      // replaces stale tracing headers regardless of casing without mutating
+      // options.headers.
+      final copy = options.copyWith(
+        headers: Map<String, dynamic>.of(options.headers),
+        extra: options.extra,
+        queryParameters: options.queryParameters,
+      );
+      copy.headers.addAll(tracingHeaders);
+      return copy;
+    } catch (_) {
+      return options;
+    }
   }
 
   // On Dio 5.2.0 the inner fetch can stay pending after a cancel. The listener

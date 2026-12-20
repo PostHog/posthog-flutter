@@ -71,7 +71,7 @@ class _FakeAdapter implements HttpClientAdapter {
   final int status;
   final List<int>? statuses;
   final Map<String, List<String>> headers;
-  final Object Function(RequestOptions)? error;
+  final Object? Function(RequestOptions)? error;
   final Duration? delay;
   final ResponseBody? body;
   final bool neverComplete;
@@ -90,8 +90,8 @@ class _FakeAdapter implements HttpClientAdapter {
     if (neverComplete) return Completer<ResponseBody>().future;
     final wait = delay;
     if (wait != null) await Future<void>.delayed(wait);
-    final failure = error;
-    if (failure != null) throw failure(options);
+    final failure = error?.call(options);
+    if (failure != null) throw failure;
     return body ??
         ResponseBody.fromString(
           'ok',
@@ -590,32 +590,229 @@ void main() {
 
     test('are added to a request to a listed host', () async {
       final adapter = _FakeAdapter();
-      await newDio(adapter).get<Object?>('https://example.com/a');
+      final response = await newDio(adapter).get<Object?>(
+        'https://example.com/a',
+        options: Options(headers: {'Authorization': 'Bearer token'}),
+      );
 
       expect(adapter.headersSeen.single,
           containsPair('x-posthog-distinct-id', 'user-123'));
       expect(adapter.headersSeen.single,
           containsPair('x-posthog-session-id', 'session-123'));
+      expect(adapter.headersSeen.single,
+          containsPair('authorization', 'Bearer token'));
+      expect(
+        _lowerKeys(response.requestOptions.headers).keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+      expect(
+        _lowerKeys(response.requestOptions.headers),
+        containsPair('authorization', 'Bearer token'),
+      );
       expect(platform.calls, hasLength(1));
     });
 
     test('are not added to a request to an unlisted host', () async {
       final adapter = _FakeAdapter();
-      await newDio(adapter).get<Object?>('https://api.example.com/a');
+      final response = await newDio(adapter).get<Object?>(
+        'https://api.example.com/a',
+        options: Options(headers: {'x-PostHog-Distinct-Id': 'caller'}),
+      );
 
-      expect(adapter.headersSeen.single.keys,
-          isNot(contains(startsWith('x-posthog-'))));
+      expect(
+        adapter.headersSeen.single,
+        containsPair('x-posthog-distinct-id', 'caller'),
+      );
+      expect(
+        adapter.headersSeen.single.keys,
+        isNot(contains('x-posthog-session-id')),
+      );
+      expect(
+        _lowerKeys(response.requestOptions.headers),
+        containsPair('x-posthog-distinct-id', 'caller'),
+      );
     });
 
-    test('replace a stale value set with other casing', () async {
+    test('replace a stale value set with other casing without mutating options',
+        () async {
       final adapter = _FakeAdapter();
-      await newDio(adapter).get<Object?>(
+      final response = await newDio(adapter).get<Object?>(
         'https://example.com/a',
         options: Options(headers: {'x-PostHog-Distinct-Id': 'stale'}),
       );
 
       expect(adapter.headersSeen.single,
           containsPair('x-posthog-distinct-id', 'user-123'));
+      expect(adapter.headersSeen.single,
+          containsPair('x-posthog-session-id', 'session-123'));
+      expect(
+        _lowerKeys(response.requestOptions.headers),
+        containsPair('x-posthog-distinct-id', 'stale'),
+      );
+      expect(
+        _lowerKeys(response.requestOptions.headers).keys,
+        isNot(contains('x-posthog-session-id')),
+      );
+    });
+
+    test('preserve caller Content-Length for transferSize', () async {
+      final adapter = _FakeAdapter(
+        headers: {
+          'content-length': ['30'],
+        },
+      );
+      final response = await newDio(adapter).post<Object?>(
+        'https://example.com/a',
+        options: Options(headers: {'Content-Length': 12}),
+      );
+
+      expect(adapter.headersSeen.single, containsPair('content-length', 12));
+      expect(
+        _lowerKeys(response.requestOptions.headers),
+        containsPair('content-length', 12),
+      );
+      expect(
+        _lowerKeys(response.requestOptions.headers).keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+      expect(platform.calls.single.transferSize, 42);
+    });
+
+    test('are not retained on DioException.requestOptions on bad response',
+        () async {
+      final dio = newDio(_FakeAdapter(status: 401));
+      DioException? caught;
+      try {
+        await dio.get<Object?>('https://example.com/a');
+      } on DioException catch (e) {
+        caught = e;
+      }
+
+      expect(caught, isNotNull);
+      expect(
+        _lowerKeys(caught!.requestOptions.headers).keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+    });
+
+    test('are not retained on DioException.requestOptions on connection error',
+        () async {
+      final requestOptions = RequestOptions(path: 'https://example.com/a');
+      final dio = newDio(_FakeAdapter(error: _connectionError));
+      DioException? caught;
+      try {
+        await dio.fetch<Object?>(requestOptions);
+      } on DioException catch (e) {
+        caught = e;
+      }
+
+      expect(caught, isNotNull);
+      expect(caught!.requestOptions, same(requestOptions));
+      expect(
+        _lowerKeys(caught.requestOptions.headers).keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+    });
+
+    test('are not retained when a request is cancelled mid-flight', () async {
+      final token = CancelToken();
+      final adapter = _FakeAdapter(neverComplete: true);
+      final dio = newDio(adapter);
+
+      DioException? caught;
+      final request = dio
+          .get<Object?>('https://example.com/a', cancelToken: token)
+          .catchError((Object e) {
+        caught = e as DioException;
+        return Response<Object?>(requestOptions: caught!.requestOptions);
+      });
+      await _untilFetched(adapter, 1);
+      token.cancel();
+      await request;
+
+      expect(caught?.type, DioExceptionType.cancel);
+      expect(
+        _lowerKeys(caught!.requestOptions.headers).keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+    });
+
+    Future<Response<Object?>> retryOnError(
+      _FakeAdapter adapter,
+      FutureOr<void> Function() beforeRetry,
+    ) {
+      late final Dio dio;
+      dio = newDio(adapter, [
+        InterceptorsWrapper(
+          onError: (err, handler) async {
+            await beforeRetry();
+            handler.resolve(await dio.fetch<Object?>(err.requestOptions));
+          },
+        ),
+      ]);
+      return dio.get<Object?>('https://example.com/a');
+    }
+
+    test('do not leak into a retry after Posthog.close()', () async {
+      final adapter = _FakeAdapter(statuses: [401, 200]);
+      final response = await retryOnError(adapter, () => Posthog().close());
+
+      expect(response.statusCode, 200);
+      expect(adapter.headersSeen, hasLength(2));
+      expect(adapter.headersSeen.first,
+          containsPair('x-posthog-distinct-id', 'user-123'));
+      expect(adapter.headersSeen.first,
+          containsPair('x-posthog-session-id', 'session-123'));
+      expect(
+        adapter.headersSeen.last.keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+    });
+
+    test(
+        'do not leak into a connection-error retry after tracingHeaders cleared',
+        () async {
+      var attempt = 0;
+      final adapter = _FakeAdapter(
+        error: (options) => attempt++ == 0 ? _connectionError(options) : null,
+      );
+      final response = await retryOnError(
+        adapter,
+        () => Posthog().setup(
+          PostHogConfig('test_project_token')..tracingHeaders = [],
+        ),
+      );
+
+      expect(response.statusCode, 200);
+      expect(adapter.headersSeen, hasLength(2));
+      expect(adapter.headersSeen.first,
+          containsPair('x-posthog-distinct-id', 'user-123'));
+      expect(adapter.headersSeen.first,
+          containsPair('x-posthog-session-id', 'session-123'));
+      expect(
+        adapter.headersSeen.last.keys,
+        isNot(contains(startsWith('x-posthog-'))),
+      );
+    });
+
+    test(
+        'do not leak a stale session id into a retry when sessionId becomes null',
+        () async {
+      final adapter = _FakeAdapter(statuses: [401, 200]);
+      final response = await retryOnError(adapter, () {
+        platform.sessionId = null;
+      });
+
+      expect(response.statusCode, 200);
+      expect(adapter.headersSeen, hasLength(2));
+      expect(adapter.headersSeen.first,
+          containsPair('x-posthog-session-id', 'session-123'));
+      expect(adapter.headersSeen.last,
+          containsPair('x-posthog-distinct-id', 'user-123'));
+      expect(
+        adapter.headersSeen.last.keys,
+        isNot(contains('x-posthog-session-id')),
+      );
     });
 
     test('are read for each request', () async {
