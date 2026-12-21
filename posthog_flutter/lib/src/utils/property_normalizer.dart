@@ -1,10 +1,12 @@
+import 'dart:collection';
 import 'dart:typed_data';
 
 class PropertyNormalizer {
   /// Normalizes a map of properties to ensure they are serializable through method channels.
   ///
   /// Unsupported types are converted to strings using toString().
-  /// Nested maps and lists are recursively normalized.
+  /// Nested maps, lists, sets and queues are recursively normalized, with
+  /// sets and queues becoming lists as the capture spec requires.
   /// Nulls are stripped.
   static Map<String, Object?> normalize(Map<String, Object?> properties) {
     final result = <String, Object>{};
@@ -23,8 +25,8 @@ class PropertyNormalizer {
       return value;
     } else if (value is List) {
       return value.map((e) => _normalizeValue(e)).toList();
-    } else if (value is Set) {
-      return value.map((e) => _normalizeValue(e)).toList();
+    } else if (value is Set || value is Queue) {
+      return (value as Iterable).map((e) => _normalizeValue(e)).toList();
     } else if (value is Map) {
       final result = <String, Object>{};
       for (final entry in value.entries) {
