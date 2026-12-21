@@ -112,7 +112,7 @@ class RunnerTests: XCTestCase {
         XCTAssertFalse(PostHogSDK.shared.getDistinctId().isEmpty)
     }
 
-    func testGetTracingIdsAnswersDistinctIdAndSessionId() {
+    func testGetTracingIdsAnswersDistinctIdAndSessionId() throws {
         let config = PostHogConfig(projectToken: "tracing-ids-test", host: "http://127.0.0.1:1")
         config.preloadFeatureFlags = false
         config.captureApplicationLifecycleEvents = false
@@ -130,8 +130,7 @@ class RunnerTests: XCTestCase {
         }
 
         PostHogSDK.shared.startSession()
-        let sessionId = PostHogSDK.shared.getSessionId()
-        XCTAssertNotNil(sessionId)
+        let sessionId = try XCTUnwrap(PostHogSDK.shared.getSessionId())
         XCTAssertEqual(tracingIds(), ["distinctId": "user-1", "sessionId": sessionId])
 
         PostHogSDK.shared.endSession()
