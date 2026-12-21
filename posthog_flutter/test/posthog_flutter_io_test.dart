@@ -297,7 +297,7 @@ isolate_dso_base: 7000000000
       ('is opted out', {'optedOut': true}),
       ('has no opt-out flag', <String, Object?>{}),
     ]) {
-      test('returns null when the reply $name', () async {
+      test('returns empty IDs when the reply $name', () async {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(
                 channel,
@@ -307,7 +307,8 @@ isolate_dso_base: 7000000000
                       ...optedOut,
                     });
 
-        expect(await posthogFlutterIO.getTracingIds(), isNull);
+        expect(await posthogFlutterIO.getTracingIds(),
+            (distinctId: '', sessionId: null));
       });
     }
   });

@@ -98,7 +98,6 @@ void main() {
           platform.getFeatureFlagResult(key: 'flag'),
       'getAllFeatureFlags': (platform) => platform.getAllFeatureFlags(),
       'getSessionId': (platform) => platform.getSessionId(),
-      'getTracingIds': (platform) => platform.getTracingIds(),
     };
 
     for (final entry in nullReadsByName.entries) {
@@ -109,6 +108,10 @@ void main() {
 
     test('getDistinctId returns an empty string', () async {
       expect(await platform.getDistinctId(), '');
+    });
+
+    test('getTracingIds returns empty IDs', () async {
+      expect(await platform.getTracingIds(), (distinctId: '', sessionId: null));
     });
 
     test('isFeatureEnabled returns false', () async {
@@ -2485,7 +2488,7 @@ void main() {
       final platform = await setUpPlatform(configFor(server));
 
       await platform.optOut();
-      expect(await platform.getTracingIds(), isNull);
+      expect(await platform.getTracingIds(), (distinctId: '', sessionId: null));
 
       await platform.optIn();
       expect(await platform.getTracingIds(), (

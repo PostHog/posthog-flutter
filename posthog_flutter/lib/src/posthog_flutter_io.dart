@@ -1206,14 +1206,16 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   }
 
   @override
-  Future<({String distinctId, String? sessionId})?> getTracingIds() async {
+  Future<({String distinctId, String? sessionId})> getTracingIds() async {
     if (!isSupportedPlatform()) {
       return (distinctId: '', sessionId: null);
     }
 
     try {
       final ids = await _invoke('getTracingIds') as Map?;
-      if (ids == null || ids['optedOut'] != false) return null;
+      if (ids == null || ids['optedOut'] != false) {
+        return (distinctId: '', sessionId: null);
+      }
       return (
         distinctId: ids['distinctId'] as String? ?? '',
         sessionId: ids['sessionId'] as String?,

@@ -17,10 +17,10 @@ class _IdentityPlatform extends PosthogFlutterPlatformFake {
   Completer<String>? pendingDistinctId;
 
   @override
-  Future<({String distinctId, String? sessionId})?> getTracingIds() async {
+  Future<({String distinctId, String? sessionId})> getTracingIds() async {
     lookups++;
     if (throwOnLookup) throw StateError('lookup failure');
-    if (optedOut) return null;
+    if (optedOut) return (distinctId: '', sessionId: null);
     final id = await (pendingDistinctId?.future ?? Future.value(distinctId));
     return (distinctId: id, sessionId: sessionId);
   }

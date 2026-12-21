@@ -1340,7 +1340,7 @@
                         "name": "getTracingIds",
                         "parameters": [],
                         "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
-                        "returnTypeName": "Future<({String distinctId, String? sessionId})?>",
+                        "returnTypeName": "Future<({String distinctId, String? sessionId})>",
                         "type": "method",
                         "typeParameterNames": []
                     },
@@ -2690,7 +2690,7 @@
                         "name": "getTracingIds",
                         "parameters": [],
                         "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
-                        "returnTypeName": "Future<({String distinctId, String? sessionId})?>",
+                        "returnTypeName": "Future<({String distinctId, String? sessionId})>",
                         "type": "method",
                         "typeParameterNames": []
                     },

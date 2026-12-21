@@ -1343,9 +1343,8 @@ class Posthog {
         return const {};
       }
       if (_posthog.sendsTracingHeaders(url)) return const {};
-      final ids = await _posthog.getTracingIds().timeout(_tracingIdsTimeout);
-      if (ids == null) return const {};
-      final (:distinctId, :sessionId) = ids;
+      final (:distinctId, :sessionId) =
+          await _posthog.getTracingIds().timeout(_tracingIdsTimeout);
       // Sending the session ID alone would hide the person from the backend,
       // so send neither.
       if (!_isHeaderValue(distinctId)) return const {};
