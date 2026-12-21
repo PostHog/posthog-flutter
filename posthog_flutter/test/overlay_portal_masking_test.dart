@@ -29,6 +29,28 @@ class _TestImageProvider extends ImageProvider<_TestImageProvider> {
       );
 }
 
+class _VisitProbe extends ProxyWidget {
+  const _VisitProbe({required this.onVisit, required super.child});
+
+  final VoidCallback onVisit;
+
+  @override
+  Element createElement() => _VisitProbeElement(this);
+}
+
+class _VisitProbeElement extends ProxyElement {
+  _VisitProbeElement(super.widget);
+
+  @override
+  void notifyClients(covariant ProxyWidget oldWidget) {}
+
+  @override
+  void visitChildren(ElementVisitor visitor) {
+    (widget as _VisitProbe).onVisit();
+    super.visitChildren(visitor);
+  }
+}
+
 void main() {
   const overlayKey = ValueKey('overlay');
   const red = Color(0xffff0000);
@@ -514,6 +536,84 @@ void main() {
       ),
     );
 
+    await expectEveryImagePixelMasked(tester);
+  });
+
+  testWidgets(
+      'does not scan an Offstage subtree when a later onstage portal owns '
+      'the only overlay', (tester) async {
+    await setup();
+    var visits = 0;
+    await pumpTree(
+      tester,
+      Column(
+        children: [
+          Offstage(
+            child: SizedBox(
+              width: 10,
+              height: 10,
+              child: _VisitProbe(
+                onVisit: () => visits++,
+                child: const SizedBox.shrink(),
+              ),
+            ),
+          ),
+          withOverlay(Image(image: provider, width: 80, height: 60)),
+        ],
+      ),
+    );
+
+    visits = 0;
+    await expectEveryImagePixelMasked(tester);
+    expect(visits, 0);
+  });
+
+  testWidgets(
+      'masks the overlay of an offstage portal inside an offstage portal '
+      'overlay', (tester) async {
+    await setup();
+    final innerPortal = OverlayPortalController();
+    await pumpTree(
+      tester,
+      Offstage(
+        child: withOverlay(
+          Offstage(
+            child: OverlayPortal(
+              controller: innerPortal,
+              overlayChildBuilder: (_) => Positioned(
+                left: 200,
+                top: 300,
+                child: Image(image: provider, width: 80, height: 60),
+              ),
+              child: const SizedBox(width: 10, height: 10),
+            ),
+          ),
+        ),
+      ),
+    );
+    innerPortal.show();
+    await tester.pump();
+
+    await expectEveryImagePixelMasked(tester);
+  });
+
+  testWidgets(
+      'masks both cache-extent Ink.image and a portal Ink.image in the same '
+      'cache-extent item without duplicating masks', (tester) async {
+    await setup();
+    await pumpTree(
+      tester,
+      listWith(
+        Column(
+          children: [
+            Ink.image(image: provider, width: 80, height: 40),
+            withOverlay(inkImage()),
+          ],
+        ),
+      ),
+    );
+
+    expect(maskRects(), hasLength(2));
     await expectEveryImagePixelMasked(tester);
   });
 }

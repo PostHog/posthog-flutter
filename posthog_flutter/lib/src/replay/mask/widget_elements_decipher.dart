@@ -10,6 +10,14 @@ import 'package:posthog_flutter/src/replay/mask/posthog_mask_widget.dart';
 import 'package:posthog_flutter/src/replay/mask/posthog_unmask_widget.dart';
 import 'package:posthog_flutter/src/replay/mask/sensitive_text_input.dart';
 
+typedef _OffstageRoot = ({
+  ElementData parentData,
+  Element element,
+  bool unmask,
+  bool masked,
+  bool sensitiveText,
+});
+
 class WidgetElementsDecipher {
   late ElementData _rootElementData;
   final Set<RenderObject> _paintedMaterials = Set.identity();
@@ -23,6 +31,10 @@ class WidgetElementsDecipher {
   /// Overlay children that onstage overlays paint and the walk has not
   /// reached on stage yet, so any left are under offstage elements.
   final Set<RenderObject> _unparsedOverlayChildren = Set.identity();
+
+  /// Offstage subtrees collected during the onstage walk so they are only
+  /// searched for overlay children that remain unparsed once it finishes.
+  final List<_OffstageRoot> _offstageOverlayRoots = [];
 
   final ElementDataFactory _elementDataFactory;
   final ElementObjectParser _elementObjectParser;
@@ -50,11 +62,27 @@ class WidgetElementsDecipher {
 
     try {
       _parseAllElements(_rootElementData, rootElement);
+      for (var i = 0;
+          i < _offstageOverlayRoots.length &&
+              _unparsedOverlayChildren.isNotEmpty;
+          i++) {
+        final root = _offstageOverlayRoots[i];
+        _parseOffstage(
+          root.parentData,
+          root.element,
+          unmask: root.unmask,
+          masked: root.masked,
+          sensitiveText: root.sensitiveText,
+          findInk: false,
+          findOverlays: true,
+        );
+      }
     } finally {
       _paintedMaterials.clear();
       _unpaintedMaterials.clear();
       _rootTheaters.clear();
       _unparsedOverlayChildren.clear();
+      _offstageOverlayRoots.clear();
     }
 
     return _rootElementData;
@@ -95,28 +123,41 @@ class WidgetElementsDecipher {
           masked: maskedSubtree);
     });
 
-    if (unmaskSubtree && _unparsedOverlayChildren.isEmpty) return;
+    final findInk = !unmaskSubtree;
+    // Only a root overlay's covered entries are known not to paint: a nested
+    // overlay's covered entry can host a portal that paints on the root one.
+    final findOverlays = _unparsedOverlayChildren.isNotEmpty &&
+        !(element is RenderObjectElement &&
+            _rootTheaters.contains(element.renderObject));
+    if (!findInk && !findOverlays) return;
     var children = 0;
     element.visitChildren((_) => children++);
     if (children == onstageChildren) return;
 
     final onstage = Set<Element>.identity();
     element.debugVisitOnstageChildren(onstage.add);
-    // Only a root overlay's covered entries are known not to paint: a nested
-    // overlay's covered entry can host a portal that paints on the root one.
-    final findOverlays = !(element is RenderObjectElement &&
-        _rootTheaters.contains(element.renderObject));
     element.visitChildren((childElement) {
       if (!onstage.contains(childElement)) {
-        _parseOffstage(
-          parentData,
-          childElement,
-          unmask: unmaskSubtree,
-          masked: maskedSubtree,
-          sensitiveText: sensitiveSubtree,
-          findInk: !unmaskSubtree,
-          findOverlays: findOverlays,
-        );
+        if (findInk) {
+          _parseOffstage(
+            parentData,
+            childElement,
+            unmask: unmaskSubtree,
+            masked: maskedSubtree,
+            sensitiveText: sensitiveSubtree,
+            findInk: true,
+            findOverlays: false,
+          );
+        }
+        if (findOverlays) {
+          _offstageOverlayRoots.add((
+            parentData: parentData,
+            element: childElement,
+            unmask: unmaskSubtree,
+            masked: maskedSubtree,
+            sensitiveText: sensitiveSubtree,
+          ));
+        }
       }
     });
   }
@@ -156,6 +197,31 @@ class WidgetElementsDecipher {
     required bool findInk,
     required bool findOverlays,
   }) {
+    if (_isPaintedOverlayChild(element)) {
+      if (!findOverlays) return;
+      _parseAllElements(
+        activeElementData,
+        element,
+        unmask: unmask,
+        sensitiveText: sensitiveText,
+        masked: masked,
+      );
+      // Images in it are masked only under maskAllImages, so an explicit
+      // mask still has to reach ink that paints outside the mask widget.
+      if (masked && !unmask && !PostHogMaskController.instance.maskAllImages) {
+        _parseOffstage(
+          activeElementData,
+          element,
+          unmask: false,
+          masked: true,
+          sensitiveText: sensitiveText,
+          findInk: true,
+          findOverlays: false,
+        );
+      }
+      return;
+    }
+
     final unmaskSubtree = unmask || element.widget is PostHogUnmaskWidget;
     final maskedSubtree = masked || element.widget is PostHogMaskWidget;
     final sensitiveSubtree =
@@ -187,40 +253,15 @@ class WidgetElementsDecipher {
       );
     }
     element.visitChildren((childElement) {
-      if (findOverlays && _isPaintedOverlayChild(childElement)) {
-        _parseAllElements(
-          activeElementData,
-          childElement,
-          unmask: unmaskSubtree,
-          sensitiveText: sensitiveSubtree,
-          masked: maskedSubtree,
-        );
-        // Images in it are masked only under maskAllImages, so an explicit
-        // mask still has to reach ink that paints outside the mask widget.
-        if (maskedSubtree &&
-            !unmaskSubtree &&
-            !PostHogMaskController.instance.maskAllImages) {
-          _parseOffstage(
-            activeElementData,
-            childElement,
-            unmask: false,
-            masked: true,
-            sensitiveText: sensitiveSubtree,
-            findInk: true,
-            findOverlays: false,
-          );
-        }
-      } else {
-        _parseOffstage(
-          activeElementData,
-          childElement,
-          unmask: unmaskSubtree,
-          masked: maskedSubtree,
-          sensitiveText: sensitiveSubtree,
-          findInk: findsInk,
-          findOverlays: findOverlays,
-        );
-      }
+      _parseOffstage(
+        activeElementData,
+        childElement,
+        unmask: unmaskSubtree,
+        masked: maskedSubtree,
+        sensitiveText: sensitiveSubtree,
+        findInk: findsInk,
+        findOverlays: findOverlays,
+      );
     });
   }
 
