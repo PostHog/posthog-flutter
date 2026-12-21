@@ -466,7 +466,9 @@ void main() {
     test('an event removed while it is measured for a shrink stays counted out',
         () async {
       final gated = GatedWorker()..writeGate = Completer();
-      final queue = FileStorage(dir.path, worker: gated).aiQueue;
+      final gatedStorage = FileStorage(dir.path, worker: gated);
+      addTearDown(gatedStorage.close);
+      final queue = gatedStorage.aiQueue;
       final added = queue.add({'p': 'x' * 100},
           maxBytes: 50, shrink: (_) => SynchronousFuture({'p': ''}));
 
@@ -496,7 +498,9 @@ void main() {
 
     test('removes the file of an event whose rewrite failed', () async {
       final failing = _FailingWrites();
-      final queue = FileStorage(dir.path, worker: failing).aiQueue;
+      final failingStorage = FileStorage(dir.path, worker: failing);
+      addTearDown(failingStorage.close);
+      final queue = failingStorage.aiQueue;
       await queue.add({'event': 'a'});
       final id = (await queue.peek(1)).single.id;
 
