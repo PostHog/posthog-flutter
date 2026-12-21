@@ -244,6 +244,10 @@ Run the dependency report again, build your app, and check that events arrive in
 - Pins also block automatic native bug fixes. When you upgrade PostHog, choose compatible native versions together and test event capture before a new app store release.
 - Don't upgrade native dependencies in a Dart-only patch, and don't force a version below the minimum that `posthog_flutter` requires.
 
+### App store privacy forms
+
+Releasing on the App Store or Google Play? See [what the stores ask for](https://posthog.com/docs/session-replay/store-privacy-details), including which data types to declare for PostHog.
+
 ## Setup
 
 ### `Posthog.setup`
