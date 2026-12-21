@@ -419,7 +419,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
                 if let maskAllImages = sessionReplayConfigMap["maskAllImages"] as? Bool {
                     config.sessionReplayConfig.maskAllImages = maskAllImages
                 }
-                if config.sessionReplay, captureNativeScreens {
+                // Ignores sessionReplay: startSessionRecording() can turn replay on later.
+                if captureNativeScreens {
                     PosthogFlutterPlugin.instance?.startOcclusionDetector()
                 } else {
                     PosthogFlutterPlugin.instance?.disableOcclusionDetector()

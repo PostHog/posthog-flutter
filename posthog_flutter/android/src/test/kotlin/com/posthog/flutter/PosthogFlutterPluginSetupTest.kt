@@ -1,5 +1,6 @@
 package com.posthog.flutter
 
+import android.os.Looper
 import com.posthog.PostHog
 import com.posthog.android.PostHogAndroidConfig
 import com.posthog.android.replay.PostHogReplayIntegration
@@ -15,11 +16,14 @@ import org.mockito.ArgumentCaptor
 import org.mockito.Mockito
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
@@ -28,6 +32,12 @@ class PosthogFlutterPluginSetupTest {
 
     @After
     fun tearDown() {
+        // close() doesn't stop the detector.
+        plugin.onMethodCall(
+            MethodCall("setCaptureNativeScreens", mapOf("enabled" to false)),
+            Mockito.mock(MethodChannel.Result::class.java),
+        )
+        shadowOf(Looper.getMainLooper()).idle()
         PostHog.close()
     }
 
@@ -74,6 +84,27 @@ class PosthogFlutterPluginSetupTest {
         assertEquals(true, state["maskAllImages"])
     }
 
+    @Test
+    fun setup_withReplayOff_startsDetectorForLaterManualRecording() {
+        attach()
+
+        setup(setupArgs(sessionReplay = false, captureNativeScreens = true))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(plugin.occlusionDetectorRunning)
+        assertNotNull(plugin.replayIntegration())
+    }
+
+    @Test
+    fun setup_withNativeScreensOff_leavesDetectorStopped() {
+        attach()
+
+        setup(setupArgs(sessionReplay = true, captureNativeScreens = false))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertFalse(plugin.occlusionDetectorRunning)
+    }
+
     private fun activeReplayIntegration(): PostHogReplayIntegration {
         val config = assertNotNull(PostHog.getConfig<PostHogAndroidConfig>())
         assertSame(config, plugin.lastBuiltConfig)
@@ -81,16 +112,23 @@ class PosthogFlutterPluginSetupTest {
     }
 
     private fun setupArgs(
-        maskAllTexts: Boolean,
-        maskAllImages: Boolean,
+        maskAllTexts: Boolean = false,
+        maskAllImages: Boolean = false,
+        sessionReplay: Boolean = true,
+        captureNativeScreens: Boolean = false,
     ): Map<String, Any> =
         mapOf(
             "projectToken" to "setup-test-token",
             "host" to "http://127.0.0.1:1",
-            "sessionReplay" to true,
+            "sessionReplay" to sessionReplay,
             "preloadFeatureFlags" to false,
             "captureApplicationLifecycleEvents" to false,
-            "sessionReplayConfig" to mapOf("maskAllTexts" to maskAllTexts, "maskAllImages" to maskAllImages),
+            "sessionReplayConfig" to
+                mapOf(
+                    "maskAllTexts" to maskAllTexts,
+                    "maskAllImages" to maskAllImages,
+                    "captureNativeScreens" to captureNativeScreens,
+                ),
         )
 
     private fun setup(args: Map<String, Any>) {
