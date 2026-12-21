@@ -761,7 +761,7 @@ On web, `captureAi` sends nothing and returns `null`.
 On Windows and Linux, AI events have their own queue:
 
 - **The queue.** `captureAi` events have their own on-disk queue of up to `captureAiMaxQueueSize` events (100 by default) and 50 MiB. The oldest are dropped first. `maxQueueSize` doesn't apply.
-- **Large events.** An event over `captureAiMaxEventBytes` (8 MiB plus 64 KiB by default) is dropped, and `captureAi` returns `null`. You can only lower the limit.
+- **Large events.** The SDK learns your project's AI event cap from PostHog (12,000,000 bytes of properties until it does) and applies it, raising or lowering the limit. An event over it, or one PostHog refuses for its size, loses its content and is sent with its metadata; an event without content is dropped, and `captureAi` returns `null`. `captureAiMaxEventBytes` lowers the limit, or is used until the cap is learned.
 - **Compression.** AI requests are gzipped unless you set `captureAiCompression` to `PostHogCompression.none`. `compression` doesn't apply.
 - **Timeouts.** AI requests time out after 60 seconds without progress, or `captureAiTimeout`.
 - **Batches.** AI events use `flushAt` and `maxBatchSize`, like other events.

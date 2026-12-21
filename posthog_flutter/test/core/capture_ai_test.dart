@@ -121,6 +121,26 @@ void main() {
       expect(dropLines.join(), isNot(contains('secret')));
     });
 
+    test(
+        'drops an event still over the limit without its content, without '
+        'saying its content is removed', () {
+      final storage = tempStorage();
+      final client = testClient(server,
+          config: testConfig(debug: true)..captureAiMaxEventBytes = 1000,
+          storage: storage);
+
+      String? uuid = 'not called';
+      final lines = printedLines(() {
+        uuid = captureAi(client, r'$ai_generation',
+            properties: {r'$ai_input': 'prompt', 'other': filler(70000)});
+      });
+
+      expect(uuid, isNull);
+      expect(aiQueue(storage), isEmpty);
+      expect(lines, contains(contains('Dropping AI event')));
+      expect(lines, isNot(contains(contains('Removing the content'))));
+    });
+
     test('caps captureAiMaxEventBytes at 48 MB, with a warning', () {
       final storage = tempStorage();
       late DesktopPostHog client;
@@ -372,9 +392,9 @@ void main() {
     test('a header raises the limit', () async {
       final storage = tempStorage();
       final client = testClient(server, storage: storage);
-      await learn(client, '1300000');
+      await learn(client, '13000000');
 
-      expect(hasContent(captureLarge(client, storage, 1250000)!), isTrue);
+      expect(hasContent(captureLarge(client, storage, 12500000)!), isTrue);
     });
 
     test('a header lowers the limit, and the event loses its content',
@@ -420,21 +440,23 @@ void main() {
       test('the header "$malformed" is ignored', () async {
         final storage = tempStorage();
         final client = testClient(server, storage: storage);
-        await learn(client, '1300000');
+        await learn(client, '13000000');
         await learn(client, malformed);
 
-        expect(hasContent(captureLarge(client, storage, 1250000)!), isTrue);
+        expect(hasContent(captureLarge(client, storage, 12500000)!), isTrue);
+        storage.aiQueue.removeOldest(storage.aiQueue.length);
+        expect(hasContent(captureLarge(client, storage, 14000000)!), isFalse);
       });
     }
 
     test('a response without the header keeps the cap', () async {
       final storage = tempStorage();
       final client = testClient(server, storage: storage);
-      await learn(client, '1300000');
+      await learn(client, '13000000');
       captureAi(client, r'$ai_span');
       await client.flush();
 
-      expect(hasContent(captureLarge(client, storage, 1250000)!), isTrue);
+      expect(hasContent(captureLarge(client, storage, 12500000)!), isTrue);
     });
 
     test('the option wins over a larger cap', () async {
@@ -588,8 +610,37 @@ void main() {
 
         expect(server.aiRequests, hasLength(1));
         expect(aiQueue(storage), isEmpty);
-        expect(lines.where((line) => line.contains('refused 1 of 1 events')),
+        expect(
+            lines.where((line) =>
+                line.contains('dropped 1 of 1 events for good') &&
+                line.contains('ai_event_too_big: 1')),
             hasLength(1));
+        expect(lines, isNot(contains(contains('Removing the content'))));
+      });
+
+      test(
+          'a 413 for one AI event still over the limit without its content '
+          'is reported as a 413', () async {
+        final storage = tempStorage();
+        final client = testClient(server, storage: storage);
+        final errors = <Object?>[];
+        // ignore: invalid_use_of_protected_member
+        client.events.on('error', errors.add);
+        server.respond = (_) => const PostHogResponse(
+              HttpStatus.requestEntityTooLarge,
+              headers: {'PostHog-Max-Event-Bytes': '1000000'},
+            );
+        captureAi(client, r'$ai_generation',
+            properties: {r'$ai_input': 'prompt', 'other': filler(1100000)});
+
+        await expectLater(
+          client.flush(),
+          throwsA(isA<PostHogFetchHttpError>().having(
+              (e) => e.status, 'status', HttpStatus.requestEntityTooLarge)),
+        );
+        expect(server.aiRequests, hasLength(1));
+        expect(errors, hasLength(1));
+        expect(aiQueue(storage), isEmpty);
       });
 
       test('a 413 for one AI event is sent again without its content',
@@ -664,6 +715,44 @@ void main() {
           expect(hasContent(second.events.last), isFalse);
           expect(aiQueue(storage), isEmpty);
         });
+      });
+    });
+
+    test(
+        'a retry keeps its request identity when another event of its batch '
+        'is still too large without its content', () {
+      final api = InProcessPostHogApi();
+      api.respond = (request) => request.isAi && api.aiRequests.length == 1
+          ? PostHogResponse.json({
+              'results': {
+                for (final event in request.events)
+                  '${event['uuid']}': event['event'] == 'retried'
+                      ? {'result': 'retry'}
+                      : {
+                          'result': 'drop',
+                          'details': 'ai_event_too_big',
+                          'limit': 1000000,
+                        },
+              },
+            })
+          : const PostHogResponse(HttpStatus.ok);
+      final storage = tempStorage();
+      fakeAsync((async) {
+        final client = testClient(api, storage: storage);
+        captureAi(client, 'retried');
+        captureAi(client, r'$ai_generation',
+            properties: {r'$ai_input': 'prompt', 'other': filler(1100000)});
+        client.flush().catchError((Object _) {});
+        async.elapse(const Duration(milliseconds: 1100));
+
+        expect(api.aiRequests, hasLength(2));
+        final first = api.aiRequests.first;
+        final second = api.aiRequests.last;
+        expect(second.eventNames, ['retried']);
+        expect(second.headers['posthog-attempt'], '2');
+        expect(second.headers['posthog-request-id'],
+            first.headers['posthog-request-id']);
+        expect(second.body['created_at'], first.body['created_at']);
       });
     });
 

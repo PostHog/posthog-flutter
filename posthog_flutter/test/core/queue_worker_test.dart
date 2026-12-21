@@ -433,6 +433,85 @@ void main() {
       });
     });
 
+    test('removes events over maxBytes past an event that is being shrunk',
+        () async {
+      final queue = storage().aiQueue;
+      final shrinkGate = Completer<Map<String, Object?>?>();
+      final shrinking = queue.add(
+        {
+          'event': r'$ai_generation',
+          'properties': {r'$ai_input': 'x' * 2000},
+        },
+        maxBytes: 1000,
+        shrink: (_) => shrinkGate.future,
+      );
+      await queue.add({
+        'event': r'$ai_span',
+        'properties': {'p': 'a' * 600},
+      });
+      await queue.add({
+        'event': r'$ai_span',
+        'properties': {'p': 'b' * 600},
+      });
+
+      queue.removeOldestOver(1000);
+      shrinkGate.complete(null);
+      await shrinking;
+      await queue.settled;
+
+      expect(queue.byteCount, lessThanOrEqualTo(1000));
+      expect(queue.length, 1);
+    });
+
+    test('an event removed while it is measured for a shrink stays counted out',
+        () async {
+      final gated = GatedWorker()..writeGate = Completer();
+      final queue = FileStorage(dir.path, worker: gated).aiQueue;
+      final added = queue.add({'p': 'x' * 100},
+          maxBytes: 50, shrink: (_) => SynchronousFuture({'p': ''}));
+
+      queue.removeOldest(1);
+      gated.writeGate!.complete();
+      await added;
+      await queue.settled;
+
+      expect(queue.length, 0);
+      expect(queue.measuredLength, 0);
+    });
+
+    test('an event whose shrink fails leaves the queue', () async {
+      final queue = storage().aiQueue;
+
+      await expectLater(
+        queue.add({'p': 'x' * 100},
+            maxBytes: 50, shrink: (_) => Future.error(StateError('shrink'))),
+        throwsStateError,
+      );
+      queue.add({'event': 'next'});
+
+      expect(queue.length, 1);
+      expect([for (final queued in await queue.peek(10)) queued.event['event']],
+          ['next']);
+    });
+
+    test('removes the file of an event whose rewrite failed', () async {
+      final failing = _FailingWrites();
+      final queue = FileStorage(dir.path, worker: failing).aiQueue;
+      await queue.add({'event': 'a'});
+      final id = (await queue.peek(1)).single.id;
+
+      failing.failing = true;
+      await queue.replace(id, {'event': 'b'});
+      failing.failing = false;
+      expect([for (final queued in await queue.peek(1)) queued.event['event']],
+          ['b']);
+      queue.remove([id]);
+      await queue.settled;
+
+      expect(Directory(pathOf('posthog_ai_queue')).listSync().whereType<File>(),
+          isEmpty);
+    });
+
     test('settled waits for one queue while the other is idle', () async {
       final both = storage();
       both.aiQueue;
@@ -565,6 +644,64 @@ void main() {
         1,
         2
       ]);
+    });
+
+    test('keeps captureAiMaxQueueSize AI events while one is shrunk', () async {
+      final server = await LocalPostHogServer.start();
+      final storage = FileStorage(dir.path, worker: worker);
+      final client = testClient(server,
+          config: testConfig()
+            ..captureAiMaxQueueSize = 2
+            ..captureAiMaxEventBytes = 1000,
+          storage: storage);
+
+      for (final properties in [
+        {'i': 0, r'$ai_input': 'x' * 70000},
+        {'i': 1},
+        {'i': 2},
+        {'i': 3},
+      ]) {
+        client.captureAiPrepared(r'$ai_generation',
+            client.prepareEvent(r'$ai_generation', properties: properties)!);
+      }
+      await storage.settled;
+
+      final events = await storage.aiQueue.peek(4);
+      expect(storage.aiQueue.length, 2);
+      expect([
+        for (final queued in events) (queued.event['properties']! as Map)['i']
+      ], [
+        2,
+        3
+      ]);
+    });
+
+    test('an AI event evicted while it loses its content is not sent',
+        () async {
+      final server = await LocalPostHogServer.start();
+      server.respond = (request) => PostHogResponse.results(
+          request, (_) => 'ok',
+          headers: {'PostHog-Max-Event-Bytes': '1000000'});
+      final gated = _GatedPropertiesBytes();
+      final storage = FileStorage(dir.path, worker: gated);
+      final client = testClient(server,
+          config: testConfig(maxBatchSize: 1), storage: storage);
+      await client.captureAiPrepared(
+          r'$ai_span', client.prepareEvent(r'$ai_span')!);
+      await client.captureAiPrepared(
+          r'$ai_generation',
+          client.prepareEvent(r'$ai_generation',
+              properties: {r'$ai_input': 'x' * 1200000})!);
+
+      gated.propertiesGate = Completer();
+      final flush = client.flush();
+      await gated.propertiesReached.future;
+      storage.aiQueue.removeOldest(storage.aiQueue.length);
+      gated.propertiesGate!.complete();
+      await flush;
+
+      expect(
+          [for (final event in server.aiEvents) event['event']], [r'$ai_span']);
     });
 
     test('a flush waits for an event still being written', () async {
@@ -945,5 +1082,34 @@ class _FailingFirstWrite extends GatedWorker {
     if (failed) return super.write(path, event, maxBytes: maxBytes);
     failed = true;
     return Future.error(StateError('job failed'));
+  }
+}
+
+class _FailingWrites extends GatedWorker {
+  var failing = false;
+
+  @override
+  Future<QueueWriteResult> write(
+    String? path,
+    Map<String, Object?> event, {
+    int? maxBytes,
+  }) =>
+      failing
+          ? Future.error(StateError('job failed'))
+          : super.write(path, event, maxBytes: maxBytes);
+}
+
+/// Holds the measuring of event properties while [propertiesGate] is set,
+/// and completes [propertiesReached] when a measuring waits for it.
+class _GatedPropertiesBytes extends GatedWorker {
+  Completer<void>? propertiesGate;
+  final propertiesReached = Completer<void>();
+
+  @override
+  Future<int> propertiesBytes(Map<String, Object?> event) {
+    final gate = propertiesGate;
+    if (gate == null) return super.propertiesBytes(event);
+    if (!propertiesReached.isCompleted) propertiesReached.complete();
+    return gate.future.then((_) => super.propertiesBytes(event));
   }
 }

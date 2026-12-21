@@ -305,16 +305,18 @@ class Posthog {
   /// Takes the same arguments as [capture] and goes through the same
   /// [PostHogConfig.beforeSend] callbacks. The event is queued separately from
   /// other events and sent unchanged: the SDK doesn't redact or truncate
-  /// prompts, outputs or media, unless an event is too large for PostHog: it
-  /// is then sent without its content. PostHog drops an event sent here whose
-  /// name doesn't start with `$ai_`. [capture] never sends events here, even
-  /// ones named `$ai_*`.
+  /// prompts, outputs or media. On Windows and Linux, an event too large for
+  /// PostHog is the exception: it is sent without its content. On iOS, macOS
+  /// and Android the native SDK drops it instead (see
+  /// [PostHogConfig.captureAiMaxEventBytes]). PostHog drops an event sent
+  /// here whose name doesn't start with `$ai_`. [capture] never sends events
+  /// here, even ones named `$ai_*`.
   ///
   /// Returns the event's UUID once the SDK has admitted it to the AI queue.
   /// `null` means the event was not admitted and will not be sent:
   /// - a [PostHogConfig.beforeSend] callback dropped it,
-  /// - it is over the size limit and has no content to remove (see
-  ///   [PostHogConfig.captureAiMaxEventBytes]),
+  /// - it is over the size limit, and on Windows and Linux still over it
+  ///   without its content (see [PostHogConfig.captureAiMaxEventBytes]),
   /// - the SDK is disabled, not set up or opted out, or
   /// - the platform is web (see below).
   ///

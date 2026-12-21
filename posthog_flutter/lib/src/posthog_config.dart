@@ -288,10 +288,13 @@ class PostHogConfig {
   /// Defaults to `null`, which keeps the SDK default.
   Duration? captureAiTimeout;
 
-  /// The largest size, in bytes, of the serialized `properties` of a
-  /// [Posthog.captureAi] event that you want to send. PostHog may lower it:
-  /// the SDK learns your project's AI event cap from PostHog and never sends
-  /// a larger event than that cap allows, however high this value is.
+  /// The largest size, in bytes, of a [Posthog.captureAi] event that you
+  /// want to send. How it applies depends on the platform.
+  ///
+  /// **Windows and Linux.** The value limits the serialized `properties` of
+  /// the event, and PostHog may lower it: the SDK learns your project's AI
+  /// event cap from PostHog and never sends a larger event than that cap
+  /// allows, however high this value is.
   ///
   /// The SDK measures the whole serialized event, so it allows 64 KiB more
   /// than this value for the rest of the event. Before this version the
@@ -302,8 +305,8 @@ class PostHogConfig {
   /// `$ai_output`, `$ai_output_choices`, `$ai_input_state`,
   /// `$ai_output_state` and `$ai_tools`) is removed and the rest is sent,
   /// with `$ai_content_removal_reason` and `$ai_event_bytes_before_removal`
-  /// set. An event with no such content is dropped, and [Posthog.captureAi]
-  /// returns `null`.
+  /// set. An event with no such content, or still over the limit without
+  /// it, is dropped, and [Posthog.captureAi] returns `null`.
   ///
   /// Until PostHog reports the cap, the limit is this value, or the default
   /// cap of 12,000,000 bytes when it is not set. Once it is reported, the
@@ -311,9 +314,13 @@ class PostHogConfig {
   /// use 48,000,000, and `0` or less uses the default. A cap from PostHog
   /// below 1,000,000 bytes is ignored.
   ///
-  /// Applied by the SDK on Windows and Linux, and passed to the native SDKs
-  /// on iOS, macOS and Android. Not applied on web, where
-  /// [Posthog.captureAi] sends nothing.
+  /// **iOS, macOS and Android.** The value is passed to the native SDK,
+  /// which applies it as its installed version does. Current versions drop a
+  /// serialized event over 8 MiB plus 64 KiB, or over this value when it is
+  /// lower, and [Posthog.captureAi] returns `null`: they don't learn the cap
+  /// or remove content.
+  ///
+  /// **Web.** Not applied: [Posthog.captureAi] sends nothing.
   ///
   /// Defaults to `null`, which keeps the SDK default.
   int? captureAiMaxEventBytes;

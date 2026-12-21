@@ -445,8 +445,9 @@ class FileEventQueue {
   /// The number of queued events.
   int get length => _ids.length;
 
-  /// The number of queued events the worker has measured. The others come
-  /// after them, and can still be dropped for their size.
+  /// The number of queued events the worker has measured. The others can
+  /// still be dropped for their size. They usually come last, but one being
+  /// shrunk keeps its place among the measured ones.
   int get measuredLength => _ids.length - _writing.length;
 
   /// The serialized size of the measured events, in bytes.
@@ -517,6 +518,10 @@ class FileEventQueue {
         _ids.remove(id);
         _writing.remove(id);
         return result;
+      }, onError: (Object error, StackTrace stackTrace) {
+        _ids.remove(id);
+        _writing.remove(id);
+        Error.throwWithStackTrace(error, stackTrace);
       });
     });
   }
@@ -535,7 +540,7 @@ class FileEventQueue {
       _writing.remove(id);
       if (result.tooLarge) {
         // A copy that is shrunk next keeps the event's place in the queue.
-        if (keepTooLarge) {
+        if (keepTooLarge && _ids.contains(id)) {
           _writing.add(id);
         } else {
           _ids.remove(id);
@@ -741,14 +746,33 @@ class FileEventQueue {
     return evicted.length;
   }
 
-  /// Removes the oldest events until the measured ones hold at most
-  /// [maxBytes], always keeping the newest measured event. Returns how many
+  /// Removes the oldest events until at most [maxCount] measured ones are
+  /// left, with the unmeasured events in front of them. Returns how many
   /// were removed.
+  int removeOldestMeasuredOver(int maxCount) {
+    var overflow = measuredLength - maxCount;
+    var count = 0;
+    while (overflow > 0 && count < _ids.length) {
+      if (!_writing.contains(_ids[count])) overflow--;
+      count++;
+    }
+    removeOldest(count);
+    return count;
+  }
+
+  /// Removes the oldest events until the measured ones hold at most
+  /// [maxBytes], with the unmeasured events in front of them, always keeping
+  /// the newest measured event. Returns how many were removed.
   int removeOldestOver(int maxBytes) {
     var total = byteCount;
+    var measuredLeft = measuredLength;
     var count = 0;
-    while (total > maxBytes && count < measuredLength - 1) {
-      total -= _sizes[_ids[count]] ?? 0;
+    while (total > maxBytes && measuredLeft > 1 && count < _ids.length) {
+      final id = _ids[count];
+      if (!_writing.contains(id)) {
+        total -= _sizes[id] ?? 0;
+        measuredLeft--;
+      }
       count++;
     }
     removeOldest(count);

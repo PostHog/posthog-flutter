@@ -635,13 +635,12 @@ abstract class PostHogCoreStateless {
     // it is kept, so that it never displaces an older one for nothing.
     if (maxEventBytes == null) _makeRoom(lane, queued: queue.length + 1);
     var queuedEvent = prepared;
+    int? bytesWithContent;
     // An AI event over the limit is queued without its content, in its own
     // place in the queue.
     Future<Map<String, Object?>?> shrink(int? bytes) {
       if (!hasAiContent(prepared)) return SynchronousFuture(null);
-      // Name and size only: AI properties can hold prompts and media.
-      _warnContentRemoved(
-          message['event'], bytes, 'over the $maxEventBytes byte limit');
+      bytesWithContent = bytes;
       return _sentPropertiesBytes(prepared).then((before) =>
           queuedEvent = withoutAiContent(prepared, bytesBefore: before)!);
     }
@@ -656,9 +655,17 @@ abstract class PostHogCoreStateless {
             '${result.bytes} bytes, over the $maxEventBytes byte limit.');
         return false;
       }
+      if (bytesWithContent case final bytes?) {
+        // Name and size only: AI properties can hold prompts and media.
+        _warnContentRemoved(
+            message['event'], bytes, 'over the $maxEventBytes byte limit');
+      }
       logger.info('$type ${message['event']} queued for ${lane.path}, '
           '${result.bytes} bytes.');
-      if (maxEventBytes != null) _makeRoom(lane, queued: queue.measuredLength);
+      if (maxEventBytes != null &&
+          queue.removeOldestMeasuredOver(lane.maxQueueSize) > 0) {
+        logger.warn('Queue is full, the oldest event is dropped.');
+      }
       final maxQueueBytes = lane.maxQueueBytes;
       if (maxQueueBytes != null && queue.removeOldestOver(maxQueueBytes) > 0) {
         logger.warn('Queue is over $maxQueueBytes bytes, the oldest events '
@@ -844,7 +851,9 @@ abstract class PostHogCoreStateless {
     final queue = lane.queue;
     final fitted = <PostHogQueuedEvent>[];
     for (final queued in batch) {
-      final size = queue.sizeOf(queued.id) ?? 0;
+      final size = queue.sizeOf(queued.id);
+      // Evicted while an earlier event of the batch lost its content.
+      if (size == null) continue;
       if (size <= limit) {
         fitted.add(queued);
         continue;
@@ -854,11 +863,10 @@ abstract class PostHogCoreStateless {
       final stripped =
           await _stripQueued(lane, queued, 'over the $limit byte limit');
       if (stripped != null) {
-        if ((queue.sizeOf(queued.id) ?? 0) <= limit) {
-          fitted.add((id: queued.id, event: stripped));
-          continue;
-        }
+        fitted.add((id: queued.id, event: stripped));
+        continue;
       }
+      if (queue.sizeOf(queued.id) == null) continue;
       logger.warn('Dropping queued AI event $name of $size bytes, over the '
           '$limit byte limit.');
       queue.remove([queued.id]);
@@ -946,32 +954,11 @@ abstract class PostHogCoreStateless {
       return true;
     }
 
-    // A refused event still over the limit without its content would be
-    // refused again, so capture's refusal stands.
-    final refused = <String>{};
-    final limit = lane.maxEventBytes;
-    for (final queued in batch) {
-      if (resendUuids.contains(queued.event['uuid'])) {
-        final stripped =
-            await _stripQueued(lane, queued, 'refused by capture for its size');
-        if (stripped == null ||
-            (limit != null && (queue.sizeOf(queued.id) ?? 0) > limit)) {
-          refused.add(queued.id);
-        }
-      }
-    }
-    if (refused.isNotEmpty) {
-      queue.remove(refused);
-      // Counts only: uuids and event content can identify users.
-      logger.warn('Capture ${lane.path} refused ${refused.length} of '
-          '${batch.length} events for their size, still too large without '
-          'their content, for good.');
-    }
     lane.retryIds = [
       for (final queued in batch)
         if (retryUuids.contains(queued.event['uuid']) ||
             resendUuids.contains(queued.event['uuid']))
-          if (!refused.contains(queued.id)) queued.id,
+          queued.id,
     ];
     // Events refused for their size go out again right away, unless others
     // of the batch wait for a retry: they travel with those.
@@ -988,8 +975,10 @@ abstract class PostHogCoreStateless {
       lane.ai && batch.length == 1 && hasAiContent(batch.single.event);
 
   /// Removes the AI content of [queued] in the queue, and returns the event
-  /// as it is now, or null when it has none to remove. Name and size only
-  /// are logged: AI properties can hold prompts and media.
+  /// as it is now. Returns null, and leaves the event as it is, when it has
+  /// no content to remove, is still over the size limit of [lane] without
+  /// it, or is no longer queued. Name and size only are logged: AI
+  /// properties can hold prompts and media.
   Future<Map<String, Object?>?> _stripQueued(
     _CaptureLane lane,
     PostHogQueuedEvent queued,
@@ -999,6 +988,13 @@ abstract class PostHogCoreStateless {
     final stripped = withoutAiContent(queued.event,
         bytesBefore: await _sentPropertiesBytes(queued.event));
     if (stripped == null) return null;
+    final measured = await storage.worker
+        .write(null, stripped, maxBytes: lane.maxEventBytes);
+    if (measured.bytes == null ||
+        measured.tooLarge ||
+        lane.queue.sizeOf(queued.id) == null) {
+      return null;
+    }
     _warnContentRemoved(
         queued.event['event'], lane.queue.sizeOf(queued.id), reason);
     await lane.queue.replace(queued.id, stripped);
@@ -1017,8 +1013,9 @@ abstract class PostHogCoreStateless {
 
   /// Posts [batch] to capture v1 and returns the uuids of the events the
   /// server asked to retry, with its `Retry-After`, and of the AI events it
-  /// refused for their size that still have content to remove. Every other
-  /// event was delivered or dropped for good.
+  /// refused for their size that fit without their content, which is then
+  /// removed in the queue. Every other event was delivered or dropped for
+  /// good.
   ///
   /// A 2xx whose per-event results cannot be read, also when the response
   /// fails after its status arrived, fails the whole batch for good. It
@@ -1075,10 +1072,13 @@ abstract class PostHogCoreStateless {
 
     if (response.status < 200 || response.status >= 300) {
       // The only event of the request is too large: it goes out again
-      // without its content, which is not a failure.
+      // without its content, which is not a failure, when that makes it fit.
       if (response.status == HttpStatus.requestEntityTooLarge &&
           _isStrippableSingle(lane, batch) &&
-          eventUuids.length == 1) {
+          eventUuids.length == 1 &&
+          await _stripQueued(
+                  lane, batch.single, 'refused by capture for its size') !=
+              null) {
         lane.pendingIdentity = identity.withUuids(uuids);
         return (
           retryUuids: <String>{},
@@ -1112,16 +1112,24 @@ abstract class PostHogCoreStateless {
           'good.');
       throw PostHogFetchHttpError(response.status, '', body.length);
     }
-    final resendUuids = {
-      for (final queued in batch)
-        if (aiLimit != null)
-          if (queued.event['uuid'] case final String uuid
-              when results.tooBig.contains(uuid) && hasAiContent(queued.event))
-            uuid,
-    };
     if (aiLimit != null) {
       for (final limit in results.limits) {
         _observeAiCap(aiLimit, limit);
+      }
+    }
+    // An event refused for its size goes out again without its content when
+    // that makes it fit the limit just learned; otherwise the refusal stands.
+    final resendUuids = <String>{};
+    if (aiLimit != null) {
+      for (final queued in batch) {
+        if (queued.event['uuid'] case final String uuid
+            when results.tooBig.contains(uuid)) {
+          if (await _stripQueued(
+                  lane, queued, 'refused by capture for its size') !=
+              null) {
+            resendUuids.add(uuid);
+          }
+        }
       }
     }
     // An event sent again without its content is not dropped.
