@@ -1213,9 +1213,12 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
     try {
       final ids = await _invoke('getTracingIds') as Map?;
+      if (ids == null || ids['optedOut'] != false) {
+        return (distinctId: '', sessionId: null);
+      }
       return (
-        distinctId: ids?['distinctId'] as String? ?? '',
-        sessionId: ids?['sessionId'] as String?,
+        distinctId: ids['distinctId'] as String? ?? '',
+        sessionId: ids['sessionId'] as String?,
       );
     } on PlatformException catch (exception) {
       printIfDebug('Exception on getTracingIds: $exception');

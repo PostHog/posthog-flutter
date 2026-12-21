@@ -110,6 +110,10 @@ void main() {
       expect(await platform.getDistinctId(), '');
     });
 
+    test('getTracingIds returns empty IDs', () async {
+      expect(await platform.getTracingIds(), (distinctId: '', sessionId: null));
+    });
+
     test('isFeatureEnabled returns false', () async {
       expect(await platform.isFeatureEnabled('flag'), isFalse);
     });
@@ -2477,6 +2481,20 @@ void main() {
       await platform.close();
 
       expect(await platform.isOptOut(), isTrue);
+    });
+
+    test('getTracingIds returns the IDs only while opted in', () async {
+      final server = await LocalPostHogServer.start();
+      final platform = await setUpPlatform(configFor(server));
+
+      await platform.optOut();
+      expect(await platform.getTracingIds(), (distinctId: '', sessionId: null));
+
+      await platform.optIn();
+      expect(await platform.getTracingIds(), (
+        distinctId: await platform.getDistinctId(),
+        sessionId: await platform.getSessionId(),
+      ));
     });
 
     test('calls after close are ignored with a debug warning', () async {

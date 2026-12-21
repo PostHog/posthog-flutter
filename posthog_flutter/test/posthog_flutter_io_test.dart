@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -257,7 +258,11 @@ isolate_dso_base: 7000000000
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
         log.add(call);
-        return {'distinctId': 'user-1', 'sessionId': 'session-1'};
+        return {
+          'distinctId': 'user-1',
+          'sessionId': 'session-1',
+          'optedOut': false,
+        };
       });
 
       final ids = await posthogFlutterIO.getTracingIds();
@@ -267,8 +272,8 @@ isolate_dso_base: 7000000000
     });
 
     for (final reply in [
-      {'distinctId': 'user-1'},
-      {'distinctId': 'user-1', 'sessionId': null},
+      {'distinctId': 'user-1', 'optedOut': false},
+      {'distinctId': 'user-1', 'sessionId': null, 'optedOut': false},
     ]) {
       test('returns a missing session as null for $reply', () async {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -286,6 +291,81 @@ isolate_dso_base: 7000000000
 
       expect(await posthogFlutterIO.getTracingIds(),
           (distinctId: '', sessionId: null));
+    });
+
+    for (final (name, optedOut) in [
+      ('is opted out', {'optedOut': true}),
+      ('has no opt-out flag', <String, Object?>{}),
+    ]) {
+      test('returns empty IDs when the reply $name', () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+                channel,
+                (call) async => {
+                      'distinctId': 'user-1',
+                      'sessionId': 'session-1',
+                      ...optedOut,
+                    });
+
+        expect(await posthogFlutterIO.getTracingIds(),
+            (distinctId: '', sessionId: null));
+      });
+    }
+  });
+
+  group('Posthog getTracingHeaders with PosthogFlutterIO', () {
+    final url = Uri.parse('https://api.example.com/a');
+
+    Future<void> setUpWith({List<BeforeSendCallback> beforeSend = const []}) {
+      PosthogFlutterPlatformInterface.instance = posthogFlutterIO;
+      addTearDown(Posthog().close);
+      return Posthog().setup(
+          PostHogConfig('test_project_token', beforeSend: beforeSend)
+            ..tracingHeaders = ['api.example.com']);
+    }
+
+    test('makes no channel call for an unlisted host', () async {
+      await setUpWith();
+      log.clear();
+
+      await Posthog().getTracingHeaders(Uri.parse('https://other.example/a'));
+      expect(log, isEmpty);
+
+      await Posthog().getTracingHeaders(url);
+      expect(log.map((call) => call.method), ['getTracingIds']);
+    });
+
+    test('gives up when an event holds back the read for 100 ms', () async {
+      await setUpWith(beforeSend: [(event) => event]);
+      final methods = <String>[];
+
+      fakeAsync((async) {
+        final build = Completer<Object?>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+          methods.add(call.method);
+          return switch (call.method) {
+            'buildEvent' => build.future,
+            'getTracingIds' => {'distinctId': 'user-1', 'optedOut': false},
+            _ => null,
+          };
+        });
+
+        Map<String, String>? headers;
+        Posthog().capture(eventName: 'checkout');
+        Posthog().getTracingHeaders(url).then((result) => headers = result);
+
+        async.elapse(const Duration(milliseconds: 99));
+        expect(headers, isNull);
+        async.elapse(const Duration(milliseconds: 1));
+        expect(headers, isEmpty);
+        expect(methods, ['buildEvent']);
+
+        build.complete(null);
+        async.flushMicrotasks();
+        expect(headers, isEmpty);
+        expect(methods, ['buildEvent', 'getTracingIds']);
+      });
     });
   });
 

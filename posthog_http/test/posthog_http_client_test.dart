@@ -36,6 +36,9 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
   Future<String?> getSessionId() async => sessionId;
 
   @override
+  Future<bool> isOptOut() async => false;
+
+  @override
   void captureNetworkRequest({
     required Uri url,
     required String method,

@@ -52,13 +52,19 @@ class TracingIdsTest {
         val sessionId = assertNotNull(PostHog.getSessionId()).toString()
         assertNotEquals("", PostHog.distinctId())
 
-        assertEquals(mapOf("distinctId" to PostHog.distinctId(), "sessionId" to sessionId), tracingIds())
+        assertEquals(
+            mapOf("distinctId" to PostHog.distinctId(), "sessionId" to sessionId, "optedOut" to false),
+            tracingIds(),
+        )
     }
 
     @Test
     fun answersANullSessionIdWhenNoSessionIsActive() {
         PostHog.endSession()
 
-        assertEquals(mapOf("distinctId" to PostHog.distinctId(), "sessionId" to null), tracingIds())
+        assertEquals(
+            mapOf("distinctId" to PostHog.distinctId(), "sessionId" to null, "optedOut" to false),
+            tracingIds(),
+        )
     }
 }

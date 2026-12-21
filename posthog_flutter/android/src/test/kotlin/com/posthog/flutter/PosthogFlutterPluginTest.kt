@@ -7,6 +7,7 @@ import android.os.BadParcelableException
 import android.view.Window
 import android.view.WindowManager
 import com.google.firebase.FirebaseApp
+import com.posthog.PostHog
 import com.posthog.PostHogBeforeSend
 import com.posthog.PostHogCompression
 import com.posthog.PostHogConfig
@@ -763,6 +764,56 @@ internal class PosthogFlutterPluginTest {
 
         assertFalse(state.containsKey("maskAllTexts"))
         assertFalse(state.containsKey("maskAllImages"))
+    }
+
+    @Test
+    fun getTracingIds_reportsOptedOutBeforeSetupAndAfterClose() {
+        val plugin = PosthogFlutterPlugin()
+        plugin.onMethodCall(MethodCall("close", null), Mockito.mock(MethodChannel.Result::class.java))
+        assertEquals(true, tracingIds(plugin)["optedOut"])
+
+        setUpNativeSdk()
+        assertEquals(false, tracingIds(plugin)["optedOut"])
+
+        plugin.onMethodCall(MethodCall("close", null), Mockito.mock(MethodChannel.Result::class.java))
+        assertEquals(true, tracingIds(plugin)["optedOut"])
+    }
+
+    @Test
+    fun getTracingIds_followsOptOutAndOptIn() {
+        val plugin = PosthogFlutterPlugin()
+        setUpNativeSdk()
+        try {
+            val optedIn = tracingIds(plugin)
+            assertEquals(false, optedIn["optedOut"])
+            assertTrue((optedIn["distinctId"] as String).isNotEmpty())
+
+            plugin.onMethodCall(MethodCall("disable", null), Mockito.mock(MethodChannel.Result::class.java))
+            assertEquals(true, tracingIds(plugin)["optedOut"])
+
+            plugin.onMethodCall(MethodCall("enable", null), Mockito.mock(MethodChannel.Result::class.java))
+            assertEquals(false, tracingIds(plugin)["optedOut"])
+        } finally {
+            plugin.onMethodCall(MethodCall("close", null), Mockito.mock(MethodChannel.Result::class.java))
+        }
+    }
+
+    // PostHogAndroid.setup needs a real Context, so set up the core SDK the plugin reads from.
+    private fun setUpNativeSdk() {
+        PostHog.close()
+        PostHog.setup(
+            PostHogConfig("test-token", "http://127.0.0.1:1").apply {
+                preloadFeatureFlags = false
+            },
+        )
+    }
+
+    private fun tracingIds(plugin: PosthogFlutterPlugin): Map<*, *> {
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(MethodCall("getTracingIds", null), result)
+        val captor = ArgumentCaptor.forClass(Map::class.java)
+        Mockito.verify(result).success(captor.capture())
+        return captor.value
     }
 
     @Test

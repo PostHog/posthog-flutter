@@ -305,12 +305,18 @@ abstract class PosthogFlutterPlatformInterface extends PlatformInterface {
   }
 
   /// The distinct ID and session ID read together, so platforms that answer
-  /// over a method channel can do it in one round trip.
+  /// over a method channel can do it in one round trip. Returns empty IDs when
+  /// the user is opted out.
   Future<({String distinctId, String? sessionId})> getTracingIds() async {
-    final (distinctId, sessionId) =
-        await (getDistinctId(), getSessionId()).wait;
-    return (distinctId: distinctId, sessionId: sessionId);
+    final (optedOut, distinctId, sessionId) =
+        await (isOptOut(), getDistinctId(), getSessionId()).wait;
+    return optedOut
+        ? (distinctId: '', sessionId: null)
+        : (distinctId: distinctId, sessionId: sessionId);
   }
+
+  /// Whether the platform already adds tracing headers to requests to [url].
+  bool sendsTracingHeaders(Uri url) => false;
 
   /// Starts session recording.
   ///

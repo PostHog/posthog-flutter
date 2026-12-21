@@ -1325,7 +1325,11 @@ class Posthog {
   Future<String?> getSessionId() => _posthog.getSessionId();
 
   /// Returns the PostHog tracing headers for a request to [url], or an empty
-  /// map when its host isn't in [PostHogConfig.tracingHeaders].
+  /// map when its host isn't in [PostHogConfig.tracingHeaders], the user is
+  /// opted out, or the IDs aren't read within 100 ms.
+  ///
+  /// On web, the map is also empty for hosts that posthog-js's own
+  /// `tracing_headers` option covers, because posthog-js adds the headers.
   ///
   /// `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
   /// you. With any other HTTP client, call it for each request and set the
@@ -1338,7 +1342,9 @@ class Posthog {
           !hosts.any((entry) => entry.trim().toLowerCase() == host)) {
         return const {};
       }
-      final (:distinctId, :sessionId) = await _posthog.getTracingIds();
+      if (_posthog.sendsTracingHeaders(url)) return const {};
+      final (:distinctId, :sessionId) =
+          await _posthog.getTracingIds().timeout(_tracingIdsTimeout);
       // Sending the session ID alone would hide the person from the backend,
       // so send neither.
       if (!_isHeaderValue(distinctId)) return const {};
@@ -1354,6 +1360,9 @@ class Posthog {
       return const {};
     }
   }
+
+  // The app's request waits for the IDs, so a slow read must not hold it back.
+  static const _tracingIdsTimeout = Duration(milliseconds: 100);
 
   // dart:io throws on header values with control or non-ASCII characters.
   static bool _isHeaderValue(String value) =>

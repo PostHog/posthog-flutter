@@ -2198,7 +2198,10 @@ extension PosthogFlutterPlugin {
     }
 
     private func getTracingIds(result: @escaping FlutterResult) {
-        var ids: [String: Any] = ["distinctId": PostHogSDK.shared.getDistinctId()]
+        var ids: [String: Any] = [
+            "distinctId": PostHogSDK.shared.getDistinctId(),
+            "optedOut": PostHogSDK.shared.isOptOut(),
+        ]
         if let sessionId = PostHogSDK.shared.getSessionId() {
             ids["sessionId"] = sessionId
         }

@@ -2321,6 +2321,7 @@ class PosthogFlutterPlugin :
                 mapOf(
                     "distinctId" to PostHog.distinctId(),
                     "sessionId" to PostHog.getSessionId()?.toString(),
+                    "optedOut" to PostHog.isOptOut(),
                 ),
             )
         } catch (e: Throwable) {
