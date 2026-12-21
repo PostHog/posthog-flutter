@@ -1,5 +1,11 @@
 ## Next
 
+## 0.1.2
+
+### Patch Changes
+
+- e0f8d5e: Fix tracing header injection mutating `RequestOptions.headers`, preventing stale PostHog headers from leaking into retried requests or staying on `Response.requestOptions` and `DioException.requestOptions`.
+
 ## 0.1.1
 
 ### Patch Changes
