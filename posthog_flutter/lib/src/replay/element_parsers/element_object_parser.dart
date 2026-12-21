@@ -23,6 +23,7 @@ class ElementObjectParser {
     Element element, {
     bool unmask = false,
     bool sensitiveText = false,
+    Set<RenderObject> unpaintedMaterials = const {},
   }) {
     if (element.widget is PostHogUnmaskWidget) {
       final elementData = _unmaskParser.relate(element);
@@ -75,7 +76,8 @@ class ElementObjectParser {
     }
 
     if (PostHogMaskController.instance.maskAllImages &&
-        DecorationImageParser.paintsImage(element)) {
+        DecorationImageParser.paintsImage(element) &&
+        !DecorationImageParser.isInkOnAnyOf(unpaintedMaterials, element)) {
       final elementData = _relateDecorationImage(activeElementData, element);
       if (elementData != null) return elementData;
     }
