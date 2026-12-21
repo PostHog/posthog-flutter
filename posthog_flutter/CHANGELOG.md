@@ -1,5 +1,12 @@
 ## Next
 
+## 6.6.1
+
+### Patch Changes
+
+- 5defd4c: On Android, iOS, and macOS, tracing headers now read the distinct ID and session ID in one native call instead of two.
+- 43eeb9f: Fix session replay leaving the overlay of an `OverlayPortal` unmasked when the portal itself sits off screen, such as in a list item just outside the visible part of a list or inside an `Offstage`.
+
 ## 6.6.0
 
 ### Minor Changes
