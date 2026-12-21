@@ -481,7 +481,11 @@ Future<Map<String, String>> getTracingHeaders(Uri url)
 ```
 
 Returns the PostHog tracing headers for a request to `url`, or an empty
-map when its host isn't in PostHogConfig.tracingHeaders.
+map when its host isn't in PostHogConfig.tracingHeaders, the user is
+opted out, or the IDs aren't read within 100 ms.
+
+On web, the map is also empty for hosts that posthog-js's own
+`tracing_headers` option covers, because posthog-js adds the headers.
 
 `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
 you. With any other HTTP client, call it for each request and set the
@@ -2624,6 +2628,11 @@ when a session is active. Existing values are replaced.
 - Needs PostHog set up from Dart with Posthog.setup.
 - No headers are sent when the distinct ID has characters outside
   printable ASCII.
+- No headers are sent while the user is opted out.
+- If the IDs aren't read within 100 ms, the request is sent without
+  headers.
+- On web, hosts that posthog-js's own `tracing_headers` option covers are
+  left to posthog-js, and the limits above don't apply to them.
 - On web, the backend's CORS config must allow these headers, or the
   browser blocks cross-origin requests.
 
