@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show SynchronousFuture, debugPrint;
 import 'package:meta/meta.dart';
 
 import '../posthog_config.dart';
@@ -616,8 +616,6 @@ abstract class PostHogCoreStateless {
     String? timestamp,
     String? uuid,
   }) {
-    final eventTimestamp = timestamp ?? currentISOTime();
-    final eventUuid = uuid ?? generateUuidV7();
     final prepared = <String, Object?>{
       ...message,
       if (message['properties'] case final Map properties)
@@ -627,8 +625,8 @@ abstract class PostHogCoreStateless {
       'type': type,
       'library': postHogFlutterSdkName,
       'library_version': postHogFlutterVersion,
-      'timestamp': eventTimestamp,
-      'uuid': eventUuid,
+      'timestamp': timestamp ?? currentISOTime(),
+      'uuid': uuid ?? generateUuidV7(),
     };
 
     final queue = lane.queue;
@@ -636,19 +634,24 @@ abstract class PostHogCoreStateless {
     // An event that can still be dropped for its size makes room only once
     // it is kept, so that it never displaces an older one for nothing.
     if (maxEventBytes == null) _makeRoom(lane, queued: queue.length + 1);
-    final queued =
-        queue.add(prepared, maxBytes: maxEventBytes).then<bool>((result) {
+    var queuedEvent = prepared;
+    // An AI event over the limit is queued without its content, in its own
+    // place in the queue.
+    Future<Map<String, Object?>?> shrink(int? bytes) {
+      if (!hasAiContent(prepared)) return SynchronousFuture(null);
+      // Name and size only: AI properties can hold prompts and media.
+      _warnContentRemoved(
+          message['event'], bytes, 'over the $maxEventBytes byte limit');
+      return _sentPropertiesBytes(prepared).then((before) =>
+          queuedEvent = withoutAiContent(prepared, bytesBefore: before)!);
+    }
+
+    final queued = queue
+        .add(prepared, maxBytes: maxEventBytes, shrink: lane.ai ? shrink : null)
+        .then<bool>((result) {
       if (result == queueWriteEvicted) return false;
       if (result.tooLarge) {
         // Name and size only: AI properties can hold prompts and media.
-        if (hasAiContent(prepared)) {
-          _warnContentRemoved(message['event'], result.bytes,
-              'over the $maxEventBytes byte limit');
-          return _sentPropertiesBytes(prepared).then((bytes) => _enqueue(
-                  lane, type, withoutAiContent(prepared, bytesBefore: bytes)!,
-                  timestamp: eventTimestamp, uuid: eventUuid)
-              .queued);
-        }
         logger.warn('Dropping AI event ${message['event']} of '
             '${result.bytes} bytes, over the $maxEventBytes byte limit.');
         return false;
@@ -662,7 +665,7 @@ abstract class PostHogCoreStateless {
             'are dropped.');
       }
 
-      events.emit(type, prepared);
+      events.emit(type, queuedEvent);
 
       // A full request's worth of bytes flushes like flushAt does, so large
       // events go out before the queue starts dropping them.

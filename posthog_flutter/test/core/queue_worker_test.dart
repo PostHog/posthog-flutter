@@ -536,6 +536,37 @@ void main() {
       ]);
     });
 
+    test('an AI event that loses its content keeps its place in the queue',
+        () async {
+      final server = await LocalPostHogServer.start();
+      final gated = GatedWorker()..writeGate = Completer();
+      final storage = FileStorage(dir.path, worker: gated);
+      final client = testClient(server,
+          config: testConfig()
+            ..captureAiMaxQueueSize = 2
+            ..captureAiMaxEventBytes = 1000,
+          storage: storage);
+
+      for (final properties in [
+        {'i': 0, r'$ai_input': 'x' * 70000},
+        {'i': 1},
+        {'i': 2},
+      ]) {
+        client.captureAiPrepared(r'$ai_generation',
+            client.prepareEvent(r'$ai_generation', properties: properties)!);
+      }
+      gated.writeGate!.complete();
+      await storage.settled;
+
+      final events = await storage.aiQueue.peek(3);
+      expect([
+        for (final queued in events) (queued.event['properties']! as Map)['i']
+      ], [
+        1,
+        2
+      ]);
+    });
+
     test('a flush waits for an event still being written', () async {
       final server = await LocalPostHogServer.start();
       final gated = GatedWorker()..deleteGate = Completer();
