@@ -141,13 +141,13 @@ class _ThrowingCopyRequestOptions extends RequestOptions {
     Duration? connectTimeout,
     Object? data,
     String? path,
-    Map<String, dynamic>? queryParameters,
+    Map<String, Object?>? queryParameters,
     String? baseUrl,
     ProgressCallback? onReceiveProgress,
     ProgressCallback? onSendProgress,
     CancelToken? cancelToken,
-    Map<String, dynamic>? extra,
-    Map<String, dynamic>? headers,
+    Map<String, Object?>? extra,
+    Map<String, Object?>? headers,
     bool? preserveHeaderCase,
     ResponseType? responseType,
     String? contentType,
@@ -937,7 +937,7 @@ void main() {
       expect(constResponse.statusCode, 200);
       expect(constResponse.requestOptions.extra, {'k': 1});
 
-      final mutableExtra = <String, dynamic>{'k': 1};
+      final mutableExtra = <String, Object?>{'k': 1};
       final mutableAdapter = _FakeAdapter();
       await newDio(mutableAdapter).fetch<Object?>(
         RequestOptions(path: 'https://example.com/a', extra: mutableExtra),

@@ -102,7 +102,7 @@ class _PostHogAdapter implements HttpClientAdapter {
       // replaces stale tracing headers regardless of casing without mutating
       // options.headers.
       final copy = options.copyWith(
-        headers: Map<String, dynamic>.of(options.headers),
+        headers: Map<String, Object?>.of(options.headers),
         extra: options.extra,
         queryParameters: options.queryParameters,
       );
