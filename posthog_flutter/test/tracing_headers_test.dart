@@ -11,16 +11,10 @@ class _IdentityPlatform extends PosthogFlutterPlatformFake {
   bool throwOnLookup = false;
 
   @override
-  Future<String> getDistinctId() async {
+  Future<({String distinctId, String? sessionId})> getTracingIds() async {
     lookups++;
     if (throwOnLookup) throw StateError('lookup failure');
-    return distinctId;
-  }
-
-  @override
-  Future<String?> getSessionId() async {
-    lookups++;
-    return sessionId;
+    return (distinctId: distinctId, sessionId: sessionId);
   }
 }
 
@@ -104,6 +98,14 @@ void main() {
     expect(await Posthog().getTracingHeaders(url), {
       'X-POSTHOG-SESSION-ID': 'session-123',
     });
+  });
+
+  test('reads both IDs in one platform call', () async {
+    await setupWith(['api.example.com']);
+
+    await Posthog().getTracingHeaders(url);
+
+    expect(platform.lookups, 1);
   });
 
   test('reads the identity on every call', () async {

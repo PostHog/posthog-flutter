@@ -266,14 +266,18 @@ isolate_dso_base: 7000000000
       expect(log.map((call) => call.method), ['getTracingIds']);
     });
 
-    test('returns a missing session as null', () async {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(
-              channel, (call) async => {'distinctId': 'user-1'});
+    for (final reply in [
+      {'distinctId': 'user-1'},
+      {'distinctId': 'user-1', 'sessionId': null},
+    ]) {
+      test('returns a missing session as null for $reply', () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async => reply);
 
-      expect(await posthogFlutterIO.getTracingIds(),
-          (distinctId: 'user-1', sessionId: null));
-    });
+        expect(await posthogFlutterIO.getTracingIds(),
+            (distinctId: 'user-1', sessionId: null));
+      });
+    }
 
     test('returns empty IDs when the native call fails', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
