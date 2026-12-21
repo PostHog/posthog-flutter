@@ -943,16 +943,32 @@ abstract class PostHogCoreStateless {
       return true;
     }
 
+    // A refused event still over the limit without its content would be
+    // refused again, so capture's refusal stands.
+    final refused = <String>{};
+    final limit = lane.maxEventBytes;
     for (final queued in batch) {
       if (resendUuids.contains(queued.event['uuid'])) {
-        await _stripQueued(lane, queued, 'refused by capture for its size');
+        final stripped =
+            await _stripQueued(lane, queued, 'refused by capture for its size');
+        if (stripped == null ||
+            (limit != null && (queue.sizeOf(queued.id) ?? 0) > limit)) {
+          refused.add(queued.id);
+        }
       }
+    }
+    if (refused.isNotEmpty) {
+      queue.remove(refused);
+      // Counts only: uuids and event content can identify users.
+      logger.warn('Capture ${lane.path} refused ${refused.length} of '
+          '${batch.length} events for their size, still too large without '
+          'their content, for good.');
     }
     lane.retryIds = [
       for (final queued in batch)
         if (retryUuids.contains(queued.event['uuid']) ||
             resendUuids.contains(queued.event['uuid']))
-          queued.id,
+          if (!refused.contains(queued.id)) queued.id,
     ];
     // Events refused for their size go out again right away, unless others
     // of the batch wait for a retry: they travel with those.

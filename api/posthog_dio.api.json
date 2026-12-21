@@ -1,0 +1,58 @@
+{
+    "missingEntryPoints": [],
+    "packageApi": {
+        "androidPlatformConstraints": null,
+        "executableDeclarations": [],
+        "fieldDeclarations": [],
+        "interfaceDeclarations": [
+            {
+                "entryPoints": [
+                    "posthog_dio.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "addPostHog",
+                        "parameters": [],
+                        "relativePath": "lib/src/posthog_dio_adapter.dart",
+                        "returnTypeName": "void",
+                        "type": "method",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogDio",
+                "relativePath": "lib/src/posthog_dio_adapter.dart",
+                "superTypeNames": [],
+                "typeParameterNames": []
+            }
+        ],
+        "iosPlatformConstraints": null,
+        "minSdkVersion": "3.6.0",
+        "packageDependencies": [
+            {
+                "packageName": "dio",
+                "packageVersion": "^5.2.0"
+            },
+            {
+                "packageName": "posthog_flutter",
+                "packageVersion": "<version>"
+            }
+        ],
+        "packageName": "posthog_dio",
+        "packageVersion": "<version>",
+        "sdkType": "flutter",
+        "semantics": [
+            "containsPlatformConstraints"
+        ],
+        "typeAliasDeclarations": []
+    },
+    "version": 3
+}

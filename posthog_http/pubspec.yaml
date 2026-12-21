@@ -1,0 +1,26 @@
+name: posthog_http
+description: An http client that records HTTP requests into PostHog session replay.
+version: 0.1.1
+homepage: https://www.posthog.com
+repository: https://github.com/posthog/posthog-flutter
+issue_tracker: https://github.com/posthog/posthog-flutter/issues
+documentation: https://github.com/posthog/posthog-flutter#readme
+
+resolution: workspace
+
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+  flutter: '>=3.41.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: '>=1.0.0 <2.0.0'
+  posthog_flutter: '>=6.6.0 <6.6.1'
+
+dev_dependencies:
+  dart_apitool: ^0.23.2
+  dio: ^5.2.0
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter

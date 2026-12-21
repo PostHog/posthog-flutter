@@ -570,6 +570,28 @@ void main() {
         expect(aiQueue(storage), isEmpty);
       });
 
+      test(
+          'still over the limit without its content is not sent again, and '
+          'is reported as refused', () async {
+        final lines = <String>[];
+        final previous = debugPrint;
+        debugPrint = (message, {wrapWidth}) => lines.add(message ?? '');
+        addTearDown(() => debugPrint = previous);
+        final storage = tempStorage();
+        final client = testClient(server,
+            config: testConfig(debug: true), storage: storage);
+        server.respond = (request) => tooBig(request);
+        captureAi(client, r'$ai_generation',
+            properties: {r'$ai_input': 'prompt', 'other': filler(1100000)});
+
+        await client.flush();
+
+        expect(server.aiRequests, hasLength(1));
+        expect(aiQueue(storage), isEmpty);
+        expect(lines.where((line) => line.contains('refused 1 of 1 events')),
+            hasLength(1));
+      });
+
       test('a 413 for one AI event is sent again without its content',
           () async {
         final storage = tempStorage();

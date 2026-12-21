@@ -13,14 +13,17 @@ pnpm changeset
 ```
 
 This will prompt you to:
+- Select each package whose published code changes
 - Select the type of version bump (patch, minor, major)
 - Write a summary of the changes
+
+You do not need to select the adapters when only `posthog_flutter` changed: every `posthog_flutter` release automatically gives each adapter a patch release pinned to the new core version (see [Adapter pin on core](#adapter-pin-on-core)).
 
 The changeset file will be created in the `.changeset/` directory.
 
 ### 2. Create a Pull Request
 
-Create a PR with your changes and the changeset file(s).
+Create a PR with your changes and the changeset file(s). On PRs from this repository, the informational `Changeset hygiene` workflow posts a comment if the packages in your changesets do not match the packages your PR modifies.
 
 ### 3. Merge the PR
 
@@ -30,12 +33,21 @@ No release label is required. When the PR is merged to `main`, the release workf
 2. Notify the client libraries team in Slack for approval
 3. Wait for approval from a maintainer (via GitHub environment protection)
 4. Once approved:
-   - Apply changesets and bump the version
-   - Update the CHANGELOG.md
-   - Sync the version to `pubspec.yaml`, iOS (`PostHogFlutterVersion.swift`), and Android (`PostHogVersion.kt`)
-   - Commit the version bump to `main`
-   - Publish the package to pub.dev
-   - Create a git tag and GitHub release
+   - Apply changesets and bump the version of each package that has one
+   - Update each package's `CHANGELOG.md`
+   - Sync each version to the package's `pubspec.yaml`. For an adapter, also set its `posthog_flutter` pin (see [Adapter pin on core](#adapter-pin-on-core)). For `posthog_flutter`, also sync iOS (`PostHogFlutterVersion.swift`), Android (`PostHogVersion.kt`) and the Dart version constant
+   - Run `flutter pub get` to check that the workspace still resolves, before anything is committed or tagged
+   - Commit the version bumps to `main` in one commit
+   - Push one git tag per bumped package
+5. Each tag push starts the [Publish to pub.dev](.github/workflows/publish-pub-dev.yml) workflow. It publishes that package to pub.dev and creates its GitHub release, except for the first version of a new package (see [New package](#new-package))
+
+The `Release` environment gates only the version bump job (`Client Libraries Approvers` and `Team Client Libraries`; you cannot approve a run you started). The tag-triggered publish runs need no approval. Because the version bump job checks out `main` after approval, one approval releases every changeset on `main` at that moment. The Slack approval message does not list packages or versions, so open "View Diff on GitHub" right before approving to see everything on `main` since the last release tag.
+
+### Several merges before an approval
+
+Only one `Release` run is active at a time. While it waits for approval, a later merge with a changeset queues a second run (with no jobs and no Slack message); a third merge replaces and cancels the queued one. Approving the active run releases everything on `main` at that moment, including later merges.
+
+The release commit then deletes the consumed changeset files, which starts another `Release` run. That run replaces any queued run (which shows as cancelled, with no failure alert) and finishes green without releasing anything if no changesets remain. If a changeset merged too late for the first release, this follow-up run asks for a new approval.
 
 ### Manual Trigger
 
@@ -64,19 +76,94 @@ To exit pre-release mode:
 pnpm changeset pre exit
 ```
 
-## pub.dev Package
+Do not use pre-release mode for `posthog_flutter`. The adapters pin an exact core version, and the version bump script stops on a core pre-release (see [Adapter pin on core](#adapter-pin-on-core)). Pre-release mode applies to the whole repository, not a single package: even if you enter it for an adapter pre-release, any `posthog_flutter` changeset on `main` will fail the version bump until you exit pre-release mode.
 
-The package is published as [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) on pub.dev.
+## Packages
+
+This repository publishes these pub.dev packages:
+
+| Package | Directory | Tag |
+| --- | --- | --- |
+| [`posthog_flutter`](https://pub.dev/packages/posthog_flutter) | `posthog_flutter/` | `X.Y.Z` |
+| [`posthog_dio`](https://pub.dev/packages/posthog_dio) | `posthog_dio/` | `posthog_dio-vX.Y.Z` |
+| [`posthog_http`](https://pub.dev/packages/posthog_http) | `posthog_http/` | `posthog_http-vX.Y.Z` |
+
+The package name is the directory name.
+
+### Tags
+
+- `posthog_flutter` uses a bare version tag, for example `6.1.2`.
+- Any other package uses `<package>-vX.Y.Z`, for example `posthog_dio-v0.1.0`.
+- The release commit message lists every tag: `chore: release 6.1.2, posthog_dio-v0.1.0 [version bump]`. With only `posthog_flutter` it is `chore: release 6.1.2 [version bump]`.
+- The release workflow pushes each tag on its own.
+
+### Publish order
+
+The `posthog_flutter` tag is pushed first, so its publish run starts first. Each adapter pins the new `posthog_flutter` version, and its validation resolves `posthog_flutter` from the workspace, not from pub.dev.
+
+When the release commit also releases `posthog_flutter`, each adapter run waits before it uploads. It checks pub.dev every 30 seconds, for up to 30 minutes, until that `posthog_flutter` version is there. Waiting a few minutes is normal, and adapters can see the new `posthog_flutter` version at different times. If the version does not appear, the adapter run fails and uploads nothing. Wait until the `posthog_flutter` version is on pub.dev, then re-run the failed job of the adapter run.
+
+If an adapter publish fails for another reason, `posthog_flutter` is on pub.dev without a matching adapter. For a transient error or a pub.dev setting outside git, fix it and re-run the failed job (the tag is already pushed, so do not push it again). If the failure is in the tagged package files or workflow, a re-run uses the same tag and will fail again: leave the existing tag unchanged, merge the fix with a changeset, and release a new version. Do this soon, because apps cannot upgrade `posthog_flutter` together with that adapter until it is published.
+
+### Adapter pin on core
+
+Each adapter (`posthog_dio`, `posthog_http`) pins one exact `posthog_flutter` version, so there is always an adapter that matches each core release. The adapters keep their own version numbers. For example, `posthog_dio` 0.1.1 can pin `posthog_flutter` 6.6.0.
+
+The pin is a range in `pubspec.yaml`, for example `posthog_flutter: '>=6.6.0 <6.6.1'`, not a bare `6.6.0`. With a bare version, `flutter pub publish --dry-run` warns that the dependency "should allow more than one version" and exits 65, which fails the CI dry run and the release's "Validate package" step. The range passes and resolves to the same single version.
+
+- The adapters' `package.json` declares `"posthog_flutter": "workspace:*"`. With `updateInternalDependencies` set to `patch` in `.changeset/config.json`, every `posthog_flutter` release gives both adapters a patch release. Their changelog entry may say only that dependencies were updated.
+- The release rewrites each released adapter's pin to the `posthog_flutter` version in that commit.
+- An adapter-only change releases only that adapter. Its pin stays on the current `posthog_flutter` version.
+- Core pre-release versions are not supported by the pin. The version bump script stops on them.
+
+### New package
+
+pub.dev cannot automate the first publish of a package, so reserve the name first. Steps 1, 2, 4 and 7 need an admin of the `posthog.com` verified publisher, and step 3 needs a repository admin.
+
+1. Publish a `0.0.1` placeholder by hand from a standalone directory outside this repository, with a `pubspec.yaml` (no `posthog_flutter` dependency), `README.md`, `CHANGELOG.md`, `LICENSE` and an empty library. Log out of the pub CLI afterwards.
+2. Transfer the package to the `posthog.com` publisher on the package's Admin tab ("Transfer to Publisher"). This cannot be undone.
+3. Add `refs/tags/<name>-v[0-9]*` to the target tags of the `pub.dev tags protection` tag ruleset (Settings, Rules, Rulesets). Rulesets use fnmatch, so do not copy the `+` pattern from the workflow. Do this before step 4: once automated publishing is on, any `<name>-v*` tag push publishes the package, and the ruleset is what limits who can create those tags.
+4. Enable automated publishing on the package's Admin tab. Set the repository to `PostHog/posthog-flutter` and the tag pattern to `<name>-v{{version}}`. Leave the GitHub environment setting off, because the publish workflow declares no environment.
+5. Add the package directory to this repository at a version below the first one to release, for example `0.0.0` with a `minor` changeset for `0.1.0` (the release run tags only packages whose version the changesets change):
+   - Valid `pubspec.yaml` with `resolution: workspace` and the `posthog_flutter` pin (see [Adapter pin on core](#adapter-pin-on-core)). A package that does not depend on `posthog_flutter` needs changes to `scripts/bump-version.sh` and its tests.
+   - Private `package.json` with `"posthog_flutter": "workspace:*"` in `dependencies`.
+   - `analysis_options.yaml` that excludes `node_modules/**` (pnpm links `posthog_flutter` there).
+   - `CHANGELOG.md`.
+   - List the package in the root `pubspec.yaml` workspace and in `pnpm-workspace.yaml`.
+   - Add `<name>-v[0-9]+.[0-9]+.[0-9]+*` to `on.push.tags` in [`.github/workflows/publish-pub-dev.yml`](.github/workflows/publish-pub-dev.yml). CI fails `node --test scripts/*.test.cjs` if a workspace package has no pattern.
+   - Add `dart_apitool` to `dev_dependencies`, and create its public API snapshot `api/<name>.api.json` with `make updateApiDart PACKAGE=<name>`.
+   - Verify `flutter pub publish --dry-run` passes.
+   - Add the package to the Packages table above and to the test commands in [CONTRIBUTING.md](CONTRIBUTING.md).
+6. Merge and approve the release. CI publishes `0.1.0` and creates the GitHub release (`--latest=false`).
+7. Retract `0.0.1` on pub.dev. Retraction is only possible within 7 days of publishing it.
+
+If the package was merged and tagged before reserving its name, the publish run sees HTTP 404 from pub.dev, prints a notice, and skips publishing. Finish steps 1 to 4, then select "Re-run all jobs" on that publish run (not "Re-run failed jobs", because the skipped run ended green).
 
 ## Troubleshooting
 
 ### No changesets found
 
-If the release workflow fails with "No changesets found", ensure your PR includes at least one changeset file in the `.changeset/` directory.
+When no changeset file is present in `.changeset/`, the release workflow does not fail: `Check for changesets` prints "No changesets found", skips the remaining jobs, and the run ends green. This is normal for the extra `Release` run triggered by a release commit deleting consumed changesets. If you expected a release, add a changeset file in a new PR.
+
+### No package version changed
+
+If the release workflow fails with "No package version changed", the pending changesets bump no package, for example an empty changeset. Remove them in a new PR. The release fails on every run until they are gone.
 
 ### Release not triggered
 
 Make sure the PR includes a changeset file and was merged to `main`, or trigger the workflow manually from the Actions tab.
+
+### Recover a failed release
+
+| Where it failed | State | What to do |
+| --- | --- | --- |
+| Version bump job, before the release commit (including `bump-version.sh`, `flutter pub get`, or `main` moving before commit) | Nothing committed, tagged, or released | Fix the cause if needed (nothing to fix if `main` moved during the job), then re-run the failed job or trigger `Release` manually. |
+| Version bump job, some tags missing | Release commit is on `main`; some tags pushed | Follow [Partly pushed tags](#partly-pushed-tags). A re-run cannot recover because no changesets remain. |
+| Version bump job, after all tags pushed (SDK reference generation or commit) | Release commit and all tags are on GitHub; publish runs have started | Do not re-run `Release`. If `references/` is stale, run [`.github/workflows/generate-references.yml`](.github/workflows/generate-references.yml) manually (requires `Release` environment approval). |
+| Publish run, before the pub.dev upload (transient error or external pub.dev/OIDC setting) | That package is not on pub.dev | Fix the external setting if needed and re-run the failed job for that package (do not re-push the tag). If an adapter failed, do this promptly so apps can upgrade `posthog_flutter` and the adapter together (see [Publish order](#publish-order)). |
+| Publish run, before the pub.dev upload (source, validation, or workflow defect in the tagged commit) | That package is not on pub.dev | Do not re-run: [`.github/workflows/publish-pub-dev.yml`](.github/workflows/publish-pub-dev.yml) checks out the release tag, so retries run the same tagged files and fail again. Leave the existing tag unchanged, merge the fix to `main` with a changeset, and release a new version. |
+| Publish run, adapter wait timed out | Adapter not uploaded | Wait until `posthog_flutter` is live on pub.dev (or fix its publish run first), then re-run the adapter's failed job. |
+| Publish run, after the pub.dev upload (`Create GitHub release` failed) | Package is live on pub.dev | Do not re-run `Publish to pub.dev`, because pub.dev rejects an existing version. Create the GitHub release by hand from the tag and `CHANGELOG.md`, passing `--latest=false` for adapters. |
 
 ### Failed or cancelled release
 
@@ -88,9 +175,15 @@ Job inspection retries transient GitHub API failures up to three times. If inspe
 
 Alerts for the Release workflow reply to the approval thread in the release approvals Slack channel. The release workflow preserves the thread timestamp in a run artifact for 30 days, independently of release approval. Failed-job reruns reuse the latest available thread from the same or an earlier attempt. If the timestamp is missing, invalid, or unavailable, or the failed run is a pub.dev publish, the alert falls back to a new channel message. The completion workflow must be present on the default branch to run.
 
+A pub.dev publish alert for a package other than `posthog_flutter` names the tag of the run that failed, so you can tell which package to re-run. The `posthog_flutter` alert has no tag, as before.
+
+### Partly pushed tags
+
+The release workflow pushes each tag on its own. If a later push fails, the release commit is already on `main`, so a re-run cannot recover. Find the release commit, the one titled `chore: release ... [version bump]`, and check which of its tags are on the remote. A person cannot push the missing tags: the `pub.dev tags protection` ruleset restricts who can create these tags and requires them to be signed. Have a maintainer review a one-off recovery workflow that runs under the `Release` environment and uses the Releaser App to push each missing annotated tag at that exact commit, not at the current tip of `main`. Each push starts the publish run for that tag. If a tag exists but points at another commit, stop and investigate rather than moving it.
+
 ### Manual pub.dev publish (emergency only)
 
-In case of automation failure, you can manually publish:
+In case of automation failure, you can manually publish a package from its directory. This example uses `posthog_flutter`:
 
 ```bash
 flutter pub get

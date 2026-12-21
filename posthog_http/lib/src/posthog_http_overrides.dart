@@ -1,0 +1,528 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:posthog_flutter/posthog_flutter.dart';
+
+/// Records every `dart:io` [HttpClient] request into PostHog session replay.
+///
+/// Call [install] once at startup. Requests made through `package:http` and
+/// Dio with their default clients, `Image.network`, `NetworkAssetBundle`, and
+/// other Dart packages that use [HttpClient] are recorded.
+/// Each sample holds the URL with its query string and without credentials,
+/// the method, the status code, the start time, the duration until the
+/// response headers arrive, and the transfer size when the content lengths
+/// are known.
+///
+/// Requests to the hosts in [PostHogConfig.tracingHeaders] also get PostHog
+/// tracing headers.
+///
+/// Limits:
+/// * Does nothing on web.
+/// * Does not see requests made by native code, nor clients that do not use
+///   [HttpClient], such as `cupertino_http`, `cronet_http`, Dio's native or
+///   HTTP/2 adapters, and gRPC.
+/// * Records in the main isolate only. Requests made in other isolates are not
+///   recorded, even when [install] runs there.
+/// * Does not record clients created before [install].
+/// * An [HttpOverrides] that the app sets after [install] replaces this one.
+/// * [install] sets the global override only. Inside an
+///   [HttpOverrides.runZoned] zone created before [install], one that sets its
+///   own `createHttpClient`, or an [HttpOverrides.runWithHttpOverrides] zone,
+///   requests are not recorded.
+/// * Redirects followed by hand with [HttpClientResponse.redirect] record only
+///   the first request.
+///
+/// Use this hook or a client adapter such as `PostHogHttpClient`, not both:
+/// with both, a request is recorded twice. The exception is an adapter over a
+/// native client, such as `cupertino_http` or `cronet_http`, which this hook
+/// cannot see.
+abstract final class PostHogHttpOverrides {
+  PostHogHttpOverrides._();
+
+  /// Installs the hook.
+  ///
+  /// Call it in the main isolate, after any global [HttpOverrides] of your own
+  /// and before any HTTP client is created. Calling it again does nothing.
+  static void install() {
+    // HttpOverrides.current prefers a zone override, which must not outlive its
+    // zone as the global one.
+    final current = Zone.root.run(() => HttpOverrides.current);
+    if (current is _PostHogHttpOverrides) return;
+    HttpOverrides.global = _PostHogHttpOverrides(current);
+  }
+}
+
+class _PostHogHttpOverrides extends HttpOverrides {
+  _PostHogHttpOverrides(this._previous);
+
+  final HttpOverrides? _previous;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final previous = _previous;
+    final inner = previous != null
+        ? previous.createHttpClient(context)
+        : super.createHttpClient(context);
+    if (inner is _RecordingHttpClient) return inner;
+    return _RecordingHttpClient(inner);
+  }
+
+  @override
+  String findProxyFromEnvironment(Uri url, Map<String, String>? environment) {
+    final previous = _previous;
+    return previous != null
+        ? previous.findProxyFromEnvironment(url, environment)
+        : super.findProxyFromEnvironment(url, environment);
+  }
+}
+
+class _RecordingHttpClient implements HttpClient {
+  _RecordingHttpClient(this._inner);
+
+  final HttpClient _inner;
+
+  Future<HttpClientRequest> _track(
+    String method,
+    Uri Function() url,
+    Future<HttpClientRequest> Function() open,
+  ) {
+    final sample = _Sample();
+    final Future<HttpClientRequest> opened;
+    try {
+      opened = open();
+    } catch (_) {
+      sample.record(_failedOpen(method, url));
+      rethrow;
+    }
+    // Runs during the connect, so it adds nothing to the recorded duration.
+    // After open() succeeds, url() can't throw.
+    final tracingHeaders = Posthog().getTracingHeaders(url());
+    return opened.then(
+      (request) async => _RecordingHttpClientRequest(
+        request,
+        sample,
+        await tracingHeaders,
+      ),
+      onError: (Object error, StackTrace stackTrace) {
+        sample.record(_failedOpen(method, url));
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
+  }
+
+  // dart:io drops the fragment before it opens the request.
+  _Fields Function() _failedOpen(String method, Uri Function() url) => () => (
+        url: url().removeFragment(),
+        method: method,
+        statusCode: null,
+        transferSize: null,
+      );
+
+  Future<HttpClientRequest> _trackHost(
+    String method,
+    String host,
+    int port,
+    String path,
+    Future<HttpClientRequest> Function() open,
+  ) =>
+      _track(method, () => _hostUri(host, port, path), open);
+
+  @override
+  Future<HttpClientRequest> open(
+    String method,
+    String host,
+    int port,
+    String path,
+  ) =>
+      _trackHost(
+        method,
+        host,
+        port,
+        path,
+        () => _inner.open(method, host, port, path),
+      );
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) =>
+      _track(method, () => url, () => _inner.openUrl(method, url));
+
+  @override
+  Future<HttpClientRequest> get(String host, int port, String path) =>
+      _trackHost('GET', host, port, path, () => _inner.get(host, port, path));
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) =>
+      _track('GET', () => url, () => _inner.getUrl(url));
+
+  @override
+  Future<HttpClientRequest> post(String host, int port, String path) =>
+      _trackHost('POST', host, port, path, () => _inner.post(host, port, path));
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) =>
+      _track('POST', () => url, () => _inner.postUrl(url));
+
+  @override
+  Future<HttpClientRequest> put(String host, int port, String path) =>
+      _trackHost('PUT', host, port, path, () => _inner.put(host, port, path));
+
+  @override
+  Future<HttpClientRequest> putUrl(Uri url) =>
+      _track('PUT', () => url, () => _inner.putUrl(url));
+
+  @override
+  Future<HttpClientRequest> delete(String host, int port, String path) =>
+      _trackHost(
+        'DELETE',
+        host,
+        port,
+        path,
+        () => _inner.delete(host, port, path),
+      );
+
+  @override
+  Future<HttpClientRequest> deleteUrl(Uri url) =>
+      _track('DELETE', () => url, () => _inner.deleteUrl(url));
+
+  @override
+  Future<HttpClientRequest> patch(String host, int port, String path) =>
+      _trackHost(
+        'PATCH',
+        host,
+        port,
+        path,
+        () => _inner.patch(host, port, path),
+      );
+
+  @override
+  Future<HttpClientRequest> patchUrl(Uri url) =>
+      _track('PATCH', () => url, () => _inner.patchUrl(url));
+
+  @override
+  Future<HttpClientRequest> head(String host, int port, String path) =>
+      _trackHost('HEAD', host, port, path, () => _inner.head(host, port, path));
+
+  @override
+  Future<HttpClientRequest> headUrl(Uri url) =>
+      _track('HEAD', () => url, () => _inner.headUrl(url));
+
+  @override
+  Duration get idleTimeout => _inner.idleTimeout;
+
+  @override
+  set idleTimeout(Duration value) => _inner.idleTimeout = value;
+
+  @override
+  Duration? get connectionTimeout => _inner.connectionTimeout;
+
+  @override
+  set connectionTimeout(Duration? value) => _inner.connectionTimeout = value;
+
+  @override
+  int? get maxConnectionsPerHost => _inner.maxConnectionsPerHost;
+
+  @override
+  set maxConnectionsPerHost(int? value) => _inner.maxConnectionsPerHost = value;
+
+  @override
+  bool get autoUncompress => _inner.autoUncompress;
+
+  @override
+  set autoUncompress(bool value) => _inner.autoUncompress = value;
+
+  @override
+  String? get userAgent => _inner.userAgent;
+
+  @override
+  set userAgent(String? value) => _inner.userAgent = value;
+
+  @override
+  set authenticate(
+    Future<bool> Function(Uri url, String scheme, String? realm)? f,
+  ) =>
+      _inner.authenticate = f;
+
+  @override
+  void addCredentials(
+    Uri url,
+    String realm,
+    HttpClientCredentials credentials,
+  ) =>
+      _inner.addCredentials(url, realm, credentials);
+
+  @override
+  set connectionFactory(
+    Future<ConnectionTask<Socket>> Function(
+      Uri url,
+      String? proxyHost,
+      int? proxyPort,
+    )? f,
+  ) =>
+      _inner.connectionFactory = f;
+
+  @override
+  set findProxy(String Function(Uri url)? f) => _inner.findProxy = f;
+
+  @override
+  set authenticateProxy(
+    Future<bool> Function(String host, int port, String scheme, String? realm)?
+        f,
+  ) =>
+      _inner.authenticateProxy = f;
+
+  @override
+  void addProxyCredentials(
+    String host,
+    int port,
+    String realm,
+    HttpClientCredentials credentials,
+  ) =>
+      _inner.addProxyCredentials(host, port, realm, credentials);
+
+  @override
+  set badCertificateCallback(
+    bool Function(X509Certificate cert, String host, int port)? callback,
+  ) =>
+      _inner.badCertificateCallback = callback;
+
+  @override
+  set keyLog(Function(String line)? callback) => _inner.keyLog = callback;
+
+  @override
+  void close({bool force = false}) => _inner.close(force: force);
+}
+
+// Mirrors how HttpClient.open builds its URL, so a failed open records the
+// URL the request would have used.
+Uri _hostUri(String host, int port, String path) {
+  var fragmentStart = path.length;
+  var queryStart = path.length;
+  for (var i = path.length - 1; i >= 0; i--) {
+    final char = path[i];
+    if (char == '#') {
+      fragmentStart = i;
+      queryStart = i;
+    } else if (char == '?') {
+      queryStart = i;
+    }
+  }
+  String? query;
+  if (queryStart < fragmentStart) {
+    query = path.substring(queryStart + 1, fragmentStart);
+    path = path.substring(0, queryStart);
+  }
+  return Uri(scheme: 'http', host: host, port: port, path: path, query: query);
+}
+
+typedef _Fields = ({
+  Uri url,
+  String method,
+  int? statusCode,
+  int? transferSize,
+});
+
+class _Sample {
+  final DateTime _startTime = DateTime.now();
+  final Stopwatch _stopwatch = Stopwatch()..start();
+  bool _recorded = false;
+
+  void record(_Fields Function() fields) {
+    if (_recorded) return;
+    _recorded = true;
+    final duration = _stopwatch.elapsed;
+    // Recording must never fail the request.
+    try {
+      final sample = fields();
+      Posthog().captureNetworkRequest(
+        url: sample.url,
+        method: sample.method,
+        statusCode: sample.statusCode,
+        startTime: _startTime,
+        duration: duration,
+        transferSize: sample.transferSize,
+      );
+    } catch (_) {}
+  }
+}
+
+class _RecordingHttpClientRequest implements HttpClientRequest {
+  _RecordingHttpClientRequest(this._inner, this._sample, this._tracingHeaders);
+
+  final HttpClientRequest _inner;
+  final _Sample _sample;
+  Map<String, String>? _tracingHeaders;
+
+  // Applied on first write, so they also replace headers the app set after
+  // open().
+  void _setTracingHeaders() {
+    final headers = _tracingHeaders;
+    if (headers == null) return;
+    _tracingHeaders = null;
+    try {
+      headers.forEach(_inner.headers.set);
+    } catch (_) {}
+  }
+
+  Future<HttpClientResponse>? _source;
+  Future<HttpClientResponse>? _observed;
+
+  // Rethrows, so an error the app leaves unhandled stays unhandled. The cache
+  // keeps close() and done identical, as dart:io returns one future for both.
+  Future<HttpClientResponse> _observe(Future<HttpClientResponse> future) {
+    final observed = _observed;
+    if (observed != null && identical(future, _source)) return observed;
+    _source = future;
+    return _observed = future.then(
+      (response) {
+        _record(response);
+        return response;
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        _record();
+        Error.throwWithStackTrace(error, stackTrace);
+      },
+    );
+  }
+
+  // Clients skip close() when the upload fails, so close() can't record it.
+  Future<Object?> _recordFailure(Future<Object?> upload) => upload.then(
+        (value) => value,
+        onError: (Object error, StackTrace stackTrace) {
+          _record();
+          Error.throwWithStackTrace(error, stackTrace);
+        },
+      );
+
+  void _record([HttpClientResponse? response]) {
+    _sample.record(
+      () => (
+        url: _inner.uri,
+        method: _inner.method,
+        statusCode: response?.statusCode,
+        transferSize: _transferSize(response),
+      ),
+    );
+  }
+
+  int? _transferSize(HttpClientResponse? response) {
+    final sent = _inner.contentLength;
+    // A HEAD or 304 response can carry the length of a body it doesn't send.
+    final noBody = _inner.method == 'HEAD' || response?.statusCode == 304;
+    final received = noBody ? 0 : response?.contentLength ?? -1;
+    if (sent < 0 && received < 0) return null;
+    return (sent < 0 ? 0 : sent) + (received < 0 ? 0 : received);
+  }
+
+  @override
+  Future<HttpClientResponse> close() {
+    _setTracingHeaders();
+    return _observe(_inner.close());
+  }
+
+  @override
+  Future<HttpClientResponse> get done => _observe(_inner.done);
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) {
+    _inner.abort(exception, stackTrace);
+    _record();
+  }
+
+  @override
+  bool get persistentConnection => _inner.persistentConnection;
+
+  @override
+  set persistentConnection(bool value) => _inner.persistentConnection = value;
+
+  @override
+  bool get followRedirects => _inner.followRedirects;
+
+  @override
+  set followRedirects(bool value) => _inner.followRedirects = value;
+
+  @override
+  int get maxRedirects => _inner.maxRedirects;
+
+  @override
+  set maxRedirects(int value) => _inner.maxRedirects = value;
+
+  @override
+  String get method => _inner.method;
+
+  @override
+  Uri get uri => _inner.uri;
+
+  @override
+  int get contentLength => _inner.contentLength;
+
+  @override
+  set contentLength(int value) => _inner.contentLength = value;
+
+  @override
+  bool get bufferOutput => _inner.bufferOutput;
+
+  @override
+  set bufferOutput(bool value) => _inner.bufferOutput = value;
+
+  @override
+  HttpHeaders get headers => _inner.headers;
+
+  @override
+  List<Cookie> get cookies => _inner.cookies;
+
+  @override
+  HttpConnectionInfo? get connectionInfo => _inner.connectionInfo;
+
+  @override
+  Encoding get encoding => _inner.encoding;
+
+  @override
+  set encoding(Encoding value) => _inner.encoding = value;
+
+  @override
+  void add(List<int> data) {
+    _setTracingHeaders();
+    _inner.add(data);
+  }
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _inner.addError(error, stackTrace);
+
+  @override
+  Future<Object?> addStream(Stream<List<int>> stream) {
+    _setTracingHeaders();
+    return _recordFailure(_inner.addStream(stream));
+  }
+
+  @override
+  Future<Object?> flush() {
+    _setTracingHeaders();
+    return _recordFailure(_inner.flush());
+  }
+
+  @override
+  void write(Object? object) {
+    _setTracingHeaders();
+    _inner.write(object);
+  }
+
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) {
+    _setTracingHeaders();
+    _inner.writeAll(objects, separator);
+  }
+
+  @override
+  void writeln([Object? object = '']) {
+    _setTracingHeaders();
+    _inner.writeln(object);
+  }
+
+  @override
+  void writeCharCode(int charCode) {
+    _setTracingHeaders();
+    _inner.writeCharCode(charCode);
+  }
+}

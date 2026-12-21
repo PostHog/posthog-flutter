@@ -23,21 +23,17 @@ import android.view.ViewGroup
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.annotation.RequiresApi
 import androidx.annotation.VisibleForTesting
-import com.posthog.PersonProfiles
 import com.posthog.PostHog
 import com.posthog.PostHogBeforeSend
 import com.posthog.PostHogBootstrapConfig
-import com.posthog.PostHogCompression
 import com.posthog.PostHogConfig
 import com.posthog.PostHogEvent
 import com.posthog.PostHogFeatureFlagsLoaded
 import com.posthog.PostHogFeatureFlagsSubscription
 import com.posthog.android.PostHogAndroid
 import com.posthog.android.PostHogAndroidConfig
-import com.posthog.android.internal.getApplicationInfo
 import com.posthog.android.replay.PostHogInternalReplayApi
 import com.posthog.android.replay.PostHogReplayIntegration
-import com.posthog.android.replay.PostHogScreenshotColorMode
 import com.posthog.internal.PostHogSessionManager
 import com.posthog.logs.PostHogLogSeverity
 import io.flutter.embedding.engine.FlutterEngine
@@ -52,6 +48,7 @@ import io.flutter.plugin.common.PluginRegistry
 import java.util.Date
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 private const val FLUTTER_VIEW_CLASS_PREFIX = "io.flutter"
@@ -175,7 +172,20 @@ class PosthogFlutterPlugin :
     // config.dateProvider, which prefers the network-time clock on API 33+ and
     // can diverge from System.currentTimeMillis. Replay is ordered by
     // timestamp, so Flutter frames must use the same clock.
-    private val snapshotSender = SnapshotSender(::replayTimeMillis)
+    private val snapshotSender = SnapshotSender(currentTimeMillis = ::replayTimeMillis)
+
+    @VisibleForTesting
+    internal var networkCaptureGate: () -> Boolean = { isNetworkCaptureEnabled() }
+
+    @VisibleForTesting
+    internal var networkEventSender: (String, String, Int?, Long, Long, Long?) -> Unit = { url, method, status, start, duration, size ->
+        snapshotSender.sendNetworkEvent(url, method, status, start, duration, size)
+    }
+
+    @VisibleForTesting
+    internal fun awaitSnapshotWork() {
+        snapshotSendExecutor.submit {}.get(5, TimeUnit.SECONDS)
+    }
 
     private fun replayTimeMillis(): Long = postHogConfig?.dateProvider?.currentTimeMillis() ?: System.currentTimeMillis()
 
@@ -222,50 +232,7 @@ class PosthogFlutterPlugin :
 
     private fun initPlugin() {
         try {
-            val ai = getApplicationInfo(applicationContext)
-            val bundle = ai.metaData ?: Bundle()
-            val autoInit = bundle.getBoolean("com.posthog.posthog.AUTO_INIT", true)
-
-            if (!autoInit) {
-                Log.i("PostHog", "com.posthog.posthog.AUTO_INIT is disabled!")
-                return
-            }
-
-            val projectToken = bundle.getString("com.posthog.posthog.PROJECT_TOKEN")?.trim()
-
-            if (projectToken.isNullOrEmpty()) {
-                Log.e("PostHog", "com.posthog.posthog.PROJECT_TOKEN must be provided!")
-                return
-            }
-
-            val host =
-                bundle
-                    .getString("com.posthog.posthog.POSTHOG_HOST", PostHogConfig.DEFAULT_HOST)
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: PostHogConfig.DEFAULT_HOST
-            // Check new key first, then legacy key, default to true
-            val captureApplicationLifecycleEvents =
-                if (bundle.containsKey("com.posthog.posthog.CAPTURE_APPLICATION_LIFECYCLE_EVENTS")) {
-                    bundle.getBoolean("com.posthog.posthog.CAPTURE_APPLICATION_LIFECYCLE_EVENTS", true)
-                } else {
-                    bundle.getBoolean("com.posthog.posthog.TRACK_APPLICATION_LIFECYCLE_EVENTS", true)
-                }
-            val debug = bundle.getBoolean("com.posthog.posthog.DEBUG", false)
-            val capturePushNotificationSubscriptions =
-                bundle.getBoolean("com.posthog.posthog.CAPTURE_PUSH_NOTIFICATION_SUBSCRIPTIONS", true)
-            val capturePushNotificationOpened =
-                bundle.getBoolean("com.posthog.posthog.CAPTURE_PUSH_NOTIFICATION_OPENED", true)
-
-            val posthogConfig = mutableMapOf<String, Any>()
-            posthogConfig["projectToken"] = projectToken
-            posthogConfig["host"] = host
-            posthogConfig["captureApplicationLifecycleEvents"] = captureApplicationLifecycleEvents
-            posthogConfig["debug"] = debug
-            posthogConfig["capturePushNotificationSubscriptions"] = capturePushNotificationSubscriptions
-            posthogConfig["capturePushNotificationOpened"] = capturePushNotificationOpened
-
-            setupPostHog(posthogConfig)
+            manifestSetupArgs(applicationContext)?.let { setupPostHog(it) }
         } catch (e: Throwable) {
             Log.e("PostHog", "initPlugin error: $e")
         }
@@ -446,6 +413,10 @@ class PosthogFlutterPlugin :
                 handleMetaEvent(call, result)
             }
 
+            "sendNetworkEvent" -> {
+                handleNetworkEvent(call, result)
+            }
+
             "sendFullSnapshot" -> {
                 handleSendFullSnapshot(call, result)
             }
@@ -590,6 +561,50 @@ class PosthogFlutterPlugin :
         }
     }
 
+    @VisibleForTesting
+    internal fun isNetworkCaptureEnabled(
+        remoteEnabled: Boolean? = PostHog.getConfig<PostHogConfig>()?.remoteConfigHolder?.isCaptureNetworkTimingEnabled(),
+        replayActive: Boolean = isSessionReplayActive(),
+    ): Boolean = (remoteEnabled ?: true) && replayActive
+
+    private fun handleNetworkEvent(
+        call: MethodCall,
+        result: Result,
+    ) {
+        try {
+            val url = call.argument<String>("url")
+            val method = call.argument<String>("method")
+            val startMs = call.argument<Number>("startTimestampMs")?.toLong()
+            val durationMs = call.argument<Number>("durationMs")?.toLong()
+            if (url == null || method == null || startMs == null || durationMs == null) {
+                result.error("INVALID_ARGUMENT", "Missing network event arguments", null)
+                return
+            }
+            val statusCode = call.argument<Number>("statusCode")?.toInt()
+            val transferSize = call.argument<Number>("transferSize")?.toLong()
+
+            // Dart doesn't await the reply; the work runs on the snapshot executor so it
+            // stays ordered after queued meta and full-snapshot work.
+            result.success(null)
+            try {
+                snapshotSendExecutor.execute {
+                    try {
+                        if (networkCaptureGate()) {
+                            networkEventSender(url, method, statusCode, startMs, durationMs, transferSize)
+                        }
+                    } catch (e: Throwable) {
+                        Log.w("PostHog", "Network request dropped: $e")
+                    }
+                }
+            } catch (e: Throwable) {
+                // Already replied above, so a submit failure must not reach the outer result.error.
+                Log.w("PostHog", "Network request dropped, executor is shut down: $e")
+            }
+        } catch (e: Throwable) {
+            result.error("PosthogFlutterException", e.localizedMessage, null)
+        }
+    }
+
     // Replying after the work keeps Dart's await as backpressure: a
     // throttleDelay below the encode time self-regulates instead of growing
     // the queue. Rejection means the engine detached; drop, don't throw.
@@ -648,303 +663,105 @@ class PosthogFlutterPlugin :
     }
 
     private fun setupPostHog(posthogConfig: Map<String, Any>) {
-        val projectToken = (posthogConfig["projectToken"] as String?)?.trim()
-        if (projectToken.isNullOrEmpty()) {
-            Log.e("PostHog", "projectToken must be provided!")
-            return
-        }
-
-        val host =
-            (posthogConfig["host"] as String?)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: PostHogConfig.DEFAULT_HOST
-
-        val config =
-            PostHogAndroidConfig(projectToken, host).apply {
-                captureScreenViews = false
-                captureDeepLinks = false
-                posthogConfig.getIfNotNull<Boolean>("captureApplicationLifecycleEvents") {
-                    captureApplicationLifecycleEvents = it
-                }
-                posthogConfig.getIfNotNull<Boolean>("debug") {
-                    debug = it
-                }
-                posthogConfig.getIfNotNull<Int>("flushAt") {
-                    flushAt = it
-                }
-                posthogConfig.getIfNotNull<Int>("maxQueueSize") {
-                    maxQueueSize = it
-                }
-                posthogConfig.getIfNotNull<Int>("maxBatchSize") {
-                    maxBatchSize = it
-                }
-                posthogConfig.getIfNotNull<Int>("flushInterval") {
-                    flushIntervalSeconds = it
-                }
-                posthogConfig.getIfNotNull<Boolean>("sendFeatureFlagEvents") {
-                    sendFeatureFlagEvent = it
-                }
-                posthogConfig.getIfNotNull<Boolean>("preloadFeatureFlags") {
-                    preloadFeatureFlags = it
-                }
-                posthogConfig.getIfNotNull<List<String>>("evaluationContexts") {
-                    evaluationContexts = it
-                }
-                posthogConfig.getIfNotNull<Int>("featureFlagRequestMaxRetries") {
-                    featureFlagRequestMaxRetries = it
-                }
-                posthogConfig.getIfNotNull<Boolean>("optOut") {
-                    optOut = it
-                }
-                posthogConfig.getIfNotNull<String>("personProfiles") {
-                    when (it) {
-                        "never" -> personProfiles = PersonProfiles.NEVER
-                        "always" -> personProfiles = PersonProfiles.ALWAYS
-                        "identifiedOnly" -> personProfiles = PersonProfiles.IDENTIFIED_ONLY
-                    }
-                }
-                posthogConfig.getIfNotNull<String>("compression") {
-                    when (it) {
-                        "gzip" -> compression = PostHogCompression.GZIP
-                        "none" -> compression = PostHogCompression.NONE
-                    }
-                }
-                posthogConfig.getIfNotNull<String>("captureAiCompression") {
-                    when (it) {
-                        "gzip" -> captureAiCompression = PostHogCompression.GZIP
-                        "none" -> captureAiCompression = PostHogCompression.NONE
-                    }
-                }
-                posthogConfig.getIfNotNull<Int>("captureAiMaxQueueSize") {
-                    captureAiMaxQueueSize = it
-                }
-                posthogConfig.getIfNotNull<Int>("captureAiTimeoutSeconds") {
-                    captureAiTimeout = it
-                }
-                posthogConfig.getIfNotNull<Int>("captureAiMaxEventBytes") {
-                    captureAiMaxEventBytes = it
-                }
-                posthogConfig.getIfNotNull<Boolean>("sessionReplay") {
-                    sessionReplay = it
-                }
-
-                this.sessionReplayConfig.captureLogcat = false
-
-                posthogConfig.getIfNotNull<Map<String, Any>>("sessionReplayConfig") { replayConfig ->
-                    this.sessionReplayConfig.captureTouches = replayConfig["captureTouches"] as? Boolean ?: true
-                    replayConfig.getIfNotNull<Double>("sampleRate") {
-                        this.sessionReplayConfig.sampleRate = it
-                    }
-                    (replayConfig["throttleDelayMs"] as? Number)?.let {
-                        this.sessionReplayConfig.throttleDelayMs = it.toLong()
-                    }
-                    this.sessionReplayConfig.verifyScreenshotMaskAlignment =
-                        replayConfig["verifyScreenshotMaskAlignment"] as? Boolean ?: false
-                    (replayConfig["screenshotScale"] as? Number)?.let {
-                        this.sessionReplayConfig.screenshotScale = it.toFloat()
-                    }
-                    (replayConfig["screenshotCompressionQuality"] as? Number)?.let {
-                        this.sessionReplayConfig.screenshotCompressionQuality = it.toInt()
-                    }
-                    this.sessionReplayConfig.screenshotColorMode =
-                        when (replayConfig["screenshotColorMode"]) {
-                            "rgb565" -> PostHogScreenshotColorMode.RGB_565
-                            else -> PostHogScreenshotColorMode.ARGB_8888
-                        }
-                    // Unconditional: only bridged captures read these, so a
-                    // runtime bridge toggle honors them.
-                    (replayConfig["maskAllTexts"] as? Boolean)?.let {
-                        this.sessionReplayConfig.maskAllTextInputs = it
-                    }
-                    (replayConfig["maskAllImages"] as? Boolean)?.let {
-                        this.sessionReplayConfig.maskAllImages = it
-                    }
-                    if (sessionReplay) {
-                        val captureNativeScreens =
-                            replayConfig["captureNativeScreens"] as? Boolean ?: false
-                        if (captureNativeScreens) {
-                            mainHandler.post { startOcclusionDetector() }
-                        } else {
-                            mainHandler.post { disableOcclusionDetector() }
-                        }
+        val config = buildPostHogConfig(posthogConfig) ?: return
+        config.apply {
+            posthogConfig.getIfNotNull<Map<String, Any>>("sessionReplayConfig") { replayConfig ->
+                if (sessionReplay) {
+                    val captureNativeScreens =
+                        replayConfig["captureNativeScreens"] as? Boolean ?: false
+                    if (captureNativeScreens) {
+                        mainHandler.post { startOcclusionDetector() }
                     } else {
                         mainHandler.post { disableOcclusionDetector() }
                     }
+                } else {
+                    mainHandler.post { disableOcclusionDetector() }
                 }
+            }
 
-                // Configure surveys
-                posthogConfig.getIfNotNull<Boolean>("surveys") {
-                    surveys = it
-                    if (surveys) {
-                        // The native SDK ignores a repeated setup() and keeps the delegate from the
-                        // first one. A new instance here would render nothing yet still receive
-                        // every Dart survey action, so each action comes back as SurveyInvalidated.
-                        val delegate = flutterSurveysDelegate ?: PostHogFlutterSurveysDelegate(channel)
-                        // Dart's setup confirms its handler is ready before resuming a detached survey.
-                        delegate.attachToEngine(channel)
-                        surveysConfig.surveysDelegate = delegate
-                        flutterSurveysDelegate = delegate
-                    }
+            // Configure surveys
+            posthogConfig.getIfNotNull<Boolean>("surveys") {
+                if (it) {
+                    // The native SDK ignores a repeated setup() and keeps the delegate from the
+                    // first one. A new instance here would render nothing yet still receive
+                    // every Dart survey action, so each action comes back as SurveyInvalidated.
+                    val delegate = flutterSurveysDelegate ?: PostHogFlutterSurveysDelegate(channel)
+                    // Dart's setup confirms its handler is ready before resuming a detached survey.
+                    delegate.attachToEngine(channel)
+                    surveysConfig.surveysDelegate = delegate
+                    flutterSurveysDelegate = delegate
                 }
+            }
 
-                // Configure error tracking autocapture
-                posthogConfig.getIfNotNull<Map<String, Any>>("errorTrackingConfig") { errorConfig ->
-                    errorConfig.getIfNotNull<Boolean>("captureNativeExceptions") {
-                        errorTrackingConfig.autoCapture = it
+            posthogConfig.getIfNotNull<Boolean>("pushIdentityProviderEnabled") { enabled ->
+                if (enabled) {
+                    // Anchor only if unowned: a live owner is never displaced by a
+                    // secondary engine's setup() (e.g. a background isolate). Every
+                    // provider-enabled engine is kept as a candidate so detach can
+                    // promote a survivor instead of orphaning the route.
+                    pushChannelCandidates.add(channel)
+                    if (activeChannel == null) {
+                        activeChannel = channel
                     }
-                    errorConfig.getIfNotNull<Boolean>("captureNativeCrashes") {
-                        errorTrackingConfig.captureNativeCrashes = it
-                    }
-                    errorConfig.getIfNotNull<List<String>>("inAppIncludes") { includes ->
-                        errorTrackingConfig.inAppIncludes.addAll(includes)
-                    }
-                    errorConfig.getIfNotNull<Map<String, Any>>("exceptionSteps") { stepsConfig ->
-                        stepsConfig.getIfNotNull<Boolean>("enabled") {
-                            errorTrackingConfig.exceptionSteps.enabled = it
-                        }
-                        stepsConfig.getIfNotNull<Int>("maxBytes") {
-                            errorTrackingConfig.exceptionSteps.maxBytes = it
-                        }
-                    }
-                }
-
-                // Configure logs (beforeSend runs Dart-side). Each field is only
-                // present when the user set it; unset fields keep native defaults.
-                posthogConfig.getIfNotNull<Map<String, Any>>("logs") { logsConfig ->
-                    logsConfig.getIfNotNull<String>("serviceName") {
-                        logs.serviceName = it
-                    }
-                    logsConfig.getIfNotNull<String>("serviceVersion") {
-                        logs.serviceVersion = it
-                    }
-                    logsConfig.getIfNotNull<String>("environment") {
-                        logs.environment = it
-                    }
-                    logsConfig.getIfNotNull<Map<String, Any>>("resourceAttributes") {
-                        logs.resourceAttributes = it
-                    }
-                    logsConfig.getIfNotNull<Int>("flushIntervalSeconds") {
-                        logs.flushIntervalSeconds = it
-                    }
-                    logsConfig.getIfNotNull<Int>("flushAt") {
-                        logs.flushAt = it
-                    }
-                    logsConfig.getIfNotNull<Int>("maxBatchSize") {
-                        logs.maxBatchSize = it
-                    }
-                    logsConfig.getIfNotNull<Int>("maxBufferSize") {
-                        logs.maxBufferSize = it
-                    }
-                    logsConfig.getIfNotNull<Int>("rateCapMaxLogs") {
-                        logs.rateCapMaxLogs = it
-                    }
-                    logsConfig.getIfNotNull<Int>("rateCapWindowSeconds") {
-                        logs.rateCapWindowSeconds = it
-                    }
-                }
-
-                // Bootstrap precedence and flag layering live in the native SDK; forward values only.
-                posthogConfig.getIfNotNull<Map<String, Any>>("bootstrap") {
-                    this.bootstrap = bootstrapConfigFromMap(it)
-                }
-
-                posthogConfig.getIfNotNull<Boolean>("capturePushNotificationSubscriptions") {
-                    capturePushNotificationSubscriptions = it
-                }
-                posthogConfig.getIfNotNull<Boolean>("capturePushNotificationOpened") {
-                    capturePushNotificationOpened = it
-                }
-                posthogConfig.getIfNotNull<Boolean>("pushIdentityProviderEnabled") { enabled ->
-                    if (enabled) {
-                        // Anchor only if unowned: a live owner is never displaced by a
-                        // secondary engine's setup() (e.g. a background isolate). Every
-                        // provider-enabled engine is kept as a candidate so detach can
-                        // promote a survivor instead of orphaning the route.
-                        pushChannelCandidates.add(channel)
-                        if (activeChannel == null) {
-                            activeChannel = channel
-                        }
-                        pushIdentityProvider = { distinctId, appId, completion ->
-                            runOnMainThread {
-                                // Read on the main thread (where detach nulls the field) so
-                                // the check and send are atomic w.r.t. teardown; declining
-                                // now beats the native 10s mint watchdog timing out.
-                                val target = activeChannel
-                                if (target == null) {
-                                    declinePushIdentity(completion, "no Flutter engine attached")
-                                } else {
-                                    try {
-                                        target.invokeMethod(
-                                            "pushIdentityProvider",
-                                            mapOf("distinctId" to distinctId, "appId" to appId),
-                                            object : MethodChannel.Result {
-                                                override fun success(res: Any?) =
-                                                    if (res == null || res is String) {
-                                                        completion(res as String?)
-                                                    } else {
-                                                        declinePushIdentity(
-                                                            completion,
-                                                            "pushIdentityProvider returned a non-String reply",
-                                                        )
-                                                    }
-
-                                                override fun error(
-                                                    errorCode: String,
-                                                    errorMessage: String?,
-                                                    errorDetails: Any?,
-                                                ) = declinePushIdentity(
-                                                    completion,
-                                                    "pushIdentityProvider threw: $errorCode ${errorMessage.orEmpty()}",
-                                                )
-
-                                                override fun notImplemented() =
+                    pushIdentityProvider = { distinctId, appId, completion ->
+                        runOnMainThread {
+                            // Read on the main thread (where detach nulls the field) so
+                            // the check and send are atomic w.r.t. teardown; declining
+                            // now beats the native 10s mint watchdog timing out.
+                            val target = activeChannel
+                            if (target == null) {
+                                declinePushIdentity(completion, "no Flutter engine attached")
+                            } else {
+                                try {
+                                    target.invokeMethod(
+                                        "pushIdentityProvider",
+                                        mapOf("distinctId" to distinctId, "appId" to appId),
+                                        object : MethodChannel.Result {
+                                            override fun success(res: Any?) =
+                                                if (res == null || res is String) {
+                                                    completion(res as String?)
+                                                } else {
                                                     declinePushIdentity(
                                                         completion,
-                                                        "pushIdentityProvider not implemented on the Dart side",
+                                                        "pushIdentityProvider returned a non-String reply",
                                                     )
-                                            },
-                                        )
-                                    } catch (e: Throwable) {
-                                        declinePushIdentity(
-                                            completion,
-                                            "pushIdentityProvider dispatch failed: ${e.message}",
-                                        )
-                                    }
+                                                }
+
+                                            override fun error(
+                                                errorCode: String,
+                                                errorMessage: String?,
+                                                errorDetails: Any?,
+                                            ) = declinePushIdentity(
+                                                completion,
+                                                "pushIdentityProvider threw: $errorCode ${errorMessage.orEmpty()}",
+                                            )
+
+                                            override fun notImplemented() =
+                                                declinePushIdentity(
+                                                    completion,
+                                                    "pushIdentityProvider not implemented on the Dart side",
+                                                )
+                                        },
+                                    )
+                                } catch (e: Throwable) {
+                                    declinePushIdentity(
+                                        completion,
+                                        "pushIdentityProvider dispatch failed: ${e.message}",
+                                    )
                                 }
                             }
                         }
                     }
                 }
-
-                // Flutter apps translate in Dart, so native resources don't say what's shown
-                detectAppLanguage = false
-                sdkName = "posthog-flutter"
-                sdkVersion = postHogVersion
-
-                // Native lifecycle events never pass through Dart, so the version Dart
-                // reports at setup is added here, once per app build.
-                posthogConfig.getIfNotNull<String>("flutterVersion") { flutterVersion ->
-                    if (flutterVersion.isNotEmpty()) {
-                        addBeforeSend(
-                            PostHogBeforeSend { event ->
-                                if (event.event == "Application Installed" || event.event == "Application Updated") {
-                                    event.properties?.put("\$flutter_version", flutterVersion)
-                                }
-                                event
-                            },
-                        )
-                    }
-                }
-                nativeBeforeSendSnapshot().forEach { this.addBeforeSend(it) }
-
-                posthogConfig.getIfNotNull<Boolean>("disableGeoIp") {
-                    disableGeoIp = it
-                }
             }
+        }
 
         lastBuiltConfig = config
-        PostHogAndroid.setup(applicationContext, config)
+        // Native ignores a second setup but still reapplies its Android config, which marks a
+        // foreground app as backgrounded, so skip it when early setup or another engine got there first.
+        if (PostHog.distinctId().isEmpty()) {
+            PostHogAndroid.setup(applicationContext, config)
+        }
         // Native ignores setup while an instance is active, so follow the config it actually holds.
         val activeConfig = PostHog.getConfig<PostHogConfig>() as? PostHogAndroidConfig
         if (activeConfig !== postHogConfig) {
@@ -2494,17 +2311,6 @@ class PosthogFlutterPlugin :
         }
     }
 
-    // Call the `completion` closure if cast to map value with `key` and type `T` is successful.
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> Map<String, Any>.getIfNotNull(
-        key: String,
-        callback: (T) -> Unit,
-    ) {
-        (get(key) as? T)?.let {
-            callback(it)
-        }
-    }
-
     private fun openUrl(
         call: MethodCall,
         result: Result,
@@ -2593,9 +2399,10 @@ class PosthogFlutterPlugin :
          * Return the event, changed or not, to send it, or `null` to drop it. No hooks
          * are added by default.
          *
-         * Add hooks before the SDK is set up: before `Posthog().setup()` runs in Dart,
-         * or in `Application.onCreate` when the SDK is set up from the manifest
-         * (`com.posthog.posthog.AUTO_INIT`). Hooks added later apply from the next setup.
+         * Hooks apply to every event sent after they're added, including when the SDK
+         * is already set up. Add them in `Application.onCreate` to also see events sent
+         * at process start, such as `Application Installed` and `Application Updated`,
+         * and events from background starts.
          *
          * ```kotlin
          * // MainApplication.onCreate
@@ -2609,7 +2416,24 @@ class PosthogFlutterPlugin :
             synchronized(nativeBeforeSend) { nativeBeforeSend.add(beforeSend) }
         }
 
-        private fun nativeBeforeSendSnapshot(): List<PostHogBeforeSend> = synchronized(nativeBeforeSend) { nativeBeforeSend.toList() }
+        internal fun runNativeBeforeSend(event: PostHogEvent): PostHogEvent? {
+            val hooks = synchronized(nativeBeforeSend) { nativeBeforeSend.toList() }
+            var current = event
+            for (hook in hooks) {
+                val result = hook.run(current) ?: return null
+                // copy() and the constructor don't carry options, so keep the previous hook's (as PostHogStateless.runBeforeSend does).
+                if (result !== current && result.options == null) {
+                    result.options = current.options
+                }
+                current = result
+            }
+            // posthog-android gives a returned copy without options the ones it passed in, so clear
+            // them there too, or a hook's `event.options = null` after a copy gets undone.
+            if (current !== event && current.options == null) {
+                event.options = null
+            }
+            return current
+        }
 
         @VisibleForTesting
         internal fun resetNativeBeforeSendForTesting() {

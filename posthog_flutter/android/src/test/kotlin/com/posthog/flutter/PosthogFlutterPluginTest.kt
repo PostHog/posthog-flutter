@@ -23,6 +23,8 @@ import io.flutter.plugin.common.StandardMethodCodec
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -98,6 +100,92 @@ internal class PosthogFlutterPluginTest {
         plugin.onMethodCall(call, afterReattach)
         Mockito.verify(afterReattach, Mockito.never()).success(null)
         plugin.onDetachedFromEngine(binding)
+    }
+
+    @Test
+    fun networkCaptureGate_requiresRemoteEnabledAndReplayActive() {
+        val plugin = PosthogFlutterPlugin()
+        assertTrue(plugin.isNetworkCaptureEnabled(remoteEnabled = true, replayActive = true))
+        assertFalse(plugin.isNetworkCaptureEnabled(remoteEnabled = false, replayActive = true))
+        assertFalse(plugin.isNetworkCaptureEnabled(remoteEnabled = true, replayActive = false))
+        assertTrue(plugin.isNetworkCaptureEnabled(remoteEnabled = null, replayActive = true))
+    }
+
+    @Test
+    fun networkCaptureGate_isClosedWhenPostHogIsNotSetUp() {
+        assertFalse(PosthogFlutterPlugin().isNetworkCaptureEnabled())
+    }
+
+    @Test
+    fun onMethodCall_sendNetworkEvent_missingArguments_returnsError() {
+        val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
+
+        PosthogFlutterPlugin().onMethodCall(MethodCall("sendNetworkEvent", mapOf("url" to "u")), mockResult)
+
+        Mockito.verify(mockResult).error(Mockito.eq("INVALID_ARGUMENT"), Mockito.anyString(), Mockito.isNull())
+    }
+
+    private class NetworkCalls {
+        val sent = java.util.Collections.synchronizedList(mutableListOf<List<Any?>>())
+        val gateChecked = CountDownLatch(1)
+        val done = CountDownLatch(1)
+    }
+
+    private fun pluginWithNetworkSeams(gateOpen: Boolean): Pair<PosthogFlutterPlugin, NetworkCalls> {
+        val calls = NetworkCalls()
+        val plugin = PosthogFlutterPlugin()
+        plugin.networkCaptureGate = {
+            calls.gateChecked.countDown()
+            gateOpen
+        }
+        plugin.networkEventSender = { url, method, status, start, duration, size ->
+            calls.sent.add(listOf(url, method, status, start, duration, size))
+            calls.done.countDown()
+        }
+        return plugin to calls
+    }
+
+    private fun networkArgs(
+        start: Number,
+        duration: Number,
+        size: Number?,
+    ) = mapOf(
+        "url" to "https://x.test/a?b=1",
+        "method" to "POST",
+        "statusCode" to 201,
+        "startTimestampMs" to start,
+        "durationMs" to duration,
+        "transferSize" to size,
+    )
+
+    @Test
+    fun onMethodCall_sendNetworkEvent_gateOpen_sendsParsedValuesForIntAndLongNumbers() {
+        listOf(
+            networkArgs(1000, 250, 512) to listOf<Any?>("https://x.test/a?b=1", "POST", 201, 1000L, 250L, 512L),
+            networkArgs(1700000000000L, 250L, 512L) to listOf<Any?>("https://x.test/a?b=1", "POST", 201, 1700000000000L, 250L, 512L),
+        ).forEach { (args, expected) ->
+            val (plugin, calls) = pluginWithNetworkSeams(gateOpen = true)
+            val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
+
+            plugin.onMethodCall(MethodCall("sendNetworkEvent", args), mockResult)
+
+            Mockito.verify(mockResult).success(null)
+            assertTrue(calls.done.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf(expected), calls.sent.toList())
+        }
+    }
+
+    @Test
+    fun onMethodCall_sendNetworkEvent_gateClosed_sendsNothing() {
+        val (plugin, calls) = pluginWithNetworkSeams(gateOpen = false)
+        val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
+
+        plugin.onMethodCall(MethodCall("sendNetworkEvent", networkArgs(1000, 250, 512)), mockResult)
+
+        Mockito.verify(mockResult).success(null)
+        assertTrue(calls.gateChecked.await(5, TimeUnit.SECONDS))
+        plugin.awaitSnapshotWork()
+        assertTrue(calls.sent.isEmpty())
     }
 
     @Test
@@ -425,6 +513,52 @@ internal class PosthogFlutterPluginTest {
 
         assertNull(result)
         assertEquals(listOf<Any?>("3.35.0"), seen)
+    }
+
+    @Test
+    fun runNativeBeforeSend_copiedEvent_keepsIncomingOptions() {
+        var seen: Any? = null
+        PosthogFlutterPlugin.addBeforeSend { event -> event.copy(event = "renamed") }
+        PosthogFlutterPlugin.addBeforeSend { event ->
+            seen = event.options?.get("process_person_profile")
+            event
+        }
+        val event = PostHogEvent("custom", "id", properties = mutableMapOf())
+        event.options = mutableMapOf("process_person_profile" to false)
+
+        val result = assertNotNull(PosthogFlutterPlugin.runNativeBeforeSend(event))
+
+        assertEquals(false, seen)
+        assertEquals(false, result.options?.get("process_person_profile"))
+    }
+
+    @Test
+    fun runNativeBeforeSend_copiedEvent_keepsPreviousHookOptions() {
+        PosthogFlutterPlugin.addBeforeSend { event ->
+            event.copy().also { it.options = mutableMapOf("cookieless_mode" to true) }
+        }
+        PosthogFlutterPlugin.addBeforeSend { event -> event.copy(event = "step2") }
+
+        val result = assertNotNull(PosthogFlutterPlugin.runNativeBeforeSend(PostHogEvent("custom", "id", properties = mutableMapOf())))
+
+        assertEquals("step2", result.event)
+        assertEquals(true, result.options?.get("cookieless_mode"))
+    }
+
+    @Test
+    fun runNativeBeforeSend_clearedOptionsAfterCopy_staysCleared() {
+        PosthogFlutterPlugin.addBeforeSend { event -> event.copy(event = "renamed") }
+        PosthogFlutterPlugin.addBeforeSend { event ->
+            event.options = null
+            event
+        }
+        val event = PostHogEvent("custom", "id", properties = mutableMapOf())
+        event.options = mutableMapOf("process_person_profile" to false)
+
+        val result = assertNotNull(PosthogFlutterPlugin.runNativeBeforeSend(event))
+
+        assertNull(result.options)
+        assertNull(event.options)
     }
 
     @Test

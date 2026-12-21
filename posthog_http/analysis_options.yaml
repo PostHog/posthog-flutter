@@ -1,0 +1,11 @@
+analyzer:
+  exclude:
+    - build/**
+    - node_modules/**
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    unnecessary_library_name: false
+    avoid_annotating_with_dynamic: true
+    avoid_dynamic_calls: true

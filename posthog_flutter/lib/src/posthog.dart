@@ -15,6 +15,7 @@ import 'posthog_flutter_platform_interface.dart';
 import 'posthog_internal_events.dart';
 import 'posthog_observer.dart';
 import 'replay/mask/posthog_mask_controller.dart';
+import 'util/logging.dart';
 import 'utils/project_token.dart';
 
 /// Entry point for the PostHog Flutter SDK.
@@ -1325,6 +1326,42 @@ class Posthog {
   /// session ID.
   Future<String?> getSessionId() => _posthog.getSessionId();
 
+  /// Returns the PostHog tracing headers for a request to [url], or an empty
+  /// map when its host isn't in [PostHogConfig.tracingHeaders].
+  ///
+  /// `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
+  /// you. With any other HTTP client, call it for each request and set the
+  /// returned headers, replacing existing values. Never throws.
+  Future<Map<String, String>> getTracingHeaders(Uri url) async {
+    try {
+      final hosts = _config?.tracingHeaders ?? const <String>[];
+      final host = url.host.toLowerCase();
+      if (host.isEmpty ||
+          !hosts.any((entry) => entry.trim().toLowerCase() == host)) {
+        return const {};
+      }
+      final (distinctId, sessionId) =
+          await (getDistinctId(), getSessionId()).wait;
+      // Sending the session ID alone would hide the person from the backend,
+      // so send neither.
+      if (!_isHeaderValue(distinctId)) return const {};
+      return {
+        if (distinctId.isNotEmpty) 'X-POSTHOG-DISTINCT-ID': distinctId,
+        if (sessionId != null &&
+            sessionId.isNotEmpty &&
+            _isHeaderValue(sessionId))
+          'X-POSTHOG-SESSION-ID': sessionId,
+      };
+    } catch (e) {
+      printIfDebug('Exception on getTracingHeaders: $e');
+      return const {};
+    }
+  }
+
+  // dart:io throws on header values with control or non-ASCII characters.
+  static bool _isHeaderValue(String value) =>
+      value.codeUnits.every((unit) => unit >= 0x20 && unit <= 0x7E);
+
   /// Starts session recording.
   ///
   /// This method will have no effect if PostHog is not enabled, or if session
@@ -1368,6 +1405,42 @@ class Posthog {
   ///
   /// **Windows/Linux:** not supported.
   Future<bool> isSessionReplayActive() => _posthog.isSessionReplayActive();
+
+  /// Records one network request into the session replay Network tab.
+  ///
+  /// Call it from a network adapter or around your own HTTP client. Pass a null
+  /// [statusCode] when there was no response, and a null [transferSize] when
+  /// the size is unknown. Dropped when [PostHogSessionReplayConfig.captureNetworkTelemetry]
+  /// or the project's "Capture network requests" replay setting is off, or when
+  /// session replay is not active. Never throws and does not block the caller.
+  ///
+  /// Credentials in the URL (`user:password@`) are removed. The rest is recorded
+  /// as given, query string included, so strip secrets before passing it.
+  /// Before remote config first loads, iOS drops requests
+  /// and Android records them.
+  ///
+  /// **Web, Windows, Linux and macOS:** not supported, the call does nothing.
+  void captureNetworkRequest({
+    required Uri url,
+    required String method,
+    int? statusCode,
+    required DateTime startTime,
+    required Duration duration,
+    int? transferSize,
+  }) {
+    try {
+      _posthog.captureNetworkRequest(
+        url: url,
+        method: method,
+        statusCode: statusCode,
+        startTime: startTime,
+        duration: duration,
+        transferSize: transferSize,
+      );
+    } catch (e) {
+      printIfDebug('Exception on captureNetworkRequest: $e');
+    }
+  }
 
   Posthog._internal();
 }

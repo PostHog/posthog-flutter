@@ -7,12 +7,14 @@ import com.posthog.android.internal.base64
 import com.posthog.internal.replay.RREvent
 import com.posthog.internal.replay.RRFullSnapshotEvent
 import com.posthog.internal.replay.RRMetaEvent
+import com.posthog.internal.replay.RRPluginEvent
 import com.posthog.internal.replay.RRWireframe
 import com.posthog.internal.replay.capture
 
 internal const val DEFAULT_SCREENSHOT_COMPRESSION_QUALITY = 30
 
 class SnapshotSender(
+    private val wallClockMillis: () -> Long = { System.currentTimeMillis() },
     private val currentTimeMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     fun sendFullSnapshot(
@@ -83,6 +85,58 @@ class SnapshotSender(
         events.add(buildMetaEvent(width, height, screen, timestampMs))
 
         events.capture()
+    }
+
+    fun sendNetworkEvent(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+    ) {
+        listOf(buildNetworkEventOnReplayClock(url, method, statusCode, startTimestampMs, durationMs, transferSize)).capture()
+    }
+
+    // Dart stamps requests with the wall clock; frames use the replay clock.
+    internal fun buildNetworkEventOnReplayClock(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+    ): RRPluginEvent {
+        val shiftedStart = startTimestampMs + (currentTimeMillis() - wallClockMillis())
+        return buildNetworkEvent(url, method, statusCode, shiftedStart, durationMs, transferSize)
+    }
+
+    internal fun buildNetworkEvent(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+    ): RRPluginEvent {
+        val request =
+            mutableMapOf<String, Any>(
+                "name" to url,
+                "method" to method,
+                "timestamp" to startTimestampMs,
+                "duration" to durationMs,
+                "initiatorType" to "fetch",
+                "entryType" to "resource",
+            )
+        statusCode?.let { request["responseStatus"] = it }
+        if (transferSize != null && transferSize > 0) {
+            request["transferSize"] = transferSize
+        }
+        return RRPluginEvent(
+            "rrweb/network@1",
+            mapOf("requests" to listOf(request)),
+            startTimestampMs + durationMs,
+        )
     }
 
     internal fun buildMetaEvent(

@@ -20,6 +20,9 @@ tableOfContents:
   - value: "Logs"
     url: logs
     depth: 0
+  - value: "Tracing headers"
+    url: tracing-headers
+    depth: 0
   - value: "Alias"
     url: alias
     depth: 0
@@ -464,6 +467,21 @@ once on first access and cached.
 Posthog().logger.info('user signed in', {'method': 'google'});
 Posthog().logger.error('payment failed', {'error_code': 'E001'});
 ```
+
+## Tracing headers
+
+### `Posthog.getTracingHeaders`
+
+```dart
+Future<Map<String, String>> getTracingHeaders(Uri url)
+```
+
+Returns the PostHog tracing headers for a request to `url`, or an empty
+map when its host isn't in PostHogConfig.tracingHeaders.
+
+`posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
+you. With any other HTTP client, call it for each request and set the
+returned headers, replacing existing values. Never throws.
 
 ## Alias
 
@@ -1321,6 +1339,27 @@ web, Windows, and Linux skip the event.
 await Posthog().captureFeatureView('new-checkout');
 await Posthog().captureFeatureView('button-color', flagVariant: 'red');
 ```
+
+### `Posthog.captureNetworkRequest`
+
+```dart
+void captureNetworkRequest({required Uri url, required String method, int? statusCode, required DateTime startTime, required Duration duration, int? transferSize})
+```
+
+Records one network request into the session replay Network tab.
+
+Call it from a network adapter or around your own HTTP client. Pass a null
+`statusCode` when there was no response, and a null `transferSize` when
+the size is unknown. Dropped when PostHogSessionReplayConfig.captureNetworkTelemetry
+or the project's "Capture network requests" replay setting is off, or when
+session replay is not active. Never throws and does not block the caller.
+
+Credentials in the URL (`user:password@`) are removed. The rest is recorded
+as given, query string included, so strip secrets before passing it.
+Before remote config first loads, iOS drops requests
+and Android records them.
+
+**Web, Windows, Linux and macOS:** not supported, the call does nothing.
 
 ### `Posthog.capturePushNotificationOpened`
 
@@ -2562,6 +2601,30 @@ Enable Surveys
 
 Defaults to true.
 
+#### `PostHogConfig.tracingHeaders`
+
+```dart
+List<String>? tracingHeaders
+```
+
+Hostnames whose requests get PostHog tracing headers, so your backend can
+tie its own events and logs to the user and session that sent them.
+
+Matching requests get `X-POSTHOG-DISTINCT-ID`, plus `X-POSTHOG-SESSION-ID`
+when a session is active. Existing values are replaced.
+
+- List bare hostnames, like `api.example.com`. Matching is exact and
+  ignores case, with no subdomain wildcards.
+- Only `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` add the
+  headers. For other HTTP clients, use Posthog.getTracingHeaders.
+- Needs PostHog set up from Dart with Posthog.setup.
+- No headers are sent when the distinct ID has characters outside
+  printable ASCII.
+- On web, the backend's CORS config must allow these headers, or the
+  browser blocks cross-origin requests.
+
+Defaults to `null`, which sends no tracing headers.
+
 ### `PostHogDataMode`
 
 ```dart
@@ -3580,6 +3643,22 @@ Can be changed at runtime after setup — turning it off before presenting
 a sensitive native screen guarantees that screen is not captured.
 
 Default: false. Requires native SDK support for on-demand capture.
+
+#### `PostHogSessionReplayConfig.captureNetworkTelemetry`
+
+```dart
+bool captureNetworkTelemetry
+```
+
+Record network requests into the session replay Network tab.
+
+The project's "Capture network requests" replay setting can still turn
+this off. Requests are not captured automatically: they need a network
+adapter package or a direct call to Posthog.captureNetworkRequest.
+
+This is a Dart-side gate and is not passed to the native SDK.
+
+Default: true. Android and iOS only.
 
 #### `PostHogSessionReplayConfig.captureTouches`
 
