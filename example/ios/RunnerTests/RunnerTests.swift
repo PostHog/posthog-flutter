@@ -112,6 +112,31 @@ class RunnerTests: XCTestCase {
         XCTAssertFalse(PostHogSDK.shared.getDistinctId().isEmpty)
     }
 
+    func testGetTracingIdsAnswersDistinctIdAndSessionId() throws {
+        let config = PostHogConfig(projectToken: "tracing-ids-test", host: "http://127.0.0.1:1")
+        config.preloadFeatureFlags = false
+        config.captureApplicationLifecycleEvents = false
+        config.setBeforeSend { _ in nil }
+        PostHogSDK.shared.close()
+        PostHogSDK.shared.setup(config)
+        defer { PostHogSDK.shared.close() }
+        PostHogSDK.shared.identify("user-1")
+        let plugin = PosthogFlutterPlugin()
+
+        func tracingIds() -> [String: String]? {
+            var reply: Any?
+            plugin.handle(FlutterMethodCall(methodName: "getTracingIds", arguments: nil)) { reply = $0 }
+            return reply as? [String: String]
+        }
+
+        PostHogSDK.shared.startSession()
+        let sessionId = try XCTUnwrap(PostHogSDK.shared.getSessionId())
+        XCTAssertEqual(tracingIds(), ["distinctId": "user-1", "sessionId": sessionId])
+
+        PostHogSDK.shared.endSession()
+        XCTAssertEqual(tracingIds(), ["distinctId": "user-1"])
+    }
+
     func testCaptureLogMissingBodyReturnsError() {
         let plugin = PosthogFlutterPlugin()
 

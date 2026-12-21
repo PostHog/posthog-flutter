@@ -304,6 +304,14 @@ abstract class PosthogFlutterPlatformInterface extends PlatformInterface {
     throw UnimplementedError('getSessionId() not implemented');
   }
 
+  /// The distinct ID and session ID read together, so platforms that answer
+  /// over a method channel can do it in one round trip.
+  Future<({String distinctId, String? sessionId})> getTracingIds() async {
+    final (distinctId, sessionId) =
+        await (getDistinctId(), getSessionId()).wait;
+    return (distinctId: distinctId, sessionId: sessionId);
+  }
+
   /// Starts session recording.
   ///
   /// [resumeCurrent] - If true, resumes recording of the current session.
