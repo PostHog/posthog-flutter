@@ -1310,7 +1310,6 @@ void main() {
       Map<String, Object?>? seen;
       final removed = [
         r'$feature/variant-flag',
-        r'$active_feature_flags',
         r'$recording_status',
       ];
       final config = configFor(server)

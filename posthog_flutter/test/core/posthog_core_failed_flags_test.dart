@@ -115,7 +115,7 @@ void main() {
         final key = props[r'$feature_flag']! as String;
         expect(props.containsKey(r'$feature/failed-false'), isFalse);
         expect(props.containsKey(r'$feature/failed-variant'), isFalse);
-        expect(props[r'$active_feature_flags'], ['healthy-variant']);
+        expect(props.containsKey(r'$active_feature_flags'), isFalse);
         if (key.startsWith('failed-')) {
           expect(props.containsKey(r'$feature_flag_response'), isTrue);
           expect(props[r'$feature_flag_response'], isNull);

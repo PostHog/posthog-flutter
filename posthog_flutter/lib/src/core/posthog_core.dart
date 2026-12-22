@@ -75,7 +75,6 @@ abstract class PostHogCore extends PostHogCoreStateless {
   var _aiEventsRequestingPerson = 0;
 
   Map<String, PostHogFeatureFlagValue> _bootstrappedFlags = const {};
-  Map<String, Object?> _bootstrappedPayloads = const {};
 
   /// Whether a `/flags` request has succeeded since the client started or
   /// was reset, quota-limited or not. `$used_bootstrap_value` reports the
@@ -119,7 +118,6 @@ abstract class PostHogCore extends PostHogCoreStateless {
       _flagCallReported.clear();
       _cachedPersonProperties = null;
       _bootstrappedFlags = const {};
-      _bootstrappedPayloads = const {};
       _flagsLoadedFromRemote = false;
 
       clearPersistedOptOut();
@@ -140,15 +138,8 @@ abstract class PostHogCore extends PostHogCoreStateless {
   @override
   Map<String, Object?> getCommonEventProperties() {
     final featureFlags = _getFeatureFlags() ?? const {};
-    final activeFeatureFlags = [
-      for (final entry in featureFlags.entries)
-        // An empty variant reads as disabled.
-        if (entry.value != false && entry.value != '') entry.key,
-    ];
 
     return {
-      if (activeFeatureFlags.isNotEmpty)
-        r'$active_feature_flags': activeFeatureFlags,
       for (final entry in featureFlags.entries)
         '\$feature/${entry.key}': entry.value,
       ...super.getCommonEventProperties(),
@@ -1017,7 +1008,6 @@ abstract class PostHogCore extends PostHogCoreStateless {
       }
     }
 
-    final payloads = <String, Object?>{};
     final details = <String, PostHogFeatureFlagDetail>{};
     for (final MapEntry(:key, :value) in flags.entries) {
       final payload = bootstrap.featureFlagPayloads?[key];
@@ -1025,7 +1015,6 @@ abstract class PostHogCore extends PostHogCoreStateless {
       if (payload != null) {
         try {
           encodedPayload = jsonEncode(payload);
-          payloads[key] = payload;
         } catch (e) {
           logger.warn(
               'Ignoring the bootstrapped payload of feature flag "$key":', e);
@@ -1042,7 +1031,6 @@ abstract class PostHogCore extends PostHogCoreStateless {
     }
 
     _bootstrappedFlags = flags;
-    _bootstrappedPayloads = payloads;
     setPersistedProperty(PostHogPersistedProperty.featureFlagDetails,
         PostHogFlagsStorageFormat(flags: details).toJson());
   }
@@ -1143,8 +1131,6 @@ abstract class PostHogCore extends PostHogCoreStateless {
             featureFlag?.metadata?.hasExperiment),
         if (bootstrappedValue != null) ...{
           r'$feature_flag_bootstrapped_response': bootstrappedValue,
-          ...maybeAdd(r'$feature_flag_bootstrapped_payload',
-              _bootstrappedPayloads[key]),
           r'$used_bootstrap_value': !_flagsLoadedFromRemote,
         },
       };
