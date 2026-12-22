@@ -47,7 +47,8 @@ Future<T> retriable<T>(
 /// Returns [value] as a new structure that `jsonEncode` accepts.
 ///
 /// Non-finite doubles become null. A [DateTime] becomes its ISO 8601 string
-/// in UTC and a [Uri] its string.
+/// in UTC and a [Uri] its string. A [Set] and a [Queue] become arrays of
+/// their elements, as the capture spec requires.
 /// Other values JSON cannot represent are converted like `jsonEncode` does,
 /// through their `toJson()`, or else sent as their `toString()` with a
 /// warning to [logger]. Map keys become strings. With [dropNullMembers],
@@ -87,6 +88,16 @@ Object? toJsonValue(Object? value, CoreLogger logger,
           return [for (final element in list) convert(element)];
         } finally {
           converting.remove(list);
+        }
+      // `jsonEncode` rejects both, so without this they would go out as their
+      // `toString()`, such as "{a, b}", instead of the array the spec asks for.
+      case Set() || Queue():
+        final elements = value as Iterable;
+        if (!converting.add(elements)) break;
+        try {
+          return [for (final element in elements) convert(element)];
+        } finally {
+          converting.remove(elements);
         }
     }
     try {
