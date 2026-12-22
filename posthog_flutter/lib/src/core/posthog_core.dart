@@ -124,9 +124,11 @@ abstract class PostHogCore extends PostHogCoreStateless {
 
       clearPersistedOptOut();
       for (final property in PostHogPersistedProperty.values) {
-        // Device-level flag bucketing must not change with the user.
+        // Device-level flag bucketing must not change with the user, and the
+        // AI event cap belongs to the project, not to the user.
         if (property != PostHogPersistedProperty.deviceId &&
-            property != PostHogPersistedProperty.optedOut) {
+            property != PostHogPersistedProperty.optedOut &&
+            property != PostHogPersistedProperty.captureAiEventCaps) {
           setPersistedProperty(property, null);
         }
       }

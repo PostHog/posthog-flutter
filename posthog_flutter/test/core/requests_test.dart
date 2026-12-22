@@ -429,6 +429,9 @@ class _ControlledHeaders implements HttpHeaders {
   String? value(String name) => null;
 
   @override
+  List<String>? operator [](String name) => null;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

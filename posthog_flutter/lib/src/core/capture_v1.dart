@@ -18,9 +18,25 @@ const captureAiDefaultMaxQueueSize = 100;
 /// The default timeout of an AI request.
 const captureAiDefaultTimeout = Duration(seconds: 60);
 
-/// The largest serialized AI event the SDK queues: PostHog's 8 MiB limit on
-/// an AI event's properties, plus 64 KiB for the rest of the event.
-const captureAiMaxEventBytes = 8 * 1024 * 1024 + 64 * 1024;
+/// The AI event properties size capture accepts until it reports the
+/// project's own cap.
+const captureAiStartingCapBytes = 12000000;
+
+/// The largest AI event cap the SDK accepts, from the option or from capture.
+const captureAiCapCeilingBytes = 48000000;
+
+/// The smallest AI event cap the SDK learns: a lower one is ignored.
+const captureAiLearnedCapFloorBytes = 1000000;
+
+/// What the rest of an AI event adds to its properties, when the whole
+/// serialized event is measured.
+const captureAiEventHeadroomBytes = 64 * 1024;
+
+/// The response header in which capture states the project's AI event cap.
+const captureAiMaxEventBytesHeader = 'PostHog-Max-Event-Bytes';
+
+/// The `details` tag capture drops an AI event over its cap with.
+const captureAiTooBigDetails = 'ai_event_too_big';
 
 /// The most AI event bytes kept queued; the oldest events are dropped
 /// first.
@@ -36,6 +52,62 @@ bool isRetriableCaptureV1Status(int status) =>
     status == 502 ||
     status == 503 ||
     status == 504;
+
+final _decimalBytes = RegExp(r'^[0-9]{1,8}$');
+
+/// The AI event cap [header] states, or null when it is not a decimal
+/// integer within the accepted range.
+int? parseCaptureAiCap(String? header) =>
+    header != null && _decimalBytes.hasMatch(header)
+        ? inCaptureAiCapRange(int.parse(header))
+        : null;
+
+/// [bytes] when it is an AI event cap the SDK learns, otherwise null.
+int? inCaptureAiCapRange(int? bytes) => bytes != null &&
+        bytes >= captureAiLearnedCapFloorBytes &&
+        bytes <= captureAiCapCeilingBytes
+    ? bytes
+    : null;
+
+/// The AI event properties that hold content, which is removed from an event
+/// that is too large.
+const aiContentProperties = [
+  r'$ai_input',
+  r'$ai_output',
+  r'$ai_output_choices',
+  r'$ai_input_state',
+  r'$ai_output_state',
+  r'$ai_tools',
+];
+
+/// Whether [event] has content that [withoutAiContent] can remove.
+bool hasAiContent(Map<String, Object?> event) => switch (event['properties']) {
+      final Map<String, Object?> properties =>
+        aiContentProperties.any(properties.containsKey),
+      _ => false,
+    };
+
+/// [event] without its AI content properties, marked with why and with how
+/// large its properties were ([bytesBefore], as the queue worker measured
+/// them), or null when it has no content to remove.
+Map<String, Object?>? withoutAiContent(
+  Map<String, Object?> event, {
+  required int bytesBefore,
+}) {
+  if (event['properties'] case final Map<String, Object?> properties
+      when hasAiContent(event)) {
+    return {
+      ...event,
+      'properties': {
+        for (final MapEntry(:key, :value) in properties.entries)
+          if (!aiContentProperties.contains(key)) key: value,
+        r'$ai_content_removal_reason': 'event_too_large',
+        r'$ai_event_bytes_before_removal': bytesBefore,
+      },
+    };
+  }
+  return null;
+}
 
 /// Legacy event properties and the capture v1 option each one fills.
 const legacyOptionProperties = <String, String>{
@@ -153,14 +225,22 @@ final _captureV1DropTag = RegExp(r'^[a-z0-9_]{1,64}$');
 /// The uuids among [uuids] that a capture v1 response [body] asks to
 /// retry, with how many of them it dropped (`drop`) by `details` tag and
 /// how many repeated copies of them it dropped (`duplicates_dropped`), or
-/// null when the body has no readable per-event results.
+/// null when the body has no readable per-event results. [tooBig] holds the
+/// ones dropped for their size, and [limits] the valid caps those entries
+/// state.
 ///
 /// [uuids] holds one entry per event sent, repeats included.
 ///
 /// `ok`, `warning`, `drop` and any unknown result are final; only `drop`
 /// counts as dropped. An event missing from the results counts as
 /// delivered.
-({Set<String> retry, Map<String, int> drops, int duplicates})? captureV1Results(
+({
+  Set<String> retry,
+  Map<String, int> drops,
+  int duplicates,
+  Set<String> tooBig,
+  List<int> limits,
+})? captureV1Results(
   String? body,
   Iterable<String> uuids,
 ) {
@@ -176,6 +256,8 @@ final _captureV1DropTag = RegExp(r'^[a-z0-9_]{1,64}$');
   final batch = uuids.toList(growable: false);
   final retry = <String>{};
   final drops = <String, int>{};
+  final tooBig = <String>{};
+  final limits = <int>[];
   var duplicates = 0;
   for (final uuid in batch.toSet()) {
     final result = results[uuid];
@@ -190,13 +272,26 @@ final _captureV1DropTag = RegExp(r'^[a-z0-9_]{1,64}$');
           _ => 'no details',
         };
         drops[details] = (drops[details] ?? 0) + 1;
+        if (details == captureAiTooBigDetails) {
+          tooBig.add(uuid);
+          if (result['limit'] case final int limit
+              when inCaptureAiCapRange(limit) != null) {
+            limits.add(limit);
+          }
+        }
     }
     // Clamped so a malformed count can't exceed the batch.
     if (result case {'duplicates_dropped': final int dropped}) {
       duplicates += dropped.clamp(0, batch.length);
     }
   }
-  return (retry: retry, drops: drops, duplicates: duplicates);
+  return (
+    retry: retry,
+    drops: drops,
+    duplicates: duplicates,
+    tooBig: tooBig,
+    limits: limits,
+  );
 }
 
 /// Whether two `Set`s hold the same elements.

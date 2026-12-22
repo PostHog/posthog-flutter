@@ -21,10 +21,11 @@ PostHogConfig testConfig({
   Duration flushInterval = const Duration(seconds: 30),
   bool optOut = false,
   bool debug = false,
+  String token = 'k',
   PostHogPersonProfiles personProfiles = PostHogPersonProfiles.identifiedOnly,
   PostHogBootstrapConfig? bootstrap,
 }) =>
-    PostHogConfig('k')
+    PostHogConfig(token)
       ..flushAt = flushAt
       ..maxBatchSize = maxBatchSize
       ..maxQueueSize = maxQueueSize
@@ -172,6 +173,10 @@ class GatedWorker implements QueueWorker {
         ? _inline.delete(paths)
         : Future.wait(gates).then((_) => _inline.delete(paths));
   }
+
+  @override
+  Future<int> propertiesBytes(Map<String, Object?> event) =>
+      _inline.propertiesBytes(event);
 
   @override
   Future<List<QueueReadResult>> read(List<String> paths) =>

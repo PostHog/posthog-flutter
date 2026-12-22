@@ -1895,7 +1895,8 @@ void main() {
       expect(server.aiEvents, hasLength(1));
     });
 
-    test('returns null when the event is over captureAiMaxEventBytes',
+    test(
+        'returns null when an event without content is over captureAiMaxEventBytes',
         () async {
       final server = await LocalPostHogServer.start();
       final platform =
@@ -1903,7 +1904,7 @@ void main() {
 
       final uuid = await platform.captureAi(
         eventName: r'$ai_generation',
-        properties: {r'$ai_input': 'x' * 5000},
+        properties: {'payload': 'x' * 70000},
       );
 
       expect(uuid, isNull);
@@ -1917,7 +1918,7 @@ void main() {
 
       final uuid = await platform.captureAi(
         eventName: r'$ai_generation',
-        properties: {r'$ai_input': 'x' * 5000},
+        properties: {'payload': 'x' * 70000},
         userProperties: {'email': 'user@example.com'},
       );
       await platform.capture(eventName: 'after drop');

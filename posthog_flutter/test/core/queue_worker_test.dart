@@ -433,6 +433,111 @@ void main() {
       });
     });
 
+    test('removes events over maxBytes past an event that is being shrunk',
+        () async {
+      final queue = storage().aiQueue;
+      final shrinkGate = Completer<Map<String, Object?>?>();
+      final shrinking = queue.add(
+        {
+          'event': r'$ai_generation',
+          'properties': {r'$ai_input': 'x' * 2000},
+        },
+        maxBytes: 1000,
+        shrink: (_) => shrinkGate.future,
+      );
+      await queue.add({
+        'event': r'$ai_span',
+        'properties': {'p': 'a' * 600},
+      });
+      await queue.add({
+        'event': r'$ai_span',
+        'properties': {'p': 'b' * 600},
+      });
+
+      queue.removeOldestOver(1000);
+      shrinkGate.complete(null);
+      await shrinking;
+      await queue.settled;
+
+      expect(queue.byteCount, lessThanOrEqualTo(1000));
+      expect(queue.length, 1);
+    });
+
+    test('an event removed while it is measured for a shrink stays counted out',
+        () async {
+      final gated = GatedWorker()..writeGate = Completer();
+      final gatedStorage = FileStorage(dir.path, worker: gated);
+      addTearDown(gatedStorage.close);
+      final queue = gatedStorage.aiQueue;
+      final added = queue.add({'p': 'x' * 100},
+          maxBytes: 50, shrink: (_) => SynchronousFuture({'p': ''}));
+
+      queue.removeOldest(1);
+      gated.writeGate!.complete();
+      await added;
+      await queue.settled;
+
+      expect(queue.length, 0);
+      expect(queue.measuredLength, 0);
+    });
+
+    test('an event whose shrink fails leaves the queue', () async {
+      final queue = storage().aiQueue;
+
+      await expectLater(
+        queue.add({'p': 'x' * 100},
+            maxBytes: 50, shrink: (_) => Future.error(StateError('shrink'))),
+        throwsStateError,
+      );
+      queue.add({'event': 'next'});
+
+      expect(queue.length, 1);
+      expect([for (final queued in await queue.peek(10)) queued.event['event']],
+          ['next']);
+    });
+
+    test('removes the file of an event whose rewrite failed', () async {
+      final failing = _FailingWrites();
+      final failingStorage = FileStorage(dir.path, worker: failing);
+      addTearDown(failingStorage.close);
+      final queue = failingStorage.aiQueue;
+      await queue.add({'event': 'a'});
+      final id = (await queue.peek(1)).single.id;
+
+      failing.failing = true;
+      await queue.replace(id, {'event': 'b'});
+      failing.failing = false;
+      expect([for (final queued in await queue.peek(1)) queued.event['event']],
+          ['b']);
+      queue.remove([id]);
+      await queue.settled;
+
+      expect(Directory(pathOf('posthog_ai_queue')).listSync().whereType<File>(),
+          isEmpty);
+    });
+
+    test('removes the file of an unwritten event evicted during replace',
+        () async {
+      final worker = _FailOnceThenGateWrite();
+      final gatedStorage = FileStorage(dir.path, worker: worker);
+      addTearDown(gatedStorage.close);
+      final queue = gatedStorage.aiQueue;
+
+      await queue.add({'event': 'a'});
+      final id = (await queue.peek(1)).single.id;
+
+      worker.writeGate = Completer<void>();
+      final replaced = queue.replace(id, {'event': 'b'}, maxBytes: 1000);
+      await worker.writeReached.future;
+      queue.remove([id]);
+      worker.writeGate!.complete();
+
+      expect(await replaced, isFalse);
+      await queue.settled;
+      expect(Directory(pathOf('posthog_ai_queue')).listSync().whereType<File>(),
+          isEmpty);
+    });
+
     test('settled waits for one queue while the other is idle', () async {
       final both = storage();
       both.aiQueue;
@@ -536,6 +641,163 @@ void main() {
       ]);
     });
 
+    test('an AI event that loses its content keeps its place in the queue',
+        () async {
+      final server = await LocalPostHogServer.start();
+      final gated = GatedWorker()..writeGate = Completer();
+      final storage = FileStorage(dir.path, worker: gated);
+      final client = testClient(server,
+          config: testConfig()
+            ..captureAiMaxQueueSize = 2
+            ..captureAiMaxEventBytes = 1000,
+          storage: storage);
+
+      for (final properties in [
+        {'i': 0, r'$ai_input': 'x' * 70000},
+        {'i': 1},
+        {'i': 2},
+      ]) {
+        client.captureAiPrepared(r'$ai_generation',
+            client.prepareEvent(r'$ai_generation', properties: properties)!);
+      }
+      gated.writeGate!.complete();
+      await storage.settled;
+
+      final events = await storage.aiQueue.peek(3);
+      expect([
+        for (final queued in events) (queued.event['properties']! as Map)['i']
+      ], [
+        1,
+        2
+      ]);
+    });
+
+    test('keeps captureAiMaxQueueSize AI events while one is shrunk', () async {
+      final server = await LocalPostHogServer.start();
+      final storage = FileStorage(dir.path, worker: worker);
+      final client = testClient(server,
+          config: testConfig()
+            ..captureAiMaxQueueSize = 2
+            ..captureAiMaxEventBytes = 1000,
+          storage: storage);
+
+      for (final properties in [
+        {'i': 0, r'$ai_input': 'x' * 70000},
+        {'i': 1},
+        {'i': 2},
+        {'i': 3},
+      ]) {
+        client.captureAiPrepared(r'$ai_generation',
+            client.prepareEvent(r'$ai_generation', properties: properties)!);
+      }
+      await storage.settled;
+
+      final events = await storage.aiQueue.peek(4);
+      expect(storage.aiQueue.length, 2);
+      expect([
+        for (final queued in events) (queued.event['properties']! as Map)['i']
+      ], [
+        2,
+        3
+      ]);
+    });
+
+    test('an AI event evicted while it loses its content is not sent',
+        () async {
+      final server = await LocalPostHogServer.start();
+      server.respond = (request) => PostHogResponse.results(
+          request, (_) => 'ok',
+          headers: {'PostHog-Max-Event-Bytes': '1000000'});
+      final gated = _GatedPropertiesBytes();
+      final storage = FileStorage(dir.path, worker: gated);
+      final client = testClient(server,
+          config: testConfig(maxBatchSize: 1), storage: storage);
+      await client.captureAiPrepared(
+          r'$ai_span', client.prepareEvent(r'$ai_span')!);
+      await client.captureAiPrepared(
+          r'$ai_generation',
+          client.prepareEvent(r'$ai_generation',
+              properties: {r'$ai_input': 'x' * 1200000})!);
+
+      gated.propertiesGate = Completer();
+      final flush = client.flush();
+      await gated.propertiesReached.future;
+      storage.aiQueue.removeOldest(storage.aiQueue.length);
+      gated.propertiesGate!.complete();
+      await flush;
+
+      expect(
+          [for (final event in server.aiEvents) event['event']], [r'$ai_span']);
+    });
+
+    test('an AI event evicted while its content is removed is not sent',
+        () async {
+      final server = await LocalPostHogServer.start();
+      server.respond = (request) => PostHogResponse.results(
+          request, (_) => 'ok',
+          headers: {'PostHog-Max-Event-Bytes': '1000000'});
+      final gated = _GatedFileWrites();
+      final storage = FileStorage(dir.path, worker: gated);
+      addTearDown(storage.close);
+      final client = testClient(server,
+          config: testConfig(maxBatchSize: 1), storage: storage);
+      await client.captureAiPrepared(
+          r'$ai_span', client.prepareEvent(r'$ai_span')!);
+      await client.captureAiPrepared(
+          r'$ai_generation',
+          client.prepareEvent(r'$ai_generation',
+              properties: {r'$ai_input': 'x' * 1200000})!);
+
+      gated.fileWriteGate = Completer();
+      final flush = client.flush();
+      await gated.fileWriteReached.future;
+      storage.aiQueue.removeOldest(storage.aiQueue.length);
+      gated.fileWriteGate!.complete();
+      await flush;
+
+      expect(
+          [for (final event in server.aiEvents) event['event']], [r'$ai_span']);
+    });
+
+    test(
+        'closing while an AI event loses its content writes nothing after '
+        'settled', () async {
+      final server = await LocalPostHogServer.start();
+      server.respond = (request) => PostHogResponse.results(
+          request, (_) => 'ok',
+          headers: {'PostHog-Max-Event-Bytes': '1000000'});
+      final gated = _GatedPropertiesBytes();
+      final storage = FileStorage(dir.path, worker: gated);
+      addTearDown(storage.close);
+      final client = testClient(server,
+          config: testConfig(maxBatchSize: 1), storage: storage);
+      await client.captureAiPrepared(
+          r'$ai_span', client.prepareEvent(r'$ai_span')!);
+      await client.captureAiPrepared(
+          r'$ai_generation',
+          client.prepareEvent(r'$ai_generation',
+              properties: {r'$ai_input': 'x' * 1200000})!);
+
+      gated.propertiesGate = Completer();
+      final flush = client.flush();
+      await gated.propertiesReached.future;
+
+      client.close();
+      await client.settled;
+
+      final queueDir = Directory(pathOf('posthog_ai_queue'));
+      for (final file in queueDir.listSync().whereType<File>()) {
+        file.deleteSync();
+      }
+      expect(queueDir.listSync().whereType<File>(), isEmpty);
+
+      gated.propertiesGate!.complete();
+      await flush;
+      await storage.settled;
+
+      expect(queueDir.listSync().whereType<File>(), isEmpty);
+    });
+
     test('a flush waits for an event still being written', () async {
       final server = await LocalPostHogServer.start();
       final gated = GatedWorker()..deleteGate = Completer();
@@ -586,8 +848,10 @@ void main() {
 
       final kept = client.captureAiPrepared(
           r'$ai_span', client.prepareEvent(r'$ai_span')!);
-      final oversized = client.captureAiPrepared(r'$ai_span',
-          client.prepareEvent(r'$ai_span', properties: {'input': 'x' * 2000})!);
+      final oversized = client.captureAiPrepared(
+          r'$ai_span',
+          client
+              .prepareEvent(r'$ai_span', properties: {'input': 'x' * 70000})!);
 
       final uuid = await kept;
       expect(uuid, isNotNull);
@@ -884,7 +1148,7 @@ void main() {
       final dropped = posthog.captureAiPrepared(
           r'$ai_span',
           posthog
-              .prepareEvent(r'$ai_span', properties: {'input': 'x' * 2000})!);
+              .prepareEvent(r'$ai_span', properties: {'input': 'x' * 70000})!);
       final kept = posthog.captureAiPrepared(
           r'$ai_trace', posthog.prepareEvent(r'$ai_trace')!);
       final flush = posthog.flush();
@@ -912,5 +1176,89 @@ class _FailingFirstWrite extends GatedWorker {
     if (failed) return super.write(path, event, maxBytes: maxBytes);
     failed = true;
     return Future.error(StateError('job failed'));
+  }
+}
+
+class _FailingWrites extends GatedWorker {
+  var failing = false;
+
+  @override
+  Future<QueueWriteResult> write(
+    String? path,
+    Map<String, Object?> event, {
+    int? maxBytes,
+  }) =>
+      failing
+          ? Future.error(StateError('job failed'))
+          : super.write(path, event, maxBytes: maxBytes);
+}
+
+/// Fails the first write as a full disk does, then holds the later ones
+/// while [writeGate] is set, completing [writeReached] when one waits.
+class _FailOnceThenGateWrite extends GatedWorker {
+  var _failed = false;
+  final writeReached = Completer<void>();
+
+  @override
+  Future<QueueWriteResult> write(
+    String? path,
+    Map<String, Object?> event, {
+    int? maxBytes,
+  }) {
+    if (!_failed) {
+      _failed = true;
+      return Future.value((bytes: null, tooLarge: false, error: 'disk full'));
+    }
+    if (writeGate != null && !writeReached.isCompleted) {
+      writeReached.complete();
+    }
+    return super.write(path, event, maxBytes: maxBytes);
+  }
+}
+
+/// Holds the measuring of event properties while [propertiesGate] is set,
+/// and completes [propertiesReached] when a measuring waits for it.
+class _GatedPropertiesBytes extends GatedWorker {
+  Completer<void>? propertiesGate;
+  final propertiesReached = Completer<void>();
+
+  @override
+  Future<int> propertiesBytes(Map<String, Object?> event) {
+    final gate = propertiesGate;
+    if (gate == null) return super.propertiesBytes(event);
+    if (!propertiesReached.isCompleted) propertiesReached.complete();
+    return gate.future.then((_) => super.propertiesBytes(event));
+  }
+}
+
+/// Holds the writes of queue files, not the measuring of events, while
+/// [fileWriteGate] is set, and completes [fileWriteReached] when a write
+/// waits for it. Like the real worker, a deletion submitted after a held
+/// write waits for it.
+class _GatedFileWrites extends GatedWorker {
+  Completer<void>? fileWriteGate;
+  final fileWriteReached = Completer<void>();
+
+  @override
+  Future<QueueWriteResult> write(
+    String? path,
+    Map<String, Object?> event, {
+    int? maxBytes,
+  }) {
+    final gate = fileWriteGate;
+    if (gate == null || path == null) {
+      return super.write(path, event, maxBytes: maxBytes);
+    }
+    if (!fileWriteReached.isCompleted) fileWriteReached.complete();
+    return gate.future
+        .then((_) => super.write(path, event, maxBytes: maxBytes));
+  }
+
+  @override
+  Future<List<String>> delete(List<String> paths) {
+    final gate = fileWriteGate;
+    return gate == null || !fileWriteReached.isCompleted
+        ? super.delete(paths)
+        : gate.future.then((_) => super.delete(paths));
   }
 }
