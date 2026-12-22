@@ -684,14 +684,17 @@ class FileEventQueue {
   int? sizeOf(String id) => _sizes[id];
 
   /// Replaces the queued event [id] with [event], keeping its place in the
-  /// queue, once it is written. An event that is no longer queued is left
-  /// alone.
-  Future<void> replace(String id, Map<String, Object?> event) {
-    if (!_ids.contains(id)) return SynchronousFuture(null);
+  /// queue, once it is written, and returns whether it did. An event that is
+  /// no longer queued, also once [event] is written, is left alone. With
+  /// [maxBytes], so is one whose replacement is over it or cannot be
+  /// measured.
+  Future<bool> replace(String id, Map<String, Object?> event, {int? maxBytes}) {
+    if (!_ids.contains(id)) return SynchronousFuture(false);
     final path = _directory.isEmpty ? null : _pathOf(id);
-    void done(QueueWriteResult result) {
+    bool done(QueueWriteResult result) {
       // Removed while the worker wrote it: the deletion comes after.
-      if (!_ids.contains(id)) return;
+      if (!_ids.contains(id) || result.tooLarge) return false;
+      if (maxBytes != null && result.bytes == null) return false;
       _untrack(id);
       _track(id, result.bytes ?? 0);
       if (path == null) {
@@ -703,9 +706,10 @@ class FileEventQueue {
         _unwritten.remove(id);
         _staleFiles.remove(id);
       }
+      return true;
     }
 
-    return _job(_worker.write(path, event)).then(
+    return _job(_worker.write(path, event, maxBytes: maxBytes)).then(
       done,
       onError: (Object e) => done((bytes: null, tooLarge: false, error: '$e')),
     );

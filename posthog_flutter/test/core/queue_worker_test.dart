@@ -708,6 +708,74 @@ void main() {
           [for (final event in server.aiEvents) event['event']], [r'$ai_span']);
     });
 
+    test('an AI event evicted while its content is removed is not sent',
+        () async {
+      final server = await LocalPostHogServer.start();
+      server.respond = (request) => PostHogResponse.results(
+          request, (_) => 'ok',
+          headers: {'PostHog-Max-Event-Bytes': '1000000'});
+      final gated = _GatedFileWrites();
+      final storage = FileStorage(dir.path, worker: gated);
+      addTearDown(storage.close);
+      final client = testClient(server,
+          config: testConfig(maxBatchSize: 1), storage: storage);
+      await client.captureAiPrepared(
+          r'$ai_span', client.prepareEvent(r'$ai_span')!);
+      await client.captureAiPrepared(
+          r'$ai_generation',
+          client.prepareEvent(r'$ai_generation',
+              properties: {r'$ai_input': 'x' * 1200000})!);
+
+      gated.fileWriteGate = Completer();
+      final flush = client.flush();
+      await gated.fileWriteReached.future;
+      storage.aiQueue.removeOldest(storage.aiQueue.length);
+      gated.fileWriteGate!.complete();
+      await flush;
+
+      expect(
+          [for (final event in server.aiEvents) event['event']], [r'$ai_span']);
+    });
+
+    test(
+        'closing while an AI event loses its content writes nothing after '
+        'settled', () async {
+      final server = await LocalPostHogServer.start();
+      server.respond = (request) => PostHogResponse.results(
+          request, (_) => 'ok',
+          headers: {'PostHog-Max-Event-Bytes': '1000000'});
+      final gated = _GatedPropertiesBytes();
+      final storage = FileStorage(dir.path, worker: gated);
+      addTearDown(storage.close);
+      final client = testClient(server,
+          config: testConfig(maxBatchSize: 1), storage: storage);
+      await client.captureAiPrepared(
+          r'$ai_span', client.prepareEvent(r'$ai_span')!);
+      await client.captureAiPrepared(
+          r'$ai_generation',
+          client.prepareEvent(r'$ai_generation',
+              properties: {r'$ai_input': 'x' * 1200000})!);
+
+      gated.propertiesGate = Completer();
+      final flush = client.flush();
+      await gated.propertiesReached.future;
+
+      client.close();
+      await client.settled;
+
+      final queueDir = Directory(pathOf('posthog_ai_queue'));
+      for (final file in queueDir.listSync().whereType<File>()) {
+        file.deleteSync();
+      }
+      expect(queueDir.listSync().whereType<File>(), isEmpty);
+
+      gated.propertiesGate!.complete();
+      await flush;
+      await storage.settled;
+
+      expect(queueDir.listSync().whereType<File>(), isEmpty);
+    });
+
     test('a flush waits for an event still being written', () async {
       final server = await LocalPostHogServer.start();
       final gated = GatedWorker()..deleteGate = Completer();
@@ -1115,5 +1183,37 @@ class _GatedPropertiesBytes extends GatedWorker {
     if (gate == null) return super.propertiesBytes(event);
     if (!propertiesReached.isCompleted) propertiesReached.complete();
     return gate.future.then((_) => super.propertiesBytes(event));
+  }
+}
+
+/// Holds the writes of queue files, not the measuring of events, while
+/// [fileWriteGate] is set, and completes [fileWriteReached] when a write
+/// waits for it. Like the real worker, a deletion submitted after a held
+/// write waits for it.
+class _GatedFileWrites extends GatedWorker {
+  Completer<void>? fileWriteGate;
+  final fileWriteReached = Completer<void>();
+
+  @override
+  Future<QueueWriteResult> write(
+    String? path,
+    Map<String, Object?> event, {
+    int? maxBytes,
+  }) {
+    final gate = fileWriteGate;
+    if (gate == null || path == null) {
+      return super.write(path, event, maxBytes: maxBytes);
+    }
+    if (!fileWriteReached.isCompleted) fileWriteReached.complete();
+    return gate.future
+        .then((_) => super.write(path, event, maxBytes: maxBytes));
+  }
+
+  @override
+  Future<List<String>> delete(List<String> paths) {
+    final gate = fileWriteGate;
+    return gate == null || !fileWriteReached.isCompleted
+        ? super.delete(paths)
+        : gate.future.then((_) => super.delete(paths));
   }
 }

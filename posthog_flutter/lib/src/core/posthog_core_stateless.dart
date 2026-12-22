@@ -824,15 +824,18 @@ abstract class PostHogCoreStateless {
     lane.retryIds = null;
     if (retryIds != null) {
       final retry = await lane.queue.peekIds(retryIds);
+      if (_closed) return const [];
       if (retry != null) {
         final fitted = await _fitToLimit(lane, retry);
-        if (fitted.isNotEmpty) return fitted;
+        if (fitted.isNotEmpty || _closed) return fitted;
       }
     }
     while (true) {
       final batch = await lane.queue
           .peek(lane.maxBatchSize, maxBytes: captureV1MaxBatchBytes);
+      if (_closed) return const [];
       final fitted = await _fitToLimit(lane, batch);
+      if (_closed) return const [];
       // A batch left empty only lost events that were dropped, the ones
       // behind them are still to be sent.
       if (fitted.isNotEmpty || batch.isEmpty) return fitted;
@@ -862,6 +865,7 @@ abstract class PostHogCoreStateless {
       final name = queued.event['event'];
       final stripped =
           await _stripQueued(lane, queued, 'over the $limit byte limit');
+      if (_closed) return const [];
       if (stripped != null) {
         fitted.add((id: queued.id, event: stripped));
         continue;
@@ -934,6 +938,7 @@ abstract class PostHogCoreStateless {
       events.emit('error', e);
       rethrow;
     }
+    if (_closed) return false;
 
     final delivered = [
       for (final queued in batch)
@@ -977,27 +982,26 @@ abstract class PostHogCoreStateless {
   /// Removes the AI content of [queued] in the queue, and returns the event
   /// as it is now. Returns null, and leaves the event as it is, when it has
   /// no content to remove, is still over the size limit of [lane] without
-  /// it, or is no longer queued. Name and size only are logged: AI
-  /// properties can hold prompts and media.
+  /// it, is no longer queued, or the client is closed. Name and size only
+  /// are logged: AI properties can hold prompts and media.
   Future<Map<String, Object?>?> _stripQueued(
     _CaptureLane lane,
     PostHogQueuedEvent queued,
     String reason,
   ) async {
-    if (!hasAiContent(queued.event)) return null;
-    final stripped = withoutAiContent(queued.event,
-        bytesBefore: await _sentPropertiesBytes(queued.event));
+    if (_closed || !hasAiContent(queued.event)) return null;
+    final bytesBefore = await _sentPropertiesBytes(queued.event);
+    // Closing releases the directory once the queue's own file work is done,
+    // which a rewrite started after that would outlive.
+    if (_closed) return null;
+    final stripped = withoutAiContent(queued.event, bytesBefore: bytesBefore);
     if (stripped == null) return null;
-    final measured = await storage.worker
-        .write(null, stripped, maxBytes: lane.maxEventBytes);
-    if (measured.bytes == null ||
-        measured.tooLarge ||
-        lane.queue.sizeOf(queued.id) == null) {
+    final sizeBefore = lane.queue.sizeOf(queued.id);
+    if (!await lane.queue
+        .replace(queued.id, stripped, maxBytes: lane.maxEventBytes)) {
       return null;
     }
-    _warnContentRemoved(
-        queued.event['event'], lane.queue.sizeOf(queued.id), reason);
-    await lane.queue.replace(queued.id, stripped);
+    _warnContentRemoved(queued.event['event'], sizeBefore, reason);
     return stripped;
   }
 
