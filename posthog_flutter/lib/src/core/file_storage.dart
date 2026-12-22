@@ -367,7 +367,8 @@ class FileEventQueue {
   final Map<String, Map<String, Object?>> _unwritten = {};
 
   /// Events in [_unwritten] whose file still holds an earlier copy, after a
-  /// failed rewrite: the file is deleted with the event.
+  /// failed rewrite, or may get one from a rewrite in flight: the file is
+  /// deleted with the event.
   final Set<String> _staleFiles = {};
 
   /// Events the worker is still measuring and writing. A peek leaves them
@@ -691,6 +692,9 @@ class FileEventQueue {
   Future<bool> replace(String id, Map<String, Object?> event, {int? maxBytes}) {
     if (!_ids.contains(id)) return SynchronousFuture(false);
     final path = _directory.isEmpty ? null : _pathOf(id);
+    // An event evicted while this write is in flight must have the new file
+    // deleted, which eviction skips for events kept in memory only.
+    if (path != null && _unwritten.containsKey(id)) _staleFiles.add(id);
     bool done(QueueWriteResult result) {
       // Removed while the worker wrote it: the deletion comes after.
       if (!_ids.contains(id) || result.tooLarge) return false;

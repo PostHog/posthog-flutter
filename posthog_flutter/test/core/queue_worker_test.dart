@@ -516,6 +516,28 @@ void main() {
           isEmpty);
     });
 
+    test('removes the file of an unwritten event evicted during replace',
+        () async {
+      final worker = _FailOnceThenGateWrite();
+      final gatedStorage = FileStorage(dir.path, worker: worker);
+      addTearDown(gatedStorage.close);
+      final queue = gatedStorage.aiQueue;
+
+      await queue.add({'event': 'a'});
+      final id = (await queue.peek(1)).single.id;
+
+      worker.writeGate = Completer<void>();
+      final replaced = queue.replace(id, {'event': 'b'}, maxBytes: 1000);
+      await worker.writeReached.future;
+      queue.remove([id]);
+      worker.writeGate!.complete();
+
+      expect(await replaced, isFalse);
+      await queue.settled;
+      expect(Directory(pathOf('posthog_ai_queue')).listSync().whereType<File>(),
+          isEmpty);
+    });
+
     test('settled waits for one queue while the other is idle', () async {
       final both = storage();
       both.aiQueue;
@@ -1169,6 +1191,29 @@ class _FailingWrites extends GatedWorker {
       failing
           ? Future.error(StateError('job failed'))
           : super.write(path, event, maxBytes: maxBytes);
+}
+
+/// Fails the first write as a full disk does, then holds the later ones
+/// while [writeGate] is set, completing [writeReached] when one waits.
+class _FailOnceThenGateWrite extends GatedWorker {
+  var _failed = false;
+  final writeReached = Completer<void>();
+
+  @override
+  Future<QueueWriteResult> write(
+    String? path,
+    Map<String, Object?> event, {
+    int? maxBytes,
+  }) {
+    if (!_failed) {
+      _failed = true;
+      return Future.value((bytes: null, tooLarge: false, error: 'disk full'));
+    }
+    if (writeGate != null && !writeReached.isCompleted) {
+      writeReached.complete();
+    }
+    return super.write(path, event, maxBytes: maxBytes);
+  }
 }
 
 /// Holds the measuring of event properties while [propertiesGate] is set,
