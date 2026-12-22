@@ -1,6 +1,6 @@
 name: posthog_dio
 description: Dio integration that records HTTP requests into PostHog session replay.
-version: 0.1.4
+version: 0.1.5
 homepage: https://www.posthog.com
 repository: https://github.com/posthog/posthog-flutter
 issue_tracker: https://github.com/posthog/posthog-flutter/issues
@@ -16,7 +16,7 @@ dependencies:
   flutter:
     sdk: flutter
   dio: ^5.2.0
-  posthog_flutter: '>=6.6.2 <6.6.3'
+  posthog_flutter: '>=6.7.0 <6.7.1'
 
 dev_dependencies:
   dart_apitool: ^0.23.2

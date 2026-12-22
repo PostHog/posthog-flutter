@@ -1,5 +1,12 @@
 ## Next
 
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [2990c13]
+  - posthog_flutter@6.7.0
+
 ## 0.1.3
 
 ### Patch Changes
