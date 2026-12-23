@@ -462,10 +462,11 @@ internal class PosthogFlutterPluginTest {
         )
 
         val config = assertNotNull(plugin.lastBuiltConfig)
-        assertEquals(PostHogCompression.GZIP, config.captureAiCompression)
-        assertEquals(PostHogConfig.DEFAULT_CAPTURE_AI_MAX_QUEUE_SIZE, config.captureAiMaxQueueSize)
-        assertEquals(PostHogConfig.DEFAULT_CAPTURE_AI_TIMEOUT_SECONDS, config.captureAiTimeout)
-        assertEquals(PostHogConfig.DEFAULT_CAPTURE_AI_MAX_EVENT_BYTES, config.captureAiMaxEventBytes)
+        val defaults = PostHogConfig("test-token")
+        assertEquals(defaults.captureAiCompression, config.captureAiCompression)
+        assertEquals(defaults.captureAiMaxQueueSize, config.captureAiMaxQueueSize)
+        assertEquals(defaults.captureAiTimeout, config.captureAiTimeout)
+        assertEquals(defaults.captureAiMaxEventBytes, config.captureAiMaxEventBytes)
     }
 
     /** Runs setup with [setupArgs] and returns a lookup from event name to its properties after the native beforeSend hooks. */
