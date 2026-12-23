@@ -1310,7 +1310,6 @@ void main() {
       Map<String, Object?>? seen;
       final removed = [
         r'$feature/variant-flag',
-        r'$active_feature_flags',
         r'$recording_status',
       ];
       final config = configFor(server)
@@ -1332,6 +1331,28 @@ void main() {
       for (final key in removed) {
         expect(properties, isNot(contains(key)));
       }
+    });
+
+    test(r'keep an $active_feature_flags value the callbacks add', () async {
+      final server = await LocalPostHogServer.start();
+      server.respond = _answerFlags(_variantFlagResponse());
+      final flagsLoaded = _firstFlagsLoad();
+      final config = configFor(server)
+        ..beforeSend = [
+          (event) => event
+            ..properties = {
+              ...?event.properties,
+              r'$active_feature_flags': ['from-hook'],
+            },
+        ];
+      final platform = await setUpPlatform(config);
+      await flagsLoaded;
+
+      await platform.capture(eventName: 'hooked');
+
+      final properties = _propertiesOf(await server.waitForEvent('hooked'));
+      expect(properties[r'$active_feature_flags'], ['from-hook']);
+      expect(properties, contains(r'$feature/variant-flag'));
     });
 
     test('the event time is taken before the callbacks run', () async {

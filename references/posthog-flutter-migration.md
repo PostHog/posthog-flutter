@@ -214,7 +214,7 @@ A flag whose variant is an empty string reads as disabled on iOS, macOS, Android
 | `isFeatureEnabled()` | `false`, with or without `defaultValue` |
 | `getFeatureFlagResult()` and `getAllFeatureFlags()` | `enabled: false` |
 | `onFeatureFlags` listeners and `reloadFeatureFlags()` | Leave the flag out |
-| `$active_feature_flags` on captured events | Leaves the flag out |
+| `$active_feature_flags` on captured events (iOS, macOS, and Android) | Leaves the flag out (Windows and Linux no longer send this property) |
 | `variant`, `getFeatureFlag()`, and the event's `$feature/<key>` property | Still `""` |
 
 PostHog no longer accepts empty variants for new flags, so only flags created earlier through the API, MCP, or Terraform are affected.

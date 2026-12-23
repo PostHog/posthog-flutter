@@ -65,8 +65,7 @@ Map<String, PostHogFeatureFlagDetail> _parseLegacyFlags(
 /// Properties a minimal `$feature_flag_called` event keeps. The server asks
 /// for minimal events per project, and they are only sent for flags that are
 /// verifiably not linked to an experiment. Everything else - super
-/// properties, `$feature/<key>`, `$active_feature_flags`, debug properties -
-/// is dropped.
+/// properties, `$feature/<key>`, debug properties - is dropped.
 const minimalFeatureFlagCalledProperties = <String>{
   r'$feature_flag',
   r'$feature_flag_response',

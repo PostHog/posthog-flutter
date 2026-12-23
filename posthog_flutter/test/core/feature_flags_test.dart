@@ -606,37 +606,56 @@ void main() {
     }
   });
 
-  group(r'$active_feature_flags', () {
-    test('lists only enabled flags', () async {
+  group('properties PostHog does not store', () {
+    test(r'are left off events while $feature/<key> stays', () async {
       final storage = tempStorage();
       final client = testClient(server, storage: storage);
       server.respond = (_) => _flagsResponse({
             'on-flag': _flag('on-flag'),
-            'variant-flag': _flag('variant-flag', variant: 'test'),
+            'variant-flag': _flag('variant-flag',
+                variant: 'test', payload: '{"cta":"Try now"}'),
             'off-flag': _flag('off-flag', enabled: false),
             'empty-variant-flag': _flag('empty-variant-flag', variant: ''),
           });
       await client.reloadFeatureFlagsAsync();
 
       client.capture('evt');
+      client.getFeatureFlag('variant-flag');
 
       final props = queuedProps(storage, 0);
-      expect(props[r'$active_feature_flags'], ['on-flag', 'variant-flag']);
+      expect(props[r'$feature/on-flag'], isTrue);
+      expect(props[r'$feature/variant-flag'], 'test');
       expect(props[r'$feature/off-flag'], isFalse);
       expect(props[r'$feature/empty-variant-flag'], '');
+      final called = queuedProps(storage, 1);
+      expect(called[r'$feature_flag'], 'variant-flag');
+      expect(called[r'$feature_flag_response'], 'test');
+      for (final eventProps in [props, called]) {
+        expect(eventProps.containsKey(r'$active_feature_flags'), isFalse);
+        expect(eventProps.containsKey(r'$feature_flag_payloads'), isFalse);
+        expect(eventProps.containsKey(r'$feature_flag_payload'), isFalse);
+      }
+      expect(client.getFeatureFlagResult('variant-flag')?.payload,
+          {'cta': 'Try now'});
     });
 
-    test('is left out when no flag is enabled', () async {
+    test('are sent unchanged when the caller supplies them', () async {
       final storage = tempStorage();
       final client = testClient(server, storage: storage);
-      server.respond = (_) =>
-          _flagsResponse({'off-flag': _flag('off-flag', enabled: false)});
+      server.respond = (_) => _flagsResponse({'on-flag': _flag('on-flag')});
       await client.reloadFeatureFlagsAsync();
 
-      client.capture('evt');
+      client.register({
+        r'$feature_flag_payloads': {'registered': true}
+      });
+      client.capture('evt', properties: {
+        r'$active_feature_flags': ['custom'],
+      });
 
-      expect(queuedProps(storage, 0).containsKey(r'$active_feature_flags'),
-          isFalse);
+      final props = queuedProps(storage, 0);
+      expect(props[r'$active_feature_flags'], ['custom']);
+      expect(props[r'$feature_flag_payloads'], {'registered': true});
+      expect(props[r'$feature/on-flag'], isTrue);
     });
   });
 
@@ -728,6 +747,8 @@ void main() {
         'utm_source': 'newsletter',
         r'$referring_domain': 'example.com',
         r'$referrer': 'https://example.com/private?token=1',
+        r'$active_feature_flags': ['registered'],
+        r'$feature_flag_payloads': {'registered': true},
       });
     });
 

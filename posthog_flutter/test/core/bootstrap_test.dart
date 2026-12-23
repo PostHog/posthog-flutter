@@ -280,6 +280,8 @@ void main() {
       }));
 
       client.getFeatureFlag('beta-ui');
+      expect(client.getFeatureFlagResult('beta-ui', sendEvent: false)?.payload,
+          {'color': 'blue'});
       server.respond = (_) =>
           _flagsResponse({'beta-ui': _flag('beta-ui', variant: 'variant-b')});
       await client.reloadFeatureFlagsAsync();
@@ -294,10 +296,12 @@ void main() {
       expect(calls[0][r'$feature_flag_response'], 'variant-a');
       expect(calls[0][r'$feature_flag_bootstrapped_response'], 'variant-a');
       expect(
-          calls[0][r'$feature_flag_bootstrapped_payload'], {'color': 'blue'});
+          calls[0].containsKey(r'$feature_flag_bootstrapped_payload'), isFalse);
       expect(calls[0][r'$used_bootstrap_value'], isTrue);
       expect(calls[1][r'$feature_flag_response'], 'variant-b');
       expect(calls[1][r'$used_bootstrap_value'], isFalse);
+      expect(
+          calls[1].containsKey(r'$feature_flag_bootstrapped_payload'), isFalse);
     });
 
     test(r'are reported unused after a quota-limited flags response', () async {
