@@ -661,19 +661,27 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
         return response;
       case BodyEligibilityKind.capture:
         final collector = BoundedByteCollector();
+        final sample = _sample;
+        final statusCode = response.statusCode;
+        final transferSize = _transferSize(
+          reqSnapshot.contentLength,
+          reqSnapshot.method,
+          response,
+        );
+        final charset = eligibility.charset;
         return _RecordingHttpClientResponse(
           response,
           collector: collector,
           isCopyAllowed: session.isBodyCopyStillAllowed,
           onDone: (completed) {
-            _record(
+            _recordSample(
+              sample,
               reqSnapshot,
-              response: response,
-              includeTransferSize: completed,
+              statusCode: statusCode,
+              transferSize: completed ? transferSize : null,
               responseHeaders: resHeaders,
-              responseBody: completed
-                  ? collector.toPayload(charset: eligibility.charset)
-                  : null,
+              responseBody:
+                  completed ? collector.toPayload(charset: charset) : null,
             );
           },
         );
@@ -716,18 +724,36 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
     Map<String, List<String>>? responseHeaders,
     CapturedBodyPayload? responseBody,
   }) {
-    _sample.record(
+    _recordSample(
+      _sample,
+      reqSnapshot,
+      statusCode: response?.statusCode,
+      transferSize: includeTransferSize
+          ? _transferSize(
+              reqSnapshot.contentLength,
+              reqSnapshot.method,
+              response,
+            )
+          : null,
+      responseHeaders: responseHeaders,
+      responseBody: responseBody,
+    );
+  }
+
+  static void _recordSample(
+    _Sample sample,
+    _RequestSnapshot reqSnapshot, {
+    required int? statusCode,
+    required int? transferSize,
+    Map<String, List<String>>? responseHeaders,
+    CapturedBodyPayload? responseBody,
+  }) {
+    sample.record(
       () => (
         url: reqSnapshot.url,
         method: reqSnapshot.method,
-        statusCode: response?.statusCode,
-        transferSize: includeTransferSize
-            ? _transferSize(
-                reqSnapshot.contentLength,
-                reqSnapshot.method,
-                response,
-              )
-            : null,
+        statusCode: statusCode,
+        transferSize: transferSize,
         requestHeaders: reqSnapshot.headers,
         responseHeaders: responseHeaders,
         requestBody: reqSnapshot.body,

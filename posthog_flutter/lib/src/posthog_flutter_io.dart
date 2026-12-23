@@ -287,7 +287,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       case 'onSessionReplayStateChanged':
         final arguments = call.arguments;
         if (arguments is Map) {
-          _applyNativeReplayState(arguments);
+          PostHogNetworkCaptureState.instance.applyNativeStateMap(arguments);
         }
         break;
       default:
@@ -1410,50 +1410,25 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
         (config?.sessionReplayConfig.captureNetworkBodies ?? false) &&
         startSnapshot.remoteNetworkBodies;
 
-    CapturedBodyPayload? requestPayload;
-    if (allowBodiesAtStart && requestBody != null) {
-      final reqMulti = requestHeaders == null
-          ? null
-          : {
-              for (final e in requestHeaders.entries) e.key: [e.value],
-            };
-      final cleaned = cleanDirectTextBody(
-        body: requestBody,
-        url: url,
-        method: method,
-        isResponse: false,
-        contentType: firstHeaderValue(reqMulti, 'content-type'),
-        contentEncoding: firstHeaderValue(reqMulti, 'content-encoding'),
-      );
-      if (cleaned.value != null) {
-        requestPayload = cleaned.isPlaceholder
-            ? CapturedBodyPayload.placeholder(cleaned.value!)
-            : CapturedBodyPayload.text(cleaned.value!);
-      }
-    }
-
-    CapturedBodyPayload? responsePayload;
-    if (allowBodiesAtStart && responseBody != null) {
-      final resMulti = responseHeaders == null
-          ? null
-          : {
-              for (final e in responseHeaders.entries) e.key: [e.value],
-            };
-      final cleaned = cleanDirectTextBody(
-        body: responseBody,
-        url: url,
-        method: method,
-        isResponse: true,
-        statusCode: statusCode,
-        contentType: firstHeaderValue(resMulti, 'content-type'),
-        contentEncoding: firstHeaderValue(resMulti, 'content-encoding'),
-      );
-      if (cleaned.value != null) {
-        responsePayload = cleaned.isPlaceholder
-            ? CapturedBodyPayload.placeholder(cleaned.value!)
-            : CapturedBodyPayload.text(cleaned.value!);
-      }
-    }
+    final requestPayload = allowBodiesAtStart
+        ? _cleanDirectPayload(
+            body: requestBody,
+            headers: requestHeaders,
+            url: url,
+            method: method,
+            isResponse: false,
+          )
+        : null;
+    final responsePayload = allowBodiesAtStart
+        ? _cleanDirectPayload(
+            body: responseBody,
+            headers: responseHeaders,
+            url: url,
+            method: method,
+            isResponse: true,
+            statusCode: statusCode,
+          )
+        : null;
 
     PostHogNetworkCaptureQueue.instance.enqueue(
       PendingNetworkCaptureItem(
@@ -1514,34 +1489,28 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     });
   }
 
-  void _applyNativeReplayState(Map<Object?, Object?> state) {
-    final isActive = state['isActive'] as bool? ?? false;
-    final explicitlyStopped = state['explicitlyStopped'];
-    final optedOut = state['optedOut'];
-    final replayActivationGeneration = state['replayActivationGeneration'];
-    final stopGeneration = state['stopGeneration'];
-    final lifecycleGeneration = state['lifecycleGeneration'];
-    final remoteNetworkTiming = state['remoteNetworkTiming'];
-    final remoteNetworkHeaders = state['remoteNetworkHeaders'];
-    final remoteNetworkBodies = state['remoteNetworkBodies'];
-
-    PostHogNetworkCaptureState.instance.applyNativeState(
-      isActive: isActive,
-      explicitlyStopped: explicitlyStopped is bool ? explicitlyStopped : null,
-      optedOut: optedOut is bool ? optedOut : null,
-      replayActivationGeneration: replayActivationGeneration is num
-          ? replayActivationGeneration.toInt()
-          : null,
-      stopGeneration: stopGeneration is num ? stopGeneration.toInt() : null,
-      lifecycleGeneration:
-          lifecycleGeneration is num ? lifecycleGeneration.toInt() : null,
-      remoteNetworkTiming:
-          remoteNetworkTiming is bool ? remoteNetworkTiming : null,
-      remoteNetworkHeaders:
-          remoteNetworkHeaders is bool ? remoteNetworkHeaders : null,
-      remoteNetworkBodies:
-          remoteNetworkBodies is bool ? remoteNetworkBodies : null,
+  CapturedBodyPayload? _cleanDirectPayload({
+    required String? body,
+    required Map<String, String>? headers,
+    required Uri url,
+    required String method,
+    required bool isResponse,
+    int? statusCode,
+  }) {
+    if (body == null) return null;
+    final cleaned = cleanDirectTextBody(
+      body: body,
+      url: url,
+      method: method,
+      isResponse: isResponse,
+      statusCode: statusCode,
+      contentType: firstSingleHeaderValue(headers, 'content-type'),
+      contentEncoding: firstSingleHeaderValue(headers, 'content-encoding'),
     );
+    if (cleaned.value == null) return null;
+    return cleaned.isPlaceholder
+        ? CapturedBodyPayload.placeholder(cleaned.value!)
+        : CapturedBodyPayload.text(cleaned.value!);
   }
 
   @override

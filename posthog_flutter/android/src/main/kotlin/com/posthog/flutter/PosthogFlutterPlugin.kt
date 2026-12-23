@@ -581,20 +581,10 @@ class PosthogFlutterPlugin :
     // are applied. The send still resolves an expiring id, as it always has.
     private fun getSessionReplayState(): Map<String, Any?> {
         val mirror = replayNetworkMirrorState()
-        val state =
-            mutableMapOf<String, Any?>(
-                "isActive" to isSessionReplayActive(),
-                "sessionId" to PostHogSessionManager.peekSessionId()?.toString(),
-                "secure" to isWindowSecure(),
-                "remoteNetworkTiming" to mirror.captureNetworkTimingRemotely,
-                "remoteNetworkHeaders" to mirror.captureNetworkHeadersRemotely,
-                "remoteNetworkBodies" to mirror.captureNetworkBodyRemotely,
-                "explicitlyStopped" to mirror.explicitlyStopped,
-                "replayActivationGeneration" to mirror.replayActivationGeneration,
-                "stopGeneration" to mirror.stopGeneration,
-                "lifecycleGeneration" to mirror.networkLifecycleGeneration,
-                "optedOut" to PostHog.isOptOut(),
-            )
+        val state = replayNetworkStateToFlutterMap(mirror).toMutableMap()
+        state["isActive"] = isSessionReplayActive()
+        state["sessionId"] = PostHogSessionManager.peekSessionId()?.toString()
+        state["secure"] = isWindowSecure()
         resolvedMaskFlags()?.let { (maskAllTexts, maskAllImages) ->
             state["maskAllTexts"] = maskAllTexts
             state["maskAllImages"] = maskAllImages
@@ -690,8 +680,8 @@ class PosthogFlutterPlugin :
             }
             val statusCode = (call.argument<Any?>("statusCode") as? Number)?.toInt()
             val transferSize = (call.argument<Any?>("transferSize") as? Number)?.toLong()
-            val requestHeaders = parseStringMap(call.argument<Any?>("requestHeaders"))
-            val responseHeaders = parseStringMap(call.argument<Any?>("responseHeaders"))
+            val rawRequestHeaders = call.argument<Any?>("requestHeaders")
+            val rawResponseHeaders = call.argument<Any?>("responseHeaders")
             val requestBody = call.argument<Any?>("requestBody") as? String
             val responseBody = call.argument<Any?>("responseBody") as? String
             val startMirrorState = parseWrapperNetworkStartState(call.argument<Any?>("startMirrorState") as? String)
@@ -717,8 +707,8 @@ class PosthogFlutterPlugin :
                                     startMs,
                                     durationMs,
                                     transferSize,
-                                    requestHeaders,
-                                    responseHeaders,
+                                    parseStringMap(rawRequestHeaders),
+                                    parseStringMap(rawResponseHeaders),
                                     requestBody,
                                     responseBody,
                                     startMirrorState,

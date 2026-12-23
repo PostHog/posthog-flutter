@@ -52,18 +52,19 @@ class _PostHogAdapter implements HttpClientAdapter {
       await Posthog().getTracingHeaders(options.uri),
     );
     final reqHeaders = _safeNormalizeHeaders(requestOptions.headers);
+    final sentLength = parseContentLengthValues(
+      headerValues(reqHeaders, Headers.contentLengthHeader),
+    );
     final session = PostHogNetworkCaptureSession.start(
       url: options.uri,
       method: options.method,
       requestHeaders: reqHeaders,
     );
     final reqBody = session.shouldCaptureBodies
-        ? _captureRequestBody(session, options, requestOptions, reqHeaders)
+        ? _captureRequestBody(session, options, reqHeaders, sentLength)
         : null;
     final pending = _PendingRecord(
-      sentLength: parseContentLengthValues(
-        headerValues(reqHeaders, Headers.contentLengthHeader),
-      ),
+      sentLength: sentLength,
       method: options.method,
       requestHeaders: reqHeaders,
       requestBody: reqBody,
@@ -111,13 +112,15 @@ class _PostHogAdapter implements HttpClientAdapter {
   static CapturedBodyPayload? _captureRequestBody(
     PostHogNetworkCaptureSession session,
     RequestOptions options,
-    RequestOptions requestOptions,
     Map<String, List<String>> requestHeaders,
+    int? declaredContentLength,
   ) {
     try {
       final data = options.data;
       if (data == null) return null;
-      if (data is Stream<Object?>) {
+      final isStreamed = data is Stream<Object?> ||
+          (data is FormData && data.files.isNotEmpty);
+      if (isStreamed) {
         return session.captureInMemoryRequestBody(
           data: null,
           requestHeaders: requestHeaders,
@@ -125,26 +128,27 @@ class _PostHogAdapter implements HttpClientAdapter {
         );
       }
       if (data is FormData) {
-        if (data.files.isNotEmpty) {
-          return session.captureInMemoryRequestBody(
-            data: null,
-            requestHeaders: requestHeaders,
-            isStreamed: true,
-          );
-        }
-        final encoded = data.fields.map((e) => '${e.key}=${e.value}').join('&');
-        return session.captureInMemoryRequestBody(
-          data: encoded,
+        // Avoid joining fields unless Steps 1-3 actually allow capturing.
+        final eligibility = session.evaluateRequestBody(
+          hasBody: true,
           requestHeaders: requestHeaders,
-          declaredContentLength:
-              _length(requestOptions.headers[Headers.contentLengthHeader]),
+          declaredContentLength: declaredContentLength,
         );
+        return switch (eligibility.kind) {
+          BodyEligibilityKind.omit => null,
+          BodyEligibilityKind.placeholder =>
+            CapturedBodyPayload.placeholder(eligibility.placeholder!),
+          BodyEligibilityKind.capture => session.captureInMemoryRequestBody(
+              data: data.fields.map((e) => '${e.key}=${e.value}').join('&'),
+              requestHeaders: requestHeaders,
+              declaredContentLength: declaredContentLength,
+            ),
+        };
       }
       return session.captureInMemoryRequestBody(
         data: data,
         requestHeaders: requestHeaders,
-        declaredContentLength:
-            _length(requestOptions.headers[Headers.contentLengthHeader]),
+        declaredContentLength: declaredContentLength,
       );
     } catch (_) {
       return null;
@@ -356,13 +360,4 @@ int? _receivedLength(String method, ResponseBody response) {
   return parseContentLengthValues(
     headerValues(response.headers, Headers.contentLengthHeader),
   );
-}
-
-int? _length(Object? value) {
-  final length = switch (value) {
-    int number => number,
-    String text => int.tryParse(text.trim()),
-    _ => null,
-  };
-  return length != null && length >= 0 ? length : null;
 }

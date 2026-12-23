@@ -128,6 +128,38 @@ class PostHogNetworkCaptureState {
     );
   }
 
+  /// Decodes a native replay state map (from `getSessionReplayState` or
+  /// `onSessionReplayStateChanged`) and applies it to the local mirror.
+  void applyNativeStateMap(Map<Object?, Object?> state) {
+    final isActive = state['isActive'] as bool? ?? false;
+    final explicitlyStopped = state['explicitlyStopped'];
+    final optedOut = state['optedOut'];
+    final replayActivationGeneration = state['replayActivationGeneration'];
+    final stopGeneration = state['stopGeneration'];
+    final lifecycleGeneration = state['lifecycleGeneration'];
+    final remoteNetworkTiming = state['remoteNetworkTiming'];
+    final remoteNetworkHeaders = state['remoteNetworkHeaders'];
+    final remoteNetworkBodies = state['remoteNetworkBodies'];
+
+    applyNativeState(
+      isActive: isActive,
+      explicitlyStopped: explicitlyStopped is bool ? explicitlyStopped : null,
+      optedOut: optedOut is bool ? optedOut : null,
+      replayActivationGeneration: replayActivationGeneration is num
+          ? replayActivationGeneration.toInt()
+          : null,
+      stopGeneration: stopGeneration is num ? stopGeneration.toInt() : null,
+      lifecycleGeneration:
+          lifecycleGeneration is num ? lifecycleGeneration.toInt() : null,
+      remoteNetworkTiming:
+          remoteNetworkTiming is bool ? remoteNetworkTiming : null,
+      remoteNetworkHeaders:
+          remoteNetworkHeaders is bool ? remoteNetworkHeaders : null,
+      remoteNetworkBodies:
+          remoteNetworkBodies is bool ? remoteNetworkBodies : null,
+    );
+  }
+
   /// Applies a state push or `getSessionReplayState` reply from native.
   void applyNativeState({
     required bool isActive,
@@ -347,6 +379,11 @@ class PostHogNetworkCaptureState {
       return const NetworkGateEvaluation.drop();
     }
 
+    if (start.nativeLifecycleGeneration != null &&
+        _nativeLifecycleGeneration != start.nativeLifecycleGeneration) {
+      return const NetworkGateEvaluation.drop();
+    }
+
     switch (start.mirrorState) {
       case PostHogNetworkReplayMirrorState.unknown:
         if (_stopGeneration > 0) {
@@ -360,10 +397,6 @@ class PostHogNetworkCaptureState {
         if (start.stopGeneration != _stopGeneration) {
           return const NetworkGateEvaluation.drop();
         }
-        if (start.nativeLifecycleGeneration != null &&
-            _nativeLifecycleGeneration != start.nativeLifecycleGeneration) {
-          return const NetworkGateEvaluation.drop();
-        }
         return const NetworkGateEvaluation.allow(
           allowHeaders: false,
           allowBodies: false,
@@ -371,10 +404,6 @@ class PostHogNetworkCaptureState {
       case PostHogNetworkReplayMirrorState.active:
         if (start.replayActivationGeneration != _replayActivationGeneration ||
             start.stopGeneration != _stopGeneration) {
-          return const NetworkGateEvaluation.drop();
-        }
-        if (start.nativeLifecycleGeneration != null &&
-            _nativeLifecycleGeneration != start.nativeLifecycleGeneration) {
           return const NetworkGateEvaluation.drop();
         }
         return NetworkGateEvaluation.allow(

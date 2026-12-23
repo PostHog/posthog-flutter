@@ -220,16 +220,6 @@ class PostHogNetworkCaptureSession {
   }) {
     try {
       if (data == null) return null;
-      if (data is Uint8List) {
-        if (data.isEmpty) return null;
-        if (data.length > maxNetworkBodyBytes) {
-          return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);
-        }
-        return CapturedBodyPayload.bytes(
-          Uint8List.fromList(data),
-          charset: charset,
-        );
-      }
       if (data is List<int>) {
         if (data.isEmpty) return null;
         if (data.length > maxNetworkBodyBytes) {
@@ -240,22 +230,17 @@ class PostHogNetworkCaptureSession {
           charset: charset,
         );
       }
-      if (data is String) {
-        if (data.isEmpty) return null;
-        if (data.length > maxNetworkBodyBytes ||
-            utf8ByteLength(data) > maxNetworkBodyBytes) {
+      if (data is String ||
+          data is Map ||
+          data is List ||
+          data is num ||
+          data is bool) {
+        final text = data is String ? data : jsonEncode(data);
+        if (text.isEmpty) return null;
+        if (exceedsUtf8ByteLimit(text, maxNetworkBodyBytes)) {
           return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);
         }
-        return CapturedBodyPayload.text(data);
-      }
-      if (data is Map || data is List || data is num || data is bool) {
-        final encoded = jsonEncode(data);
-        if (encoded.isEmpty) return null;
-        if (encoded.length > maxNetworkBodyBytes ||
-            utf8ByteLength(encoded) > maxNetworkBodyBytes) {
-          return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);
-        }
-        return CapturedBodyPayload.text(encoded);
+        return CapturedBodyPayload.text(text);
       }
       return null;
     } catch (_) {

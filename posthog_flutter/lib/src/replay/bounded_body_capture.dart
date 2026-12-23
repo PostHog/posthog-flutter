@@ -35,22 +35,34 @@ class BoundedByteCollector {
   /// Whether an internal copy failure occurred.
   bool get failed => _failed;
 
-  /// Copies [chunk] into the bounded buffer unless already overflowed,
-  /// discarded, or failed.
   void add(List<int> chunk) {
     if (chunk.isEmpty) return;
+    _appendBytes(chunk, copy: true);
+  }
+
+  /// Appends freshly allocated bytes owned by the caller without copying again.
+  void addOwnedBytes(Uint8List bytes) {
+    if (bytes.isEmpty) return;
+    _appendBytes(bytes, copy: false);
+  }
+
+  void _appendBytes(List<int> chunk, {required bool copy}) {
     _totalBytes += chunk.length;
     if (_overflowed || _discarded || _failed) return;
 
     if (_bufferedBytes + chunk.length > maxBytes) {
-      _chunks.clear();
-      _bufferedBytes = 0;
-      _overflowed = true;
+      markOverflowed();
       return;
     }
 
-    _chunks.add(Uint8List.fromList(chunk));
+    _chunks.add(copy ? Uint8List.fromList(chunk) : chunk as Uint8List);
     _bufferedBytes += chunk.length;
+  }
+
+  void markOverflowed() {
+    _chunks.clear();
+    _bufferedBytes = 0;
+    _overflowed = true;
   }
 
   /// Immediately drops any retained bytes and stops future copying.
@@ -156,7 +168,6 @@ Stream<T> _teeStream<T extends List<int>>(
 }) {
   StreamSubscription<T>? subscription;
   var finished = false;
-  var sawError = false;
 
   void finish(bool completed) {
     if (finished) return;
@@ -193,14 +204,13 @@ Stream<T> _teeStream<T extends List<int>>(
           controller.add(chunk);
         },
         onError: (Object error, StackTrace stackTrace) {
-          sawError = true;
           collector.discard();
           finish(false);
           controller.addError(error, stackTrace);
         },
         onDone: () {
           subscription = null;
-          finish(!sawError);
+          finish(true);
           if (!controller.isClosed) {
             unawaited(controller.close());
           }

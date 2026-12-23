@@ -9,7 +9,7 @@ const int maxNetworkBodyBytes = 1000000;
 const String bodyTooLargeMarker =
     '[SessionReplay] Body too large to record (> 1000000 bytes)';
 
-/// Exact lower-case sensitive header names (13 entries, per mobile spec).
+/// Exact lower-case sensitive header names.
 const Set<String> _sensitiveHeaderNames = {
   'authorization',
   'x-forwarded-for',
@@ -26,7 +26,7 @@ const Set<String> _sensitiveHeaderNames = {
   'location',
 };
 
-/// Case-insensitive sensitive header substrings (15 entries, per mobile spec).
+/// Case-insensitive sensitive header substrings.
 const List<String> _sensitiveHeaderSubstrings = [
   'auth',
   'token',
@@ -45,7 +45,7 @@ const List<String> _sensitiveHeaderSubstrings = [
   'jwt',
 ];
 
-/// Binary, protobuf, ConnectRPC, and gRPC content-type substrings (15 entries).
+/// Binary, protobuf, ConnectRPC, and gRPC content-type substrings.
 const List<String> _excludedBodyContentTypes = [
   'image/',
   'video/',
@@ -64,7 +64,7 @@ const List<String> _excludedBodyContentTypes = [
   'application/grpc',
 ];
 
-/// Host suffix deny list for body capture (16 entries).
+/// Host suffix deny list for body capture.
 const List<String> _payloadHostDenyList = [
   '.lr-ingest.io',
   '.ingest.sentry.io',
@@ -84,7 +84,7 @@ const List<String> _payloadHostDenyList = [
   'fullstory.com',
 ];
 
-/// Case-insensitive body scrubber keywords in exact precedence order (11 entries).
+/// Case-insensitive body scrubber keywords in exact precedence order.
 const List<String> _scrubberKeywords = [
   'password',
   'secret',
@@ -110,17 +110,6 @@ const List<String> _ownIngestionPaths = [
 
 final RegExp _cardCandidateRegex = RegExp(
   r'(^|[^0-9A-Za-z_])([0-9][0-9 -]*[0-9])(?=$|[^0-9A-Za-z_])',
-);
-
-final RegExp _cardNetworkRegex = RegExp(
-  r'^(?:'
-  r'4[0-9]{12}(?:[0-9]{3})?'
-  r'|(?:5[1-5][0-9]{2}|222[1-9]|22[3-9][0-9]|2[3-6][0-9]{2}|27[01][0-9]|2720)[0-9]{12}'
-  r'|6(?:011|5[0-9]{2})[0-9]{12}'
-  r'|3[47][0-9]{13}'
-  r'|3(?:0[0-5]|[68][0-9])[0-9]{11}'
-  r'|(?:2131|1800|35[0-9]{3})[0-9]{11}'
-  r')$',
 );
 
 final RegExp _ssnRegex = RegExp(
@@ -304,47 +293,55 @@ bool isSensitiveHeaderName(String headerName) {
   return false;
 }
 
-/// Normalizes multi-value headers to lower-case keys, joins multi-value
-/// entries with `', '`, and replaces sensitive header values with `'redacted'`.
 Map<String, String>? cleanMultiValueHeaders(
   Map<String, List<String>>? headers,
 ) {
   if (headers == null || headers.isEmpty) return null;
-  final grouped = <String, List<String>>{};
+  final cleaned = <String, String>{};
   for (final entry in headers.entries) {
     final lowerKey = entry.key.toLowerCase();
-    final bucket = grouped.putIfAbsent(lowerKey, () => <String>[]);
-    for (final value in entry.value) {
-      bucket.add(value);
+    if (isSensitiveHeaderName(lowerKey)) {
+      cleaned[lowerKey] = 'redacted';
+      continue;
     }
+    final joined = entry.value.join(', ');
+    final existing = cleaned[lowerKey];
+    cleaned[lowerKey] = existing == null ? joined : '$existing, $joined';
   }
-  if (grouped.isEmpty) return null;
-  final cleaned = <String, String>{};
-  for (final entry in grouped.entries) {
-    if (isSensitiveHeaderName(entry.key)) {
-      cleaned[entry.key] = 'redacted';
-    } else {
-      cleaned[entry.key] = entry.value.join(', ');
-    }
-  }
-  return cleaned.isEmpty ? null : cleaned;
+  return cleaned;
 }
 
-/// Normalizes single-value headers to lower-case keys, merges duplicate keys
-/// of different casing with `', '`, and redacts sensitive headers.
 Map<String, String>? cleanSingleValueHeaders(Map<String, String>? headers) {
   if (headers == null || headers.isEmpty) return null;
-  final grouped = <String, List<String>>{};
+  final cleaned = <String, String>{};
   for (final entry in headers.entries) {
-    grouped.putIfAbsent(entry.key.toLowerCase(), () => <String>[]).add(
-          entry.value,
-        );
+    final lowerKey = entry.key.toLowerCase();
+    if (isSensitiveHeaderName(lowerKey)) {
+      cleaned[lowerKey] = 'redacted';
+      continue;
+    }
+    final existing = cleaned[lowerKey];
+    cleaned[lowerKey] =
+        existing == null ? entry.value : '$existing, ${entry.value}';
   }
-  return cleanMultiValueHeaders(grouped);
+  return cleaned;
 }
 
-/// Converts a dynamic-valued header map (such as Dio's `RequestOptions.headers`)
-/// into a normalized `Map<String, List<String>>`.
+/// Finds the first value for [lowerCaseName] in a single-value header map.
+String? firstSingleHeaderValue(
+  Map<String, String>? headers,
+  String lowerCaseName,
+) {
+  if (headers == null || headers.isEmpty) return null;
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == lowerCaseName) {
+      return entry.value;
+    }
+  }
+  return null;
+}
+
+/// Normalizes a `Map<String, Object?>` header map into `Map<String, List<String>>`.
 Map<String, List<String>> normalizeObjectHeaders(Map<String, Object?> headers) {
   final result = <String, List<String>>{};
   for (final entry in headers.entries) {
@@ -634,10 +631,7 @@ bool containsDisallowedControlChars(String text) {
     case BodyEligibilityKind.placeholder:
       return (value: eligibility.placeholder, isPlaceholder: true);
     case BodyEligibilityKind.capture:
-      // Fast pre-check: UTF-8 length is always >= UTF-16 code unit length when
-      // every char is >= 1 byte; strictly verify with utf8ByteLength.
-      if (body.length > maxNetworkBodyBytes ||
-          utf8ByteLength(body) > maxNetworkBodyBytes) {
+      if (exceedsUtf8ByteLimit(body, maxNetworkBodyBytes)) {
         return (value: bodyTooLargeMarker, isPlaceholder: true);
       }
       if (containsDisallowedControlChars(body)) {
@@ -647,9 +641,16 @@ bool containsDisallowedControlChars(String text) {
   }
 }
 
-/// Computes the exact UTF-8 byte length of [text] without allocating a full
-/// byte buffer.
-int utf8ByteLength(String text) {
+/// Returns whether [text]'s UTF-8 encoding exceeds [maxBytes], exiting early.
+bool exceedsUtf8ByteLimit(String text, int maxBytes) {
+  final len = text.length;
+  if (len > maxBytes) return true;
+  if (len <= maxBytes ~/ 3) return false;
+  return utf8ByteLength(text, limit: maxBytes) > maxBytes;
+}
+
+/// Computes the UTF-8 byte length of [text], stopping early past [limit].
+int utf8ByteLength(String text, {int? limit}) {
   var bytes = 0;
   final len = text.length;
   for (var i = 0; i < len; i++) {
@@ -669,15 +670,15 @@ int utf8ByteLength(String text) {
     } else {
       bytes += 3;
     }
+    if (limit != null && bytes > limit) {
+      return bytes;
+    }
   }
   return bytes;
 }
 
-/// Applies the default body-content scrubber (payment cards, US SSNs, and 11
-/// case-insensitive keywords in exact list order).
-///
-/// Only runs when `maskCapturedNetworkRequest` is NOT supplied. Callers MUST
-/// skip placeholder markers (Step 2 host-deny and Step 3 size-limit markers).
+/// Default body scrubber. Callers must skip when `maskCapturedNetworkRequest`
+/// is supplied or the body is a Step 2/3 placeholder marker.
 String scrubBodyContent(String body, {required bool isRequest}) {
   final direction = isRequest ? 'Request' : 'Response';
 
@@ -705,12 +706,53 @@ bool _containsPaymentCard(String text) {
     for (var start = 0; start <= len - 13; start++) {
       final maxSubLen = (len - start) < 16 ? (len - start) : 16;
       for (var subLen = 13; subLen <= maxSubLen; subLen++) {
-        final sub = digitsOnly.substring(start, start + subLen);
-        if (_cardNetworkRegex.hasMatch(sub) && _passesLuhn(sub)) {
+        if (_matchesCardNetwork(digitsOnly, start, subLen) &&
+            _passesLuhn(digitsOnly, start, subLen)) {
           return true;
         }
       }
     }
+  }
+  return false;
+}
+
+bool _matchesCardNetwork(String d, int start, int len) {
+  final d0 = d.codeUnitAt(start) - 0x30;
+  final d1 = d.codeUnitAt(start + 1) - 0x30;
+  final p2 = d0 * 10 + d1;
+
+  if (d0 == 4) {
+    // Visa: 4[0-9]{12}(?:[0-9]{3})?
+    return len == 13 || len == 16;
+  }
+  if (len == 16) {
+    // Mastercard: 51-55 or 2221-2720
+    if (p2 >= 51 && p2 <= 55) return true;
+    final d2 = d.codeUnitAt(start + 2) - 0x30;
+    final d3 = d.codeUnitAt(start + 3) - 0x30;
+    final p4 = p2 * 100 + d2 * 10 + d3;
+    if (p4 >= 2221 && p4 <= 2720) return true;
+    // Discover: 6011 or 65xx
+    if (p4 == 6011 || p2 == 65) return true;
+    // JCB 16-digit: 35xxx
+    if (p2 == 35) return true;
+    return false;
+  }
+  if (len == 15) {
+    // Amex: 34 or 37
+    if (p2 == 34 || p2 == 37) return true;
+    // JCB 15-digit: 2131 or 1800
+    final d2 = d.codeUnitAt(start + 2) - 0x30;
+    final d3 = d.codeUnitAt(start + 3) - 0x30;
+    final p4 = p2 * 100 + d2 * 10 + d3;
+    return p4 == 2131 || p4 == 1800;
+  }
+  if (len == 14) {
+    // Diners Club: 300-305, 36, 38, 39
+    if (p2 == 36 || p2 == 38 || p2 == 39) return true;
+    final d2 = d.codeUnitAt(start + 2) - 0x30;
+    final p3 = p2 * 10 + d2;
+    return p3 >= 300 && p3 <= 305;
   }
   return false;
 }
@@ -726,10 +768,10 @@ String _stripSpacesAndHyphens(String input) {
   return buf.toString();
 }
 
-bool _passesLuhn(String digits) {
+bool _passesLuhn(String digits, int start, int length) {
   var sum = 0;
   var doubleDigit = false;
-  for (var i = digits.length - 1; i >= 0; i--) {
+  for (var i = start + length - 1; i >= start; i--) {
     var d = digits.codeUnitAt(i) - 0x30;
     if (d < 0 || d > 9) return false;
     if (doubleDigit) {

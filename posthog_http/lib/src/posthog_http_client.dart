@@ -68,28 +68,34 @@ class PostHogHttpClient extends http.BaseClient {
     } catch (_) {
       _finishSafely(
         session,
-        request: request,
-        response: null,
         statusCode: null,
-        includeTransferSize: true,
+        transferSize:
+            _transferSize(request.method, request.contentLength, null),
         requestHeaders: reqHeaders,
         requestBody: reqBody,
       );
       rethrow;
     }
 
+    final statusCode = response.statusCode;
+    final transferSize = _transferSize(
+      request.method,
+      request.contentLength,
+      response,
+    );
+
     Map<String, List<String>>? resHeaders;
-    try {
-      resHeaders = _snapshotHeaders(response.headers);
-    } catch (_) {}
+    if (session.shouldCaptureHeaders || session.shouldCaptureBodies) {
+      try {
+        resHeaders = _snapshotHeaders(response.headers);
+      } catch (_) {}
+    }
 
     if (!session.shouldCaptureBodies) {
       _finishSafely(
         session,
-        request: request,
-        response: response,
-        statusCode: response.statusCode,
-        includeTransferSize: true,
+        statusCode: statusCode,
+        transferSize: transferSize,
         requestHeaders: reqHeaders,
         responseHeaders: resHeaders,
       );
@@ -99,7 +105,7 @@ class PostHogHttpClient extends http.BaseClient {
     final BodyEligibility eligibility;
     try {
       eligibility = session.evaluateResponseBody(
-        statusCode: response.statusCode,
+        statusCode: statusCode,
         responseHeaders: resHeaders,
         declaredContentLength: response.contentLength,
         allowGzipResponse: true,
@@ -107,10 +113,8 @@ class PostHogHttpClient extends http.BaseClient {
     } catch (_) {
       _finishSafely(
         session,
-        request: request,
-        response: response,
-        statusCode: response.statusCode,
-        includeTransferSize: true,
+        statusCode: statusCode,
+        transferSize: transferSize,
         requestHeaders: reqHeaders,
         responseHeaders: resHeaders,
         requestBody: reqBody,
@@ -122,10 +126,8 @@ class PostHogHttpClient extends http.BaseClient {
       case BodyEligibilityKind.omit:
         _finishSafely(
           session,
-          request: request,
-          response: response,
-          statusCode: response.statusCode,
-          includeTransferSize: true,
+          statusCode: statusCode,
+          transferSize: transferSize,
           requestHeaders: reqHeaders,
           responseHeaders: resHeaders,
           requestBody: reqBody,
@@ -134,10 +136,8 @@ class PostHogHttpClient extends http.BaseClient {
       case BodyEligibilityKind.placeholder:
         _finishSafely(
           session,
-          request: request,
-          response: response,
-          statusCode: response.statusCode,
-          includeTransferSize: true,
+          statusCode: statusCode,
+          transferSize: transferSize,
           requestHeaders: reqHeaders,
           responseHeaders: resHeaders,
           requestBody: reqBody,
@@ -149,40 +149,29 @@ class PostHogHttpClient extends http.BaseClient {
       case BodyEligibilityKind.capture:
         final collector = BoundedByteCollector();
         final capturedSession = session;
+        final charset = eligibility.charset;
+        // Capture scalars only so `request` (and its bodyBytes) can be GC'd
+        // while the response stream is open.
         final teeStream = teeNetworkByteStream(
           response.stream,
           collector: collector,
           isCopyAllowed: capturedSession.isBodyCopyStillAllowed,
           onDone: (completed) {
-            if (completed) {
-              _finishSafely(
-                capturedSession,
-                request: request,
-                response: response,
-                statusCode: response.statusCode,
-                includeTransferSize: true,
-                requestHeaders: reqHeaders,
-                responseHeaders: resHeaders,
-                requestBody: reqBody,
-                responseBody: collector.toPayload(charset: eligibility.charset),
-              );
-            } else {
-              _finishSafely(
-                capturedSession,
-                request: request,
-                response: response,
-                statusCode: response.statusCode,
-                includeTransferSize: false,
-                requestHeaders: reqHeaders,
-                responseHeaders: resHeaders,
-                requestBody: reqBody,
-              );
-            }
+            _finishSafely(
+              capturedSession,
+              statusCode: statusCode,
+              transferSize: completed ? transferSize : null,
+              requestHeaders: reqHeaders,
+              responseHeaders: resHeaders,
+              requestBody: reqBody,
+              responseBody:
+                  completed ? collector.toPayload(charset: charset) : null,
+            );
           },
         );
         return http.StreamedResponse(
           http.ByteStream(teeStream),
-          response.statusCode,
+          statusCode,
           contentLength: response.contentLength,
           request: response.request,
           headers: response.headers,
@@ -196,19 +185,19 @@ class PostHogHttpClient extends http.BaseClient {
   @override
   void close() => _inner.close();
 
-  Map<String, List<String>>? _snapshotHeaders(Map<String, String> headers) {
+  static Map<String, List<String>>? _snapshotHeaders(
+    Map<String, String> headers,
+  ) {
     if (headers.isEmpty) return null;
     return <String, List<String>>{
       for (final entry in headers.entries) entry.key: <String>[entry.value],
     };
   }
 
-  void _finishSafely(
+  static void _finishSafely(
     PostHogNetworkCaptureSession session, {
-    required http.BaseRequest request,
-    required http.StreamedResponse? response,
     required int? statusCode,
-    required bool includeTransferSize,
+    required int? transferSize,
     Map<String, List<String>>? requestHeaders,
     Map<String, List<String>>? responseHeaders,
     CapturedBodyPayload? requestBody,
@@ -218,8 +207,7 @@ class PostHogHttpClient extends http.BaseClient {
     try {
       session.finish(
         statusCode: statusCode,
-        transferSize:
-            includeTransferSize ? _transferSize(request, response) : null,
+        transferSize: transferSize,
         requestHeaders: requestHeaders,
         responseHeaders: responseHeaders,
         requestBody: requestBody,
@@ -228,14 +216,14 @@ class PostHogHttpClient extends http.BaseClient {
     } catch (_) {}
   }
 
-  int? _transferSize(
-    http.BaseRequest request,
+  static int? _transferSize(
+    String method,
+    int? sent,
     http.StreamedResponse? response,
   ) {
-    final sent = request.contentLength;
     // A HEAD or 304 response can carry the length of a body it doesn't send.
     final noBody =
-        request.method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
+        method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
     final received = noBody ? 0 : response?.contentLength;
     if (sent == null && received == null) return null;
     return (sent ?? 0) + (received ?? 0);
