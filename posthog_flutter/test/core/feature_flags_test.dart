@@ -747,6 +747,8 @@ void main() {
         'utm_source': 'newsletter',
         r'$referring_domain': 'example.com',
         r'$referrer': 'https://example.com/private?token=1',
+        r'$active_feature_flags': ['registered'],
+        r'$feature_flag_payloads': {'registered': true},
       });
     });
 
