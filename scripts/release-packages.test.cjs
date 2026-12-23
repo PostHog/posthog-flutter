@@ -469,3 +469,34 @@ test('cli pub-dev-has-version reads the response from stdin', () => {
     assert.equal(malformed.status, 1);
     assert.match(malformed.stderr, /Malformed pub.dev package response/);
 });
+
+test('cli missing-tags finds the tags an earlier attempt did not push', () => {
+    withRepo({ posthog_flutter: '6.1.1', posthog_dio: '0.1.0' }, root => {
+        const start = git(root, 'rev-parse', 'HEAD').trim();
+        const missing = ref => {
+            const result = cli(root, 'missing-tags', ref);
+            assert.equal(result.status, 0, result.stderr);
+            return parseOutput(result.stdout);
+        };
+        assert.deepEqual(missing(start), { commit: '', tags: '' });
+
+        git(root, 'commit', '-q', '--allow-empty', '-m', 'chore: release 6.1.2, posthog_dio-v0.1.1 [version bump]');
+        const release = git(root, 'rev-parse', 'HEAD').trim();
+        git(root, 'commit', '-q', '--allow-empty', '-m', 'fix: something');
+        git(root, '-c', 'tag.gpgsign=false', 'tag', '6.1.2', release);
+        assert.deepEqual(missing(start), { commit: release, tags: 'posthog_dio-v0.1.1' });
+        assert.deepEqual(missing(release), { commit: '', tags: '' });
+
+        git(root, '-c', 'tag.gpgsign=false', 'tag', 'posthog_dio-v0.1.1', release);
+        assert.deepEqual(missing(start), { commit: '', tags: '' });
+    });
+});
+
+test('release-state.json lists every workspace package with its tag prefix', () => {
+    const root = join(__dirname, '..');
+    const state = JSON.parse(readFileSync(join(root, 'scripts/release-state.json'), 'utf8'));
+    assert.deepEqual(
+        state.map(({ name, tagPrefix }) => ({ name, tagPrefix })),
+        workspacePackages(root).map(({ name }) => ({ name, tagPrefix: tagFor(name, '') }))
+    );
+});

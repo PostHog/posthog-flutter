@@ -139,8 +139,17 @@ jobs:
       - name: Publish to pub.dev
         if: steps.on-pub-dev.outputs.exists == 'true'
         working-directory: ${{ steps.resolve.outputs.name }}
+        env:
+          PACKAGE_NAME: ${{ steps.resolve.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.resolve.outputs.version }}
         # Validation above is mandatory; repeating it here would download with the OIDC token.
-        run: flutter pub publish --force --skip-validation
+        run: |
+          STATUS=$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o /dev/null -w '%{http_code}' "https://pub.dev/api/packages/$PACKAGE_NAME/versions/$PACKAGE_VERSION")
+          if [ "$STATUS" = 200 ]; then
+            echo "$PACKAGE_NAME $PACKAGE_VERSION is already on pub.dev."
+            exit 0
+          fi
+          flutter pub publish --force --skip-validation
 
       - name: Create GitHub release
         if: steps.on-pub-dev.outputs.exists == 'true'
@@ -148,13 +157,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
           PACKAGE_DIR: ${{ steps.resolve.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.resolve.outputs.version }}
         run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "GitHub release $RELEASE_TAG already exists."
+            exit 0
+          fi
           MAKE_LATEST=false
           if [ "$PACKAGE_DIR" = "posthog_flutter" ]; then
             MAKE_LATEST=true
           fi
-          # Read from the first until the second header in the changelog file
-          LAST_CHANGELOG_ENTRY=$(awk -v defText="see CHANGELOG.md" '/^## Next$/{next} /^## /{if (flag) exit; flag=1; next} flag; END{if (!flag) print defText}' "$PACKAGE_DIR/CHANGELOG.md")
+          NOTES=$(node scripts/release-state.cjs notes --package "$PACKAGE_DIR" --version "$PACKAGE_VERSION")
           gh api \
             --method POST \
             -H "Accept: application/vnd.github+json" \
@@ -163,7 +176,7 @@ jobs:
             -f tag_name="$RELEASE_TAG" \
             -f target_commitish='main' \
             -f name="$RELEASE_TAG" \
-            -f body="$LAST_CHANGELOG_ENTRY" \
+            -f body="$NOTES" \
             -F draft=false \
             -F prerelease=false \
             -f make_latest="$MAKE_LATEST" \
