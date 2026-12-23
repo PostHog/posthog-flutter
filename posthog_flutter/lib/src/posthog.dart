@@ -15,6 +15,8 @@ import 'posthog_flutter_platform_interface.dart';
 import 'posthog_internal_events.dart';
 import 'posthog_observer.dart';
 import 'replay/mask/posthog_mask_controller.dart';
+import 'replay/network_capture_queue.dart';
+import 'replay/network_capture_state.dart';
 import 'util/logging.dart';
 import 'utils/project_token.dart';
 
@@ -102,6 +104,8 @@ class Posthog {
 
     _config = config; // Store the config
     _restartSessionReplayOnEnable = false;
+    PostHogNetworkCaptureState.instance.onSetup(optOut: config.optOut);
+    PostHogNetworkCaptureQueue.instance.resetCallbackErrorLog();
 
     // The mask controller singleton may predate this setup() (or a previous
     // setup() built it with different masking flags); without a refresh the
@@ -519,6 +523,7 @@ class Posthog {
     // Bumped before the platform call because native rotates inside that round
     // trip.
     PostHogInternalEvents.requestReplaySessionReset();
+    PostHogNetworkCaptureState.instance.onReset();
     FeatureFlagsListeners.instance.clear();
     await _posthog.reset();
   }
@@ -529,6 +534,7 @@ class Posthog {
   ///
   /// Returns a [Future] that completes when the opt-out request has been queued.
   Future<void> optOut() async {
+    PostHogNetworkCaptureState.instance.onOptOut();
     // Uninstall Flutter-specific integrations when opting out
     _uninstallFlutterIntegrations();
     // Skipped on web: posthog-js drops replay while opted out, and restarting
@@ -551,6 +557,7 @@ class Posthog {
   ///
   /// Returns a [Future] that completes when the opt-in request has been queued.
   Future<void> optIn() async {
+    PostHogNetworkCaptureState.instance.onOptIn();
     final config = _config;
     if (config != null) {
       _installFlutterIntegrations(config);
@@ -1309,6 +1316,8 @@ class Posthog {
     _currentScreen = null;
     _restartSessionReplayOnEnable = false;
     PostHogInternalEvents.sessionRecordingActive.value = false;
+    PostHogNetworkCaptureState.instance.onClose();
+    PostHogNetworkCaptureQueue.instance.clear();
     // Forced rather than keyed on observing a new session id, because the
     // platforms disagree on whether close() rotates the session at all — the
     // recording that follows must start clean either way.
@@ -1393,6 +1402,7 @@ class Posthog {
       PostHogInternalEvents.requestReplaySessionReset();
     }
     await _posthog.startSessionRecording(resumeCurrent: resumeCurrent);
+    PostHogNetworkCaptureState.instance.onManagedStartSessionRecordingSettled();
     PostHogInternalEvents.sessionRecordingActive.value = true;
   }
 
@@ -1404,7 +1414,13 @@ class Posthog {
   ///
   /// **Windows/Linux:** not supported.
   Future<void> stopSessionRecording() async {
-    await _posthog.stopSessionRecording();
+    PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
+    try {
+      await _posthog.stopSessionRecording();
+    } finally {
+      PostHogNetworkCaptureState.instance
+          .onManagedStopSessionRecordingSettled();
+    }
     PostHogInternalEvents.sessionRecordingActive.value = false;
   }
 
@@ -1424,10 +1440,16 @@ class Posthog {
   /// or the project's "Capture network requests" replay setting is off, or when
   /// session replay is not active. Never throws and does not block the caller.
   ///
-  /// Credentials in the URL (`user:password@`) are removed. The rest is recorded
-  /// as given, query string included, so strip secrets before passing it.
-  /// Before remote config first loads, iOS drops requests
-  /// and Android records them.
+  /// Optional [requestHeaders], [responseHeaders], [requestBody], and
+  /// [responseBody] are recorded only when the matching local option
+  /// ([PostHogSessionReplayConfig.captureNetworkHeaders] /
+  /// [PostHogSessionReplayConfig.captureNetworkBodies]) and remote project
+  /// setting are both enabled and session replay is continuously active.
+  ///
+  /// Credentials (`user:password@`, `user@`) and `#fragment` are removed from
+  /// the URL. The rest is recorded as given, query string included, so strip
+  /// secrets before passing it or use
+  /// [PostHogSessionReplayConfig.maskCapturedNetworkRequest].
   ///
   /// **Web, Windows, Linux and macOS:** not supported, the call does nothing.
   void captureNetworkRequest({
@@ -1437,6 +1459,10 @@ class Posthog {
     required DateTime startTime,
     required Duration duration,
     int? transferSize,
+    Map<String, String>? requestHeaders,
+    Map<String, String>? responseHeaders,
+    String? requestBody,
+    String? responseBody,
   }) {
     try {
       _posthog.captureNetworkRequest(
@@ -1446,6 +1472,10 @@ class Posthog {
         startTime: startTime,
         duration: duration,
         transferSize: transferSize,
+        requestHeaders: requestHeaders,
+        responseHeaders: responseHeaders,
+        requestBody: requestBody,
+        responseBody: responseBody,
       );
     } catch (e) {
       printIfDebug('Exception on captureNetworkRequest: $e');

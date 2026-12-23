@@ -71,8 +71,9 @@ android {
         testRuntimeOnly 'org.junit.vintage:junit-vintage-engine:5.10.1'
         // strictly: Gradle otherwise raises a plain range when the app or another library asks for a
         // newer posthog-android, and this plugin, compiled against 4.x, then crashes at runtime.
+        // TODO(replay-network-headers-bodies): verify published version before merge
         implementation('com.posthog:posthog-android') {
-            version { strictly '[4.4.0,5.0.0)' }
+            version { strictly '[4.6.0,5.0.0)' }
         }
         implementation 'androidx.startup:startup-runtime:1.1.1'
     }

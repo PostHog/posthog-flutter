@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -6,6 +8,8 @@ import 'package:http/testing.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 import 'package:posthog_http/posthog_http.dart';
 
 typedef _Call = ({
@@ -15,6 +19,10 @@ typedef _Call = ({
   DateTime startTime,
   Duration duration,
   int? transferSize,
+  Map<String, String>? requestHeaders,
+  Map<String, String>? responseHeaders,
+  String? requestBody,
+  String? responseBody,
 });
 
 class _FakePlatform extends PosthogFlutterPlatformInterface {
@@ -39,6 +47,12 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
   Future<bool> isOptOut() async => false;
 
   @override
+  Future<void> startSessionRecording({bool resumeCurrent = true}) async {}
+
+  @override
+  Future<void> stopSessionRecording() async {}
+
+  @override
   void captureNetworkRequest({
     required Uri url,
     required String method,
@@ -46,6 +60,10 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
     required DateTime startTime,
     required Duration duration,
     int? transferSize,
+    Map<String, String>? requestHeaders,
+    Map<String, String>? responseHeaders,
+    String? requestBody,
+    String? responseBody,
   }) {
     if (throwOnCapture) throw StateError('recorder failure');
     calls.add((
@@ -55,6 +73,10 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
       startTime: startTime,
       duration: duration,
       transferSize: transferSize,
+      requestHeaders: requestHeaders,
+      responseHeaders: responseHeaders,
+      requestBody: requestBody,
+      responseBody: responseBody,
     ));
   }
 }
@@ -83,6 +105,8 @@ void main() {
   });
 
   tearDown(() {
+    PostHogNetworkCaptureQueue.instance.clear();
+    PostHogNetworkCaptureState.instance.resetForTesting();
     PosthogFlutterPlatformInterface.instance = previous;
   });
 
@@ -334,6 +358,540 @@ void main() {
       );
 
       expect(seen.single, containsPair('x-posthog-distinct-id', 'user-123'));
+    });
+  });
+
+  group('headers and bodies', () {
+    Future<void> flushMacrotasks() async {
+      await Future<void>.delayed(Duration.zero);
+      for (var i = 0;
+          i < 50 && PostHogNetworkCaptureQueue.instance.pendingRecordCount > 0;
+          i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    Future<void> enableReplayPayloads({
+      bool captureHeaders = true,
+      bool captureBodies = true,
+      bool remoteTiming = true,
+      bool remoteHeaders = true,
+      bool remoteBodies = true,
+      PostHogCapturedNetworkRequest? Function(PostHogCapturedNetworkRequest)?
+          maskCapturedNetworkRequest,
+      String? host,
+    }) async {
+      final config = PostHogConfig('test_project_token');
+      if (host != null) config.host = host;
+      config.sessionReplay = true;
+      config.sessionReplayConfig
+        ..captureNetworkTelemetry = true
+        ..captureNetworkHeaders = captureHeaders
+        ..captureNetworkBodies = captureBodies
+        ..maskCapturedNetworkRequest = maskCapturedNetworkRequest;
+      await Posthog().setup(config);
+      PostHogNetworkCaptureState.instance.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: remoteTiming,
+        remoteNetworkHeaders: remoteHeaders,
+        remoteNetworkBodies: remoteBodies,
+      );
+    }
+
+    tearDown(() async {
+      await Posthog().close();
+      PostHogNetworkCaptureQueue.instance.clear();
+      PostHogNetworkCaptureState.instance.resetForTesting();
+    });
+
+    test('captures, lowercases, and redacts sensitive request/response headers',
+        () async {
+      await enableReplayPayloads(captureHeaders: true, captureBodies: false);
+      final client = PostHogHttpClient(
+        inner: MockClient((request) async {
+          return http.Response(
+            '{"ok":true}',
+            200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Set-Cookie': 'sid=abc',
+              'Location': 'https://next.example',
+              'X-Firebase-AppCheck': 'appcheck-token',
+              'X-JWT': 'jwt-val',
+              'Content-Location': '/items/1',
+              'X-User-Location': 'NYC',
+              'X-Multi': 'a, b',
+            },
+          );
+        }),
+      );
+
+      await client.get(
+        Uri.parse('https://example.com/headers'),
+        headers: {
+          'Authorization': 'Bearer secret',
+          'X-Custom-Header': 'val',
+        },
+      );
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.requestHeaders?['authorization'], 'redacted');
+      expect(call.requestHeaders?['x-custom-header'], 'val');
+      expect(call.responseHeaders?['content-type'], 'application/json');
+      expect(call.responseHeaders?['set-cookie'], 'redacted');
+      expect(call.responseHeaders?['location'], 'redacted');
+      expect(call.responseHeaders?['x-firebase-appcheck'], 'redacted');
+      expect(call.responseHeaders?['x-jwt'], 'redacted');
+      expect(call.responseHeaders?['content-location'], '/items/1');
+      expect(call.responseHeaders?['x-user-location'], 'NYC');
+      expect(call.responseHeaders?['x-multi'], 'a, b');
+      expect(call.requestBody, isNull);
+      expect(call.responseBody, isNull);
+    });
+
+    test(
+        'captures http.Request body and skips StreamedRequest/MultipartRequest',
+        () async {
+      await enableReplayPayloads();
+      final client = PostHogHttpClient(
+        inner: MockClient((request) async {
+          return http.Response(
+            '{"status":"ok"}',
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      await client.post(
+        Uri.parse('https://example.com/json'),
+        headers: {'content-type': 'application/json'},
+        body: '{"hello":"world"}',
+      );
+
+      final streamed =
+          http.StreamedRequest('POST', Uri.parse('https://example.com/stream'));
+      streamed.headers['content-type'] = 'text/plain';
+      streamed.sink.add(utf8.encode('stream-body'));
+      unawaited(streamed.sink.close());
+      final streamedRes = await client.send(streamed);
+      await streamedRes.stream.drain<void>();
+
+      final multipart = http.MultipartRequest(
+        'POST',
+        Uri.parse('https://example.com/multi'),
+      )..fields['name'] = 'alice';
+      final multipartRes = await client.send(multipart);
+      await multipartRes.stream.drain<void>();
+
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(3));
+      expect(platform.calls[0].requestBody, '{"hello":"world"}');
+      expect(platform.calls[0].responseBody, '{"status":"ok"}');
+      expect(platform.calls[1].requestBody, isNull);
+      expect(platform.calls[2].requestBody, isNull);
+    });
+
+    test('omits gzip-encoded request body in Step 1', () async {
+      await enableReplayPayloads();
+      final client = PostHogHttpClient(
+        inner: MockClient((request) async => http.Response('ok', 200)),
+      );
+
+      final request = http.Request('POST', Uri.parse('https://example.com/gz'))
+        ..headers['content-encoding'] = 'gzip'
+        ..headers['content-type'] = 'application/json'
+        ..bodyBytes = Uint8List.fromList([1, 2, 3, 4]);
+      final response = await client.send(request);
+      await response.stream.drain<void>();
+      await flushMacrotasks();
+
+      expect(platform.calls.single.requestBody, isNull);
+      expect(platform.calls.single.responseBody, 'ok');
+    });
+
+    test('holds chunked response body until EOF', () async {
+      await enableReplayPayloads();
+      final controller = StreamController<List<int>>();
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            controller.stream,
+            200,
+            headers: {'content-type': 'text/plain'},
+          ),
+        ),
+      );
+
+      final response = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/chunked')),
+      );
+      final chunks = <String>[];
+      final done = response.stream
+          .listen((c) => chunks.add(utf8.decode(c)))
+          .asFuture<void>();
+
+      controller.add(utf8.encode('hello '));
+      await flushMacrotasks();
+      expect(platform.calls, isEmpty);
+
+      controller.add(utf8.encode('world'));
+      await controller.close();
+      await done;
+      await flushMacrotasks();
+
+      expect(chunks.join(), 'hello world');
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.responseBody, 'hello world');
+      expect(platform.calls.single.statusCode, 200);
+    });
+
+    test('early cancel drops partial response body and omits transferSize',
+        () async {
+      await enableReplayPayloads();
+      final controller = StreamController<List<int>>();
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            controller.stream,
+            200,
+            contentLength: 100,
+            headers: {'content-type': 'text/plain'},
+          ),
+        ),
+      );
+
+      final response = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/cancel')),
+      );
+      final firstChunk = Completer<void>();
+      final sub = response.stream.listen((_) {
+        if (!firstChunk.isCompleted) firstChunk.complete();
+      });
+
+      controller.add(utf8.encode('partial'));
+      await firstChunk.future;
+      await sub.cancel();
+      await controller.close();
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(platform.calls.single.transferSize, isNull);
+    });
+
+    test('mid-body stream error forwards error unchanged and omits body/size',
+        () async {
+      await enableReplayPayloads();
+      final boom = StateError('stream exploded');
+      final controller = StreamController<List<int>>();
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            controller.stream,
+            200,
+            contentLength: 50,
+            headers: {'content-type': 'text/plain'},
+          ),
+        ),
+      );
+
+      final response = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/err')),
+      );
+      Object? caught;
+      final done = Completer<void>();
+      response.stream.listen(
+        (_) {},
+        onError: (Object e) {
+          caught = e;
+        },
+        onDone: done.complete,
+      );
+
+      controller.add(utf8.encode('before-error'));
+      controller.addError(boom);
+      await controller.close();
+      await done.future;
+      await flushMacrotasks();
+
+      expect(caught, same(boom));
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(platform.calls.single.transferSize, isNull);
+    });
+
+    test('unread eligible response stream emits nothing', () async {
+      await enableReplayPayloads();
+      final controller = StreamController<List<int>>();
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            controller.stream,
+            200,
+            headers: {'content-type': 'text/plain'},
+          ),
+        ),
+      );
+
+      await client.send(
+        http.Request('GET', Uri.parse('https://example.com/unread')),
+      );
+      await flushMacrotasks();
+
+      expect(platform.calls, isEmpty);
+      unawaited(controller.close());
+    });
+
+    test('enforces Steps 1-3 precedence and exact 1,000,000-byte boundary',
+        () async {
+      await enableReplayPayloads();
+
+      final client = PostHogHttpClient(
+        inner: MockClient((request) async {
+          return switch (request.url.path) {
+            '/img' => http.Response.bytes(
+                [1, 2, 3],
+                200,
+                headers: {'content-type': 'image/png'},
+              ),
+            '/grpc' => http.Response.bytes(
+                [1, 2, 3],
+                200,
+                headers: {'content-type': 'application/grpc'},
+              ),
+            '/proto' => http.Response.bytes(
+                [1, 2, 3],
+                200,
+                headers: {'content-type': 'application/x-protobuf'},
+              ),
+            '/sse' => http.Response(
+                'data: hi\n\n',
+                200,
+                headers: {'content-type': 'text/event-stream'},
+              ),
+            '/deny' => http.Response(
+                'secret',
+                200,
+                headers: {'content-type': 'text/plain'},
+              ),
+            '/deny-img' => http.Response.bytes(
+                [1, 2, 3],
+                200,
+                headers: {'content-type': 'image/png'},
+              ),
+            '/deny-big' => http.Response(
+                'a' * (maxNetworkBodyBytes + 1),
+                200,
+                headers: {'content-type': 'text/plain'},
+              ),
+            '/exact' => http.Response(
+                'a' * maxNetworkBodyBytes,
+                200,
+                headers: {'content-type': 'text/plain'},
+              ),
+            '/over' => http.Response(
+                'a' * (maxNetworkBodyBytes + 1),
+                200,
+                headers: {'content-type': 'text/plain'},
+              ),
+            _ => http.Response('ok', 200),
+          };
+        }),
+      );
+
+      await client.get(Uri.parse('https://example.com/img'));
+      await client.get(Uri.parse('https://example.com/grpc'));
+      await client.get(Uri.parse('https://example.com/proto'));
+      await client.get(Uri.parse('https://example.com/sse'));
+      await client.get(Uri.parse('https://api.segment.io/deny'));
+      await client.get(Uri.parse('https://api.segment.io/deny-img'));
+      await client.get(Uri.parse('https://api.segment.io/deny-big'));
+      await client.get(Uri.parse('https://example.com/exact'));
+      await client.get(Uri.parse('https://example.com/over'));
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(9));
+      expect(platform.calls[0].responseBody, isNull);
+      expect(platform.calls[1].responseBody, isNull);
+      expect(platform.calls[2].responseBody, isNull);
+      expect(platform.calls[3].responseBody, isNull);
+      expect(platform.calls[4].responseBody, 'api.segment.io is in deny list');
+      expect(platform.calls[5].responseBody, isNull);
+      expect(platform.calls[6].responseBody, 'api.segment.io is in deny list');
+      expect(platform.calls[7].responseBody?.length, maxNetworkBodyBytes);
+      expect(platform.calls[8].responseBody, bodyTooLargeMarker);
+    });
+
+    test('default scrubber redacts sensitive bodies when callback is null',
+        () async {
+      await enableReplayPayloads();
+      final client = PostHogHttpClient(
+        inner: MockClient((_) async => http.Response(
+              '{"token":"abc"}',
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+
+      await client.post(
+        Uri.parse('https://example.com/login'),
+        headers: {'content-type': 'application/json'},
+        body: '{"password":"hunter2"}',
+      );
+      await flushMacrotasks();
+
+      expect(
+        platform.calls.single.requestBody,
+        '[SessionRecording] Request body redacted as might contain: password',
+      );
+      expect(
+        platform.calls.single.responseBody,
+        '[SessionRecording] Response body redacted as might contain: token',
+      );
+    });
+
+    test(
+        'maskCapturedNetworkRequest runs on macrotask and replaces default scrubber',
+        () async {
+      var callbackCount = 0;
+      await enableReplayPayloads(
+        maskCapturedNetworkRequest: (req) {
+          callbackCount++;
+          if (req.url.endsWith('/drop')) return null;
+          req.responseBody = 'custom:${req.responseBody}';
+          return req;
+        },
+      );
+      final client = PostHogHttpClient(
+        inner: MockClient((_) async => http.Response(
+              '{"password":"keep"}',
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+
+      final response = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/keep')),
+      );
+      await response.stream.bytesToString();
+      // Immediately at read-eof, callback must NOT have run yet.
+      expect(callbackCount, 0);
+      await Future<void>.microtask(() {});
+      // Still deferred past microtasks onto a Timer.run macrotask.
+      expect(callbackCount, 0);
+      await flushMacrotasks();
+
+      expect(callbackCount, 1);
+      expect(
+        platform.calls.single.responseBody,
+        'custom:{"password":"keep"}',
+      );
+
+      await client.get(Uri.parse('https://example.com/drop'));
+      await flushMacrotasks();
+      expect(callbackCount, 2);
+      expect(platform.calls, hasLength(1));
+    });
+
+    test(
+        'mid-stream stopSessionRecording drops entire record even after restart',
+        () async {
+      await enableReplayPayloads();
+      final controller = StreamController<List<int>>();
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            controller.stream,
+            200,
+            headers: {'content-type': 'text/plain'},
+          ),
+        ),
+      );
+
+      final response = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/stop')),
+      );
+      final done = response.stream.listen((_) {}).asFuture<void>();
+
+      controller.add(utf8.encode('chunk1'));
+      await Posthog().stopSessionRecording();
+      await Posthog().startSessionRecording();
+      PostHogNetworkCaptureState.instance.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+      );
+      controller.add(utf8.encode('chunk2'));
+      await controller.close();
+      await done;
+      await flushMacrotasks();
+
+      expect(platform.calls, isEmpty);
+    });
+
+    test(
+        'remoteNetworkBodies=false omits body while keeping timing and headers',
+        () async {
+      await enableReplayPayloads(remoteBodies: false);
+      final client = PostHogHttpClient(
+        inner: MockClient((_) async => http.Response(
+              '{"secret":"nope"}',
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+
+      await client.post(
+        Uri.parse('https://example.com/no-body'),
+        headers: {'content-type': 'application/json'},
+        body: '{"req":"nope"}',
+      );
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.requestBody, isNull);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(
+        platform.calls.single.responseHeaders?['content-type'],
+        'application/json',
+      );
+    });
+
+    test('skips WebSocket upgrade and own-ingestion URLs', () async {
+      await enableReplayPayloads(host: 'https://us.i.posthog.com');
+      final client = PostHogHttpClient(
+        inner: MockClient((_) async => http.Response('ok', 200)),
+      );
+
+      await client.get(
+        Uri.parse('https://example.com/ws'),
+        headers: {'Upgrade': 'websocket'},
+      );
+      await client.post(
+        Uri.parse('https://us.i.posthog.com/batch/'),
+        body: '{}',
+      );
+      await flushMacrotasks();
+
+      expect(platform.calls, isEmpty);
     });
   });
 }

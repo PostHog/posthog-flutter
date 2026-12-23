@@ -35,6 +35,8 @@ import com.posthog.android.PostHogAndroidConfig
 import com.posthog.android.replay.PostHogInternalReplayApi
 import com.posthog.android.replay.PostHogReplayIntegration
 import com.posthog.internal.PostHogSessionManager
+import com.posthog.internal.replay.PostHogReplayNetworkMirrorState
+import com.posthog.internal.replay.PostHogWrapperNetworkStartState
 import com.posthog.logs.PostHogLogSeverity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -175,11 +177,67 @@ class PosthogFlutterPlugin :
     private val snapshotSender = SnapshotSender(currentTimeMillis = ::replayTimeMillis)
 
     @VisibleForTesting
+    internal var replayNetworkMirrorState: () -> PostHogReplayNetworkMirrorState = { PostHog.getReplayNetworkMirrorState() }
+
+    @VisibleForTesting
     internal var networkCaptureGate: () -> Boolean = { isNetworkCaptureEnabled() }
 
     @VisibleForTesting
-    internal var networkEventSender: (String, String, Int?, Long, Long, Long?) -> Unit = { url, method, status, start, duration, size ->
-        snapshotSender.sendNetworkEvent(url, method, status, start, duration, size)
+    internal var networkEventSender: ((String, String, Int?, Long, Long, Long?) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var wrapperNetworkEventSender: (
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+        requestHeaders: Map<String, String>?,
+        responseHeaders: Map<String, String>?,
+        requestBody: String?,
+        responseBody: String?,
+        startState: PostHogWrapperNetworkStartState,
+        replayActivationGeneration: Long?,
+        stopGeneration: Long?,
+        lifecycleGeneration: Long?,
+    ) -> Unit = {
+        url,
+        method,
+        status,
+        start,
+        duration,
+        size,
+        requestHeaders,
+        responseHeaders,
+        requestBody,
+        responseBody,
+        startState,
+        replayActivationGeneration,
+        stopGeneration,
+        lifecycleGeneration,
+        ->
+        val (requestItem, eventTimestamp) =
+            snapshotSender.buildNetworkRequestItemOnReplayClock(
+                url = url,
+                method = method,
+                statusCode = status,
+                startTimestampMs = start,
+                durationMs = duration,
+                transferSize = size,
+                requestHeaders = requestHeaders,
+                responseHeaders = responseHeaders,
+                requestBody = requestBody,
+                responseBody = responseBody,
+            )
+        PostHog.captureWrapperNetworkReplayRecord(
+            requestItem = requestItem,
+            eventTimestamp = eventTimestamp,
+            startState = startState,
+            replayActivationGenerationAtStart = replayActivationGeneration,
+            stopGenerationAtStart = stopGeneration,
+            networkLifecycleGenerationAtStart = lifecycleGeneration,
+        )
     }
 
     @VisibleForTesting
@@ -222,6 +280,12 @@ class PosthogFlutterPlugin :
                     loaded.toFlutterMap() + ("generation" to flagsGeneration),
                 )
             }
+        PostHog.setReplayNetworkMirrorStateListener { mirrorState ->
+            invokeFlutterMethod(
+                "onSessionReplayStateChanged",
+                replayNetworkStateToFlutterMap(mirrorState),
+            )
+        }
         initPlugin()
 
         channel.setMethodCallHandler(this)
@@ -499,15 +563,37 @@ class PosthogFlutterPlugin :
 
     private fun isSessionReplayActive(): Boolean = PostHog.isSessionReplayActive()
 
+    private fun replayNetworkStateToFlutterMap(mirror: PostHogReplayNetworkMirrorState): Map<String, Any?> =
+        mapOf(
+            "isActive" to mirror.replayActive,
+            "remoteNetworkTiming" to mirror.captureNetworkTimingRemotely,
+            "remoteNetworkHeaders" to mirror.captureNetworkHeadersRemotely,
+            "remoteNetworkBodies" to mirror.captureNetworkBodyRemotely,
+            "explicitlyStopped" to mirror.explicitlyStopped,
+            "replayActivationGeneration" to mirror.replayActivationGeneration,
+            "stopGeneration" to mirror.stopGeneration,
+            "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+            "optedOut" to PostHog.isOptOut(),
+        )
+
     // peekSessionId(), not getSessionId(): the expiring accessor would rotate the
     // session from this read, moving where the idle and maximum-duration bounds
     // are applied. The send still resolves an expiring id, as it always has.
     private fun getSessionReplayState(): Map<String, Any?> {
+        val mirror = replayNetworkMirrorState()
         val state =
             mutableMapOf<String, Any?>(
                 "isActive" to isSessionReplayActive(),
                 "sessionId" to PostHogSessionManager.peekSessionId()?.toString(),
                 "secure" to isWindowSecure(),
+                "remoteNetworkTiming" to mirror.captureNetworkTimingRemotely,
+                "remoteNetworkHeaders" to mirror.captureNetworkHeadersRemotely,
+                "remoteNetworkBodies" to mirror.captureNetworkBodyRemotely,
+                "explicitlyStopped" to mirror.explicitlyStopped,
+                "replayActivationGeneration" to mirror.replayActivationGeneration,
+                "stopGeneration" to mirror.stopGeneration,
+                "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+                "optedOut" to PostHog.isOptOut(),
             )
         resolvedMaskFlags()?.let { (maskAllTexts, maskAllImages) ->
             state["maskAllTexts"] = maskAllTexts
@@ -569,7 +655,25 @@ class PosthogFlutterPlugin :
     internal fun isNetworkCaptureEnabled(
         remoteEnabled: Boolean? = PostHog.getConfig<PostHogConfig>()?.remoteConfigHolder?.isCaptureNetworkTimingEnabled(),
         replayActive: Boolean = isSessionReplayActive(),
-    ): Boolean = (remoteEnabled ?: true) && replayActive
+    ): Boolean = (remoteEnabled == true) && replayActive
+
+    private fun parseStringMap(raw: Any?): Map<String, String>? {
+        val map = raw as? Map<*, *> ?: return null
+        val parsed = LinkedHashMap<String, String>()
+        for ((key, value) in map) {
+            if (key is String && value is String) {
+                parsed[key] = value
+            }
+        }
+        return parsed.takeIf { it.isNotEmpty() }
+    }
+
+    private fun parseWrapperNetworkStartState(raw: String?): PostHogWrapperNetworkStartState =
+        when (raw) {
+            "active" -> PostHogWrapperNetworkStartState.ACTIVE
+            "knownInactive", "known-inactive" -> PostHogWrapperNetworkStartState.KNOWN_INACTIVE
+            else -> PostHogWrapperNetworkStartState.UNKNOWN
+        }
 
     private fun handleNetworkEvent(
         call: MethodCall,
@@ -584,8 +688,16 @@ class PosthogFlutterPlugin :
                 result.error("INVALID_ARGUMENT", "Missing network event arguments", null)
                 return
             }
-            val statusCode = call.argument<Number>("statusCode")?.toInt()
-            val transferSize = call.argument<Number>("transferSize")?.toLong()
+            val statusCode = (call.argument<Any?>("statusCode") as? Number)?.toInt()
+            val transferSize = (call.argument<Any?>("transferSize") as? Number)?.toLong()
+            val requestHeaders = parseStringMap(call.argument<Any?>("requestHeaders"))
+            val responseHeaders = parseStringMap(call.argument<Any?>("responseHeaders"))
+            val requestBody = call.argument<Any?>("requestBody") as? String
+            val responseBody = call.argument<Any?>("responseBody") as? String
+            val startMirrorState = parseWrapperNetworkStartState(call.argument<Any?>("startMirrorState") as? String)
+            val replayActivationGeneration = (call.argument<Any?>("replayActivationGeneration") as? Number)?.toLong()
+            val stopGeneration = (call.argument<Any?>("stopGeneration") as? Number)?.toLong()
+            val lifecycleGeneration = (call.argument<Any?>("lifecycleGeneration") as? Number)?.toLong()
 
             // Dart doesn't await the reply; the work runs on the snapshot executor so it
             // stays ordered after queued meta and full-snapshot work.
@@ -594,7 +706,27 @@ class PosthogFlutterPlugin :
                 snapshotSendExecutor.execute {
                     try {
                         if (networkCaptureGate()) {
-                            networkEventSender(url, method, statusCode, startMs, durationMs, transferSize)
+                            val legacySender = networkEventSender
+                            if (legacySender != null) {
+                                legacySender(url, method, statusCode, startMs, durationMs, transferSize)
+                            } else {
+                                wrapperNetworkEventSender(
+                                    url,
+                                    method,
+                                    statusCode,
+                                    startMs,
+                                    durationMs,
+                                    transferSize,
+                                    requestHeaders,
+                                    responseHeaders,
+                                    requestBody,
+                                    responseBody,
+                                    startMirrorState,
+                                    replayActivationGeneration,
+                                    stopGeneration,
+                                    lifecycleGeneration,
+                                )
+                            }
                         }
                     } catch (e: Throwable) {
                         Log.w("PostHog", "Network request dropped: $e")
@@ -909,6 +1041,7 @@ class PosthogFlutterPlugin :
         val engine = binding.flutterEngine
         engine.removeEngineLifecycleListener(engineLifecycleListener)
         stopOcclusionDetector()
+        PostHog.setReplayNetworkMirrorStateListener(null)
         featureFlagsSubscription?.unsubscribe()
         featureFlagsSubscription = null
         flutterSurveysDelegate?.detachFromEngine()

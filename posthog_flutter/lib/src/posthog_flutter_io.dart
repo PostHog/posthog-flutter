@@ -23,11 +23,16 @@ import 'feature_flag_result.dart';
 import 'feature_flags_listeners.dart';
 import 'feature_flags_loaded.dart';
 import 'logs/posthog_log_severity.dart';
+import 'posthog.dart';
 import 'posthog_config.dart';
 import 'posthog_constants.dart';
 import 'posthog_event.dart';
 import 'posthog_flutter_platform_interface.dart';
 import 'posthog_internal_events.dart';
+import 'replay/network_capture_queue.dart';
+import 'replay/network_capture_state.dart';
+import 'replay/network_payload_cleaner.dart';
+import 'replay/posthog_captured_network_request.dart';
 
 /// An implementation of [PosthogFlutterPlatformInterface] that uses method channels.
 class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
@@ -279,6 +284,12 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
             arguments['bridgeFailed'] == true;
         PostHogInternalEvents.nativeOcclusionEvent.value++;
         break;
+      case 'onSessionReplayStateChanged':
+        final arguments = call.arguments;
+        if (arguments is Map) {
+          _applyNativeReplayState(arguments);
+        }
+        break;
       default:
         printIfDebug(
           '[PostHog] ${call.method} not implemented in PosthogFlutterPlatformInterface',
@@ -375,6 +386,8 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   Future<void> setup(PostHogConfig config) async {
     // Store config for later use in exception processing
     _config = config;
+    PostHogNetworkCaptureState.instance.onSetup(optOut: config.optOut);
+    PostHogNetworkCaptureQueue.instance.resetCallbackErrorLog();
 
     if (!isSupportedPlatform()) {
       return;
@@ -756,6 +769,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   @override
   Future<void> reset() async {
+    PostHogNetworkCaptureState.instance.onReset();
     if (!isSupportedPlatform()) {
       return;
     }
@@ -769,6 +783,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   @override
   Future<void> optOut() async {
+    PostHogNetworkCaptureState.instance.onOptOut();
     if (!isSupportedPlatform()) {
       return;
     }
@@ -782,6 +797,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   @override
   Future<void> optIn() async {
+    PostHogNetworkCaptureState.instance.onOptIn();
     if (!isSupportedPlatform()) {
       return;
     }
@@ -1179,6 +1195,8 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   @override
   Future<void> close() async {
+    PostHogNetworkCaptureState.instance.onClose();
+    PostHogNetworkCaptureQueue.instance.clear();
     if (!isSupportedPlatform()) {
       return;
     }
@@ -1320,12 +1338,18 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       await _invoke('startSessionRecording', resumeCurrent);
     } on PlatformException catch (exception) {
       printIfDebug('Exception on startSessionRecording: $exception');
+    } finally {
+      PostHogNetworkCaptureState.instance
+          .onManagedStartSessionRecordingSettled();
     }
   }
 
   @override
   Future<void> stopSessionRecording() async {
+    PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
     if (!isSupportedPlatform() || isMacOS()) {
+      PostHogNetworkCaptureState.instance
+          .onManagedStopSessionRecordingSettled();
       return;
     }
 
@@ -1333,6 +1357,9 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       await _invoke('stopSessionRecording');
     } on PlatformException catch (exception) {
       printIfDebug('Exception on stopSessionRecording: $exception');
+    } finally {
+      PostHogNetworkCaptureState.instance
+          .onManagedStopSessionRecordingSettled();
     }
   }
 
@@ -1344,29 +1371,178 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     required DateTime startTime,
     required Duration duration,
     int? transferSize,
+    Map<String, String>? requestHeaders,
+    Map<String, String>? responseHeaders,
+    String? requestBody,
+    String? responseBody,
   }) {
     if (!isSupportedPlatform() || isMacOS()) {
       return;
     }
-    if (_config?.sessionReplayConfig.captureNetworkTelemetry == false) {
+    final config = _config ?? Posthog().config;
+    if (config?.sessionReplayConfig.captureNetworkTelemetry == false) {
+      return;
+    }
+    if (!isHttpOrHttpsUrl(url)) {
+      return;
+    }
+    if (isOwnIngestionUrl(url, config?.host)) {
+      return;
+    }
+
+    final startSnapshot = PostHogNetworkCaptureState.instance.snapshotAtStart();
+    if (startSnapshot.optedOut ||
+        (startSnapshot.mirrorState ==
+                PostHogNetworkReplayMirrorState.knownInactive &&
+            startSnapshot.explicitlyStopped)) {
+      return;
+    }
+
+    final allowPayloadsAtStart =
+        startSnapshot.mirrorState == PostHogNetworkReplayMirrorState.active &&
+            !startSnapshot.explicitlyStopped &&
+            !startSnapshot.optedOut &&
+            startSnapshot.remoteNetworkTiming;
+    final allowHeadersAtStart = allowPayloadsAtStart &&
+        (config?.sessionReplayConfig.captureNetworkHeaders ?? false) &&
+        startSnapshot.remoteNetworkHeaders;
+    final allowBodiesAtStart = allowPayloadsAtStart &&
+        (config?.sessionReplayConfig.captureNetworkBodies ?? false) &&
+        startSnapshot.remoteNetworkBodies;
+
+    CapturedBodyPayload? requestPayload;
+    if (allowBodiesAtStart && requestBody != null) {
+      final reqMulti = requestHeaders == null
+          ? null
+          : {
+              for (final e in requestHeaders.entries) e.key: [e.value],
+            };
+      final cleaned = cleanDirectTextBody(
+        body: requestBody,
+        url: url,
+        method: method,
+        isResponse: false,
+        contentType: firstHeaderValue(reqMulti, 'content-type'),
+        contentEncoding: firstHeaderValue(reqMulti, 'content-encoding'),
+      );
+      if (cleaned.value != null) {
+        requestPayload = cleaned.isPlaceholder
+            ? CapturedBodyPayload.placeholder(cleaned.value!)
+            : CapturedBodyPayload.text(cleaned.value!);
+      }
+    }
+
+    CapturedBodyPayload? responsePayload;
+    if (allowBodiesAtStart && responseBody != null) {
+      final resMulti = responseHeaders == null
+          ? null
+          : {
+              for (final e in responseHeaders.entries) e.key: [e.value],
+            };
+      final cleaned = cleanDirectTextBody(
+        body: responseBody,
+        url: url,
+        method: method,
+        isResponse: true,
+        statusCode: statusCode,
+        contentType: firstHeaderValue(resMulti, 'content-type'),
+        contentEncoding: firstHeaderValue(resMulti, 'content-encoding'),
+      );
+      if (cleaned.value != null) {
+        responsePayload = cleaned.isPlaceholder
+            ? CapturedBodyPayload.placeholder(cleaned.value!)
+            : CapturedBodyPayload.text(cleaned.value!);
+      }
+    }
+
+    PostHogNetworkCaptureQueue.instance.enqueue(
+      PendingNetworkCaptureItem(
+        url: url,
+        method: method,
+        statusCode: statusCode,
+        startTime: startTime,
+        duration: duration,
+        transferSize: transferSize,
+        startSnapshot: startSnapshot,
+        configProvider: () => _config ?? Posthog().config,
+        singleValueRequestHeaders: allowHeadersAtStart ? requestHeaders : null,
+        singleValueResponseHeaders:
+            allowHeadersAtStart ? responseHeaders : null,
+        requestBody: requestPayload,
+        responseBody: responsePayload,
+        emitter: sendCleanedNetworkRequest,
+      ),
+    );
+  }
+
+  /// Sends a cleaned network request across `MethodChannel('sendNetworkEvent')`
+  /// along with its start mirror & lifecycle tokens for synchronous native
+  /// gate validation.
+  @internal
+  void sendCleanedNetworkRequest(
+    PostHogCapturedNetworkRequest record,
+    NetworkCaptureStartSnapshot startSnapshot,
+  ) {
+    if (!isSupportedPlatform() || isMacOS()) {
       return;
     }
 
     _invoke('sendNetworkEvent', {
-      'url': _withoutCredentials(url).toString(),
-      'method': method,
-      if (statusCode != null) 'statusCode': statusCode,
-      'startTimestampMs': startTime.millisecondsSinceEpoch,
-      'durationMs': duration.isNegative ? 0 : duration.inMilliseconds,
-      if (transferSize != null && transferSize > 0)
-        'transferSize': transferSize,
+      'url': record.url,
+      'method': record.method,
+      if (record.statusCode != null) 'statusCode': record.statusCode,
+      'startTimestampMs': record.startTime.millisecondsSinceEpoch,
+      'durationMs':
+          record.duration.isNegative ? 0 : record.duration.inMilliseconds,
+      if (record.transferSize != null && record.transferSize! > 0)
+        'transferSize': record.transferSize,
+      if (record.requestHeaders != null && record.requestHeaders!.isNotEmpty)
+        'requestHeaders': record.requestHeaders,
+      if (record.responseHeaders != null && record.responseHeaders!.isNotEmpty)
+        'responseHeaders': record.responseHeaders,
+      if (record.requestBody != null) 'requestBody': record.requestBody,
+      if (record.responseBody != null) 'responseBody': record.responseBody,
+      'startMirrorState': startSnapshot.mirrorStateWireValue,
+      if (startSnapshot.replayActivationGeneration != null)
+        'replayActivationGeneration': startSnapshot.replayActivationGeneration,
+      if (startSnapshot.stopGeneration != null)
+        'stopGeneration': startSnapshot.stopGeneration,
+      if (startSnapshot.nativeLifecycleGeneration != null)
+        'lifecycleGeneration': startSnapshot.nativeLifecycleGeneration,
     }).catchError((Object e) {
       printIfDebug('Exception on captureNetworkRequest: $e');
     });
   }
 
-  Uri _withoutCredentials(Uri url) =>
-      url.userInfo.isEmpty ? url : url.replace(userInfo: '');
+  void _applyNativeReplayState(Map<Object?, Object?> state) {
+    final isActive = state['isActive'] as bool? ?? false;
+    final explicitlyStopped = state['explicitlyStopped'];
+    final optedOut = state['optedOut'];
+    final replayActivationGeneration = state['replayActivationGeneration'];
+    final stopGeneration = state['stopGeneration'];
+    final lifecycleGeneration = state['lifecycleGeneration'];
+    final remoteNetworkTiming = state['remoteNetworkTiming'];
+    final remoteNetworkHeaders = state['remoteNetworkHeaders'];
+    final remoteNetworkBodies = state['remoteNetworkBodies'];
+
+    PostHogNetworkCaptureState.instance.applyNativeState(
+      isActive: isActive,
+      explicitlyStopped: explicitlyStopped is bool ? explicitlyStopped : null,
+      optedOut: optedOut is bool ? optedOut : null,
+      replayActivationGeneration: replayActivationGeneration is num
+          ? replayActivationGeneration.toInt()
+          : null,
+      stopGeneration: stopGeneration is num ? stopGeneration.toInt() : null,
+      lifecycleGeneration:
+          lifecycleGeneration is num ? lifecycleGeneration.toInt() : null,
+      remoteNetworkTiming:
+          remoteNetworkTiming is bool ? remoteNetworkTiming : null,
+      remoteNetworkHeaders:
+          remoteNetworkHeaders is bool ? remoteNetworkHeaders : null,
+      remoteNetworkBodies:
+          remoteNetworkBodies is bool ? remoteNetworkBodies : null,
+    );
+  }
 
   @override
   Future<bool> isSessionReplayActive() async {

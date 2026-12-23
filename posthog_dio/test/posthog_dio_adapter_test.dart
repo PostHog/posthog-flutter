@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 import 'package:posthog_dio/posthog_dio.dart';
 
 typedef _Call = ({
@@ -16,6 +18,10 @@ typedef _Call = ({
   DateTime startTime,
   Duration duration,
   int? transferSize,
+  Map<String, String>? requestHeaders,
+  Map<String, String>? responseHeaders,
+  String? requestBody,
+  String? responseBody,
 });
 
 class _FakePlatform extends PosthogFlutterPlatformInterface {
@@ -40,6 +46,12 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
   Future<bool> isOptOut() async => false;
 
   @override
+  Future<void> startSessionRecording({bool resumeCurrent = true}) async {}
+
+  @override
+  Future<void> stopSessionRecording() async {}
+
+  @override
   void captureNetworkRequest({
     required Uri url,
     required String method,
@@ -47,6 +59,10 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
     required DateTime startTime,
     required Duration duration,
     int? transferSize,
+    Map<String, String>? requestHeaders,
+    Map<String, String>? responseHeaders,
+    String? requestBody,
+    String? responseBody,
   }) {
     if (throwOnCapture) throw StateError('recorder failure');
     calls.add((
@@ -56,6 +72,10 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
       startTime: startTime,
       duration: duration,
       transferSize: transferSize,
+      requestHeaders: requestHeaders,
+      responseHeaders: responseHeaders,
+      requestBody: requestBody,
+      responseBody: responseBody,
     ));
   }
 }
@@ -123,6 +143,12 @@ Map<String, Object?> _lowerKeys(Map<String, Object?> headers) {
 
 Future<void> _settle() => Future<void>.delayed(Duration.zero);
 
+Future<void> _drainMacrotasks() async {
+  // Queue drains one item per Timer.run macrotask; yield twice to be safe.
+  await Future<void>.delayed(Duration.zero);
+  await Future<void>.delayed(Duration.zero);
+}
+
 Future<void> _untilFetched(_FakeAdapter adapter, int fetches) async {
   while (adapter.fetches < fetches) {
     await _settle();
@@ -178,6 +204,8 @@ void main() {
   });
 
   tearDown(() {
+    PostHogNetworkCaptureState.instance.resetForTesting();
+    PostHogNetworkCaptureQueue.instance.clear();
     PosthogFlutterPlatformInterface.instance = previous;
   });
 
@@ -957,6 +985,587 @@ void main() {
 
       expect(adapter.headersSeen.last,
           containsPair('x-posthog-distinct-id', 'user-456'));
+    });
+  });
+
+  group('network headers and bodies', () {
+    Future<void> configureReplay({
+      bool localHeaders = true,
+      bool localBodies = true,
+      bool remoteHeaders = true,
+      bool remoteBodies = true,
+      String host = 'https://us.i.posthog.com',
+      PostHogCapturedNetworkRequest? Function(PostHogCapturedNetworkRequest)?
+          maskCallback,
+    }) async {
+      final config = PostHogConfig('test_project_token')
+        ..host = host
+        ..sessionReplayConfig.captureNetworkHeaders = localHeaders
+        ..sessionReplayConfig.captureNetworkBodies = localBodies
+        ..sessionReplayConfig.maskCapturedNetworkRequest = maskCallback;
+      await Posthog().setup(config);
+      PostHogNetworkCaptureState.instance.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: remoteHeaders,
+        remoteNetworkBodies: remoteBodies,
+      );
+    }
+
+    tearDown(() async {
+      await Posthog().close();
+    });
+
+    test('captures, lowercases, joins, and redacts headers without mutation',
+        () async {
+      await configureReplay(localBodies: false, remoteBodies: false);
+      final reqHeaders = <String, Object?>{
+        'X-Custom': ['one', 'two'],
+        'Authorization': 'Bearer secret',
+        'Location': 'https://example.com/callback?code=123',
+        'X-Firebase-AppCheck': 'appcheck-val',
+        'X-JWT': 'eyJ.abc.def',
+        'Content-Location': '/items/1',
+        'X-User-Location': 'NYC',
+      };
+      final responseHeaders = <String, List<String>>{
+        'Set-Cookie': ['a=1', 'b=2'],
+        'X-Multi': ['alpha', 'beta'],
+        'Location': ['https://example.com/next?token=xyz'],
+        'Content-Location': ['/resolved/1'],
+        'X-User-Location': ['LDN'],
+        'Content-Length': ['2'],
+      };
+      final dio = newDio(_FakeAdapter(headers: responseHeaders));
+
+      await dio.get<Object?>(
+        'https://example.com/headers',
+        options: Options(headers: reqHeaders),
+      );
+      await _drainMacrotasks();
+
+      expect(reqHeaders['Authorization'], 'Bearer secret');
+      expect(responseHeaders['Set-Cookie'], ['a=1', 'b=2']);
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.requestHeaders?['x-custom'], 'one, two');
+      expect(call.requestHeaders?['authorization'], 'redacted');
+      expect(call.requestHeaders?['location'], 'redacted');
+      expect(call.requestHeaders?['x-firebase-appcheck'], 'redacted');
+      expect(call.requestHeaders?['x-jwt'], 'redacted');
+      expect(call.requestHeaders?['content-location'], '/items/1');
+      expect(call.requestHeaders?['x-user-location'], 'NYC');
+      expect(call.responseHeaders?['set-cookie'], 'redacted');
+      expect(call.responseHeaders?['x-multi'], 'alpha, beta');
+      expect(call.responseHeaders?['location'], 'redacted');
+      expect(call.responseHeaders?['content-location'], '/resolved/1');
+      expect(call.responseHeaders?['x-user-location'], 'LDN');
+    });
+
+    test(
+        'captures String, Map JSON, Uint8List, and fields-only FormData bodies',
+        () async {
+      await configureReplay();
+      final dio = newDio(_FakeAdapter());
+
+      await dio.post<Object?>('https://example.com/str', data: 'hello world');
+      await dio.post<Object?>('https://example.com/map', data: {'ok': true});
+      await dio.post<Object?>(
+        'https://example.com/bytes',
+        data: Uint8List.fromList(utf8.encode('raw bytes')),
+      );
+      await dio.post<Object?>(
+        'https://example.com/form',
+        data: FormData.fromMap({'a': '1', 'b': 'two'}),
+      );
+      await _drainMacrotasks();
+      await _drainMacrotasks();
+
+      expect(
+        platform.calls.map((c) => c.requestBody).toList(),
+        ['hello world', '{"ok":true}', 'raw bytes', 'a=1&b=two'],
+      );
+    });
+
+    test('skips FormData with files, Stream, and gzip request bodies',
+        () async {
+      await configureReplay();
+      var streamListened = false;
+      final dio = newDio(_FakeAdapter());
+
+      final fileForm = FormData()
+        ..fields.add(const MapEntry('name', 'doc'))
+        ..files.add(
+          MapEntry(
+            'file',
+            MultipartFile.fromBytes([1, 2, 3], filename: 'a.bin'),
+          ),
+        );
+      await dio.post<Object?>('https://example.com/file', data: fileForm);
+
+      final requestStream = Stream<List<int>>.multi((controller) {
+        streamListened = true;
+        controller.add(utf8.encode('streamed'));
+        controller.close();
+      });
+      final streamResult = await dio.httpClientAdapter.fetch(
+        RequestOptions(
+          path: 'https://example.com/stream',
+          method: 'POST',
+          data: requestStream,
+        ),
+        null,
+        null,
+      );
+      await streamResult.stream.drain<void>();
+      await dio.post<Object?>(
+        'https://example.com/gzip-req',
+        data: 'plain text',
+        options: Options(headers: {'Content-Encoding': 'gzip'}),
+      );
+      await _drainMacrotasks();
+      await _drainMacrotasks();
+
+      expect(streamListened, isFalse);
+      expect(platform.calls, hasLength(3));
+      expect(platform.calls.every((c) => c.requestBody == null), isTrue);
+    });
+
+    test('tees chunked response until EOF with duration covering body read',
+        () async {
+      await configureReplay();
+      final controller = StreamController<Uint8List>();
+      final body = ResponseBody(
+        controller.stream,
+        200,
+        headers: {
+          'content-type': ['text/plain'],
+          'content-length': ['10'],
+        },
+      );
+      final dio = newDio(_FakeAdapter(body: body));
+
+      final result = await dio.httpClientAdapter.fetch(
+          RequestOptions(path: 'https://example.com/chunked'), null, null);
+      await _drainMacrotasks();
+      expect(platform.calls, isEmpty);
+
+      final chunksFuture = result.stream.toList();
+      controller.add(Uint8List.fromList(utf8.encode('hello ')));
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(platform.calls, isEmpty);
+      controller.add(Uint8List.fromList(utf8.encode('back')));
+      await controller.close();
+      final chunks = await chunksFuture;
+      await _drainMacrotasks();
+
+      expect(utf8.decode(chunks.expand((c) => c).toList()), 'hello back');
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, 200);
+      expect(call.transferSize, 10);
+      expect(call.responseBody, 'hello back');
+      expect(call.duration >= const Duration(milliseconds: 20), isTrue);
+    });
+
+    test('early cancel drops partial body and omits transferSize', () async {
+      await configureReplay();
+      final controller = StreamController<Uint8List>();
+      final cancelCompleter = Completer<void>();
+      final body = ResponseBody(
+        controller.stream,
+        200,
+        headers: {
+          'content-type': ['text/plain'],
+          'content-length': ['100'],
+        },
+      );
+      final dio = newDio(_FakeAdapter(body: body));
+
+      final result = await dio.httpClientAdapter.fetch(
+        RequestOptions(path: 'https://example.com/cancel-body'),
+        null,
+        cancelCompleter.future,
+      );
+      final firstChunk = Completer<void>();
+      final sub = result.stream.listen((_) {
+        if (!firstChunk.isCompleted) firstChunk.complete();
+      });
+      controller.add(Uint8List.fromList(utf8.encode('partial')));
+      await firstChunk.future;
+      cancelCompleter.complete();
+      await sub.cancel();
+      await _drainMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, 200);
+      expect(call.transferSize, isNull);
+      expect(call.responseBody, isNull);
+    });
+
+    test(
+        'mid-body stream error forwards original error and omits body and size',
+        () async {
+      await configureReplay();
+      final failure = StateError('stream boom');
+      final controller = StreamController<Uint8List>();
+      final body = ResponseBody(
+        controller.stream,
+        206,
+        headers: {
+          'content-type': ['text/plain'],
+          'content-length': ['50'],
+        },
+      );
+      final dio = newDio(_FakeAdapter(body: body));
+
+      final result = await dio.httpClientAdapter
+          .fetch(RequestOptions(path: 'https://example.com/err'), null, null);
+      Object? caught;
+      final done = Completer<void>();
+      result.stream.listen(
+        (_) {},
+        onError: (Object e) {
+          caught = e;
+          done.complete();
+        },
+      );
+      controller.add(Uint8List.fromList(utf8.encode('part')));
+      controller.addError(failure);
+      await done.future;
+      await controller.close();
+      await _drainMacrotasks();
+
+      expect(caught, same(failure));
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, 206);
+      expect(call.transferSize, isNull);
+      expect(call.responseBody, isNull);
+    });
+
+    test('unread response stream emits nothing', () async {
+      await configureReplay();
+      final controller = StreamController<Uint8List>();
+      final body = ResponseBody(
+        controller.stream,
+        200,
+        headers: {
+          'content-type': ['text/plain'],
+        },
+      );
+      final dio = newDio(_FakeAdapter(body: body));
+
+      await dio.httpClientAdapter.fetch(
+          RequestOptions(path: 'https://example.com/unread'), null, null);
+      await _drainMacrotasks();
+
+      expect(platform.calls, isEmpty);
+    });
+
+    test(
+        'captures transparently decompressed gzip response past compressed length',
+        () async {
+      await configureReplay();
+      final text = '{"message":"${'x' * 90}","password":"secret"}';
+      expect(utf8.encode(text).length, greaterThan(67));
+      final controller = StreamController<Uint8List>();
+      final body = ResponseBody(
+        controller.stream,
+        200,
+        headers: {
+          'content-type': ['application/json'],
+          'content-encoding': ['gzip'],
+          'content-length': ['67'],
+        },
+      );
+      final dio = newDio(_FakeAdapter(body: body));
+
+      final result = await dio.httpClientAdapter
+          .fetch(RequestOptions(path: 'https://example.com/gz'), null, null);
+      final received = result.stream.toList();
+      controller.add(Uint8List.fromList(utf8.encode(text)));
+      await controller.close();
+      await received;
+      await _drainMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(
+        platform.calls.single.responseBody,
+        '[SessionRecording] Response body redacted as might contain: password',
+      );
+    });
+
+    test('Steps 1-3 omit or emit placeholder without wrapping response stream',
+        () async {
+      await configureReplay();
+
+      for (final contentType in [
+        'image/gif',
+        'application/grpc+proto',
+        'application/proto',
+        'text/event-stream',
+      ]) {
+        platform.calls.clear();
+        final stream = Stream<Uint8List>.fromIterable([]);
+        final body = ResponseBody(
+          stream,
+          200,
+          headers: {
+            'content-type': [contentType],
+          },
+        );
+        final dio = newDio(_FakeAdapter(body: body));
+        final result = await dio.httpClientAdapter.fetch(
+          RequestOptions(path: 'https://api.segment.io/v1/t'),
+          null,
+          null,
+        );
+        await _drainMacrotasks();
+        expect(result.stream, same(stream), reason: contentType);
+        expect(platform.calls.single.responseBody, isNull, reason: contentType);
+      }
+
+      // Step 2: denied host beats Step 3 size limit.
+      platform.calls.clear();
+      final deniedStream = Stream<Uint8List>.fromIterable([]);
+      final deniedBody = ResponseBody(
+        deniedStream,
+        200,
+        headers: {
+          'content-type': ['application/json'],
+          'content-length': ['1000001'],
+        },
+      );
+      final deniedResult =
+          await newDio(_FakeAdapter(body: deniedBody)).httpClientAdapter.fetch(
+                RequestOptions(path: 'https://api.segment.io/v1/t'),
+                null,
+                null,
+              );
+      await _drainMacrotasks();
+      expect(deniedResult.stream, same(deniedStream));
+      expect(
+        platform.calls.single.responseBody,
+        'api.segment.io is in deny list',
+      );
+
+      // Step 3: declared Content-Length > 1_000_000 emits size marker without wrapping.
+      platform.calls.clear();
+      final bigStream = Stream<Uint8List>.fromIterable([]);
+      final bigBody = ResponseBody(
+        bigStream,
+        200,
+        headers: {
+          'content-type': ['text/plain'],
+          'content-length': ['1000001'],
+        },
+      );
+      final bigResult =
+          await newDio(_FakeAdapter(body: bigBody)).httpClientAdapter.fetch(
+                RequestOptions(path: 'https://example.com/big'),
+                null,
+                null,
+              );
+      await _drainMacrotasks();
+      expect(bigResult.stream, same(bigStream));
+      expect(platform.calls.single.responseBody, bodyTooLargeMarker);
+    });
+
+    test('captures 1_000_000-byte body and replaces 1_000_001-byte body',
+        () async {
+      await configureReplay();
+      final exact = 'a' * 1000000;
+      final over = 'a' * 1000001;
+
+      await newDio(
+        _FakeAdapter(
+          bodyBuilder: (_) => ResponseBody.fromString(
+            exact,
+            200,
+            headers: {
+              'content-type': ['text/plain'],
+            },
+          ),
+        ),
+      ).get<String>('https://example.com/exact');
+
+      await newDio(
+        _FakeAdapter(
+          bodyBuilder: (_) => ResponseBody.fromString(
+            over,
+            200,
+            headers: {
+              'content-type': ['text/plain'],
+            },
+          ),
+        ),
+      ).get<String>('https://example.com/over');
+      await _drainMacrotasks();
+      await _drainMacrotasks();
+
+      expect(platform.calls, hasLength(2));
+      expect(platform.calls[0].responseBody?.length, 1000000);
+      expect(platform.calls[1].responseBody, bodyTooLargeMarker);
+    });
+
+    test(
+        'defers maskCapturedNetworkRequest to a macrotask and replaces scrubber',
+        () async {
+      final trace = <String>[];
+      await configureReplay(
+        maskCallback: (record) {
+          trace.add('callback');
+          expect(record.responseBody, '{"password":"raw"}');
+          record.responseBody = '{"password":"custom"}';
+          return record;
+        },
+      );
+      final controller = StreamController<Uint8List>();
+      final dio = newDio(
+        _FakeAdapter(
+          body: ResponseBody(
+            controller.stream,
+            200,
+            headers: {
+              'content-type': ['application/json'],
+            },
+          ),
+        ),
+      );
+
+      final result = await dio.httpClientAdapter
+          .fetch(RequestOptions(path: 'https://example.com/cb'), null, null);
+      final readDone = Completer<void>();
+      final chunks = <Uint8List>[];
+      result.stream.listen(
+        chunks.add,
+        onDone: () {
+          trace.add('read-eof');
+          readDone.complete();
+        },
+      );
+      controller.add(Uint8List.fromList(utf8.encode('{"password":"raw"}')));
+      await controller.close();
+      await readDone.future;
+      trace.add('await-resume');
+
+      expect(
+        utf8.decode(chunks.expand((c) => c).toList()),
+        '{"password":"raw"}',
+      );
+      expect(trace, ['read-eof', 'await-resume']);
+      expect(platform.calls, isEmpty);
+
+      await _drainMacrotasks();
+      expect(trace, ['read-eof', 'await-resume', 'callback']);
+      expect(platform.calls.single.responseBody, '{"password":"custom"}');
+    });
+
+    test(
+        'mid-stream stop drops record even after restart; remote off drops body',
+        () async {
+      // Mid-stream stopSessionRecording() followed by startSessionRecording().
+      await configureReplay();
+      final stopController = StreamController<Uint8List>();
+      final stopDio = newDio(
+        _FakeAdapter(
+          body: ResponseBody(
+            stopController.stream,
+            200,
+            headers: {
+              'content-type': ['text/plain'],
+            },
+          ),
+        ),
+      );
+      final stopResult = await stopDio.httpClientAdapter
+          .fetch(RequestOptions(path: 'https://example.com/stop'), null, null);
+      final stopRead = stopResult.stream.toList();
+      stopController.add(Uint8List.fromList(utf8.encode('secret')));
+      await Posthog().stopSessionRecording();
+      await Posthog().startSessionRecording();
+      PostHogNetworkCaptureState.instance.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+      );
+      stopController.add(Uint8List.fromList(utf8.encode(' more')));
+      await stopController.close();
+      await stopRead;
+      await _drainMacrotasks();
+      expect(platform.calls, isEmpty);
+
+      // Mid-stream remoteNetworkBodies = false drops body while keeping record.
+      await configureReplay();
+      final bodyOffController = StreamController<Uint8List>();
+      final bodyOffDio = newDio(
+        _FakeAdapter(
+          body: ResponseBody(
+            bodyOffController.stream,
+            200,
+            headers: {
+              'content-type': ['text/plain'],
+            },
+          ),
+        ),
+      );
+      final bodyOffResult = await bodyOffDio.httpClientAdapter.fetch(
+        RequestOptions(path: 'https://example.com/body-off'),
+        null,
+        null,
+      );
+      final bodyOffRead = bodyOffResult.stream.toList();
+      bodyOffController.add(Uint8List.fromList(utf8.encode('partial')));
+      PostHogNetworkCaptureState.instance.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: false,
+      );
+      bodyOffController.add(Uint8List.fromList(utf8.encode(' tail')));
+      await bodyOffController.close();
+      await bodyOffRead;
+      await _drainMacrotasks();
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
+    });
+
+    test(
+        'skips non-http(s) schemes, WebSocket upgrades, and own-ingestion URLs',
+        () async {
+      await configureReplay();
+      final dio = newDio(_FakeAdapter());
+
+      await dio.httpClientAdapter
+          .fetch(RequestOptions(path: 'ftp://example.com/file'), null, null);
+      await dio.get<Object?>(
+        'https://example.com/ws',
+        options: Options(headers: {'Upgrade': 'websocket'}),
+      );
+      await dio.post<Object?>('https://us.i.posthog.com/batch', data: '{}');
+      await dio.post<Object?>('https://us.i.posthog.com/s/', data: '{}');
+      await _drainMacrotasks();
+
+      expect(platform.calls, isEmpty);
     });
   });
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
+import 'package:posthog_flutter/src/replay/network_capture_state.dart';
 import 'package:posthog_flutter/src/util/logging.dart';
 
 class NativeCommunicator {
@@ -68,6 +69,14 @@ class NativeCommunicator {
         bool secure,
         bool? maskAllTexts,
         bool? maskAllImages,
+        bool remoteNetworkTiming,
+        bool remoteNetworkHeaders,
+        bool remoteNetworkBodies,
+        bool explicitlyStopped,
+        int replayActivationGeneration,
+        int stopGeneration,
+        int lifecycleGeneration,
+        bool optedOut,
       })> getSessionReplayState() async {
     if (kIsWeb) {
       // Flutter doesn't capture screenshots on web, JS SDK handles session replay
@@ -77,18 +86,59 @@ class NativeCommunicator {
         secure: false,
         maskAllTexts: null,
         maskAllImages: null,
+        remoteNetworkTiming: false,
+        remoteNetworkHeaders: false,
+        remoteNetworkBodies: false,
+        explicitlyStopped: false,
+        replayActivationGeneration: 0,
+        stopGeneration: 0,
+        lifecycleGeneration: 0,
+        optedOut: false,
       );
     }
     try {
       final state = await _channel.invokeMapMethod<String, Object?>(
         'getSessionReplayState',
       );
+      final isActive = state?['isActive'] as bool? ?? false;
+      final remoteNetworkTiming = _boolOrNull(state?['remoteNetworkTiming']);
+      final remoteNetworkHeaders = _boolOrNull(state?['remoteNetworkHeaders']);
+      final remoteNetworkBodies = _boolOrNull(state?['remoteNetworkBodies']);
+      final explicitlyStopped = _boolOrNull(state?['explicitlyStopped']);
+      final replayActivationGeneration =
+          _intOrNull(state?['replayActivationGeneration']);
+      final stopGeneration = _intOrNull(state?['stopGeneration']);
+      final lifecycleGeneration = _intOrNull(state?['lifecycleGeneration']);
+      final optedOut = _boolOrNull(state?['optedOut']);
+
+      if (state != null) {
+        PostHogNetworkCaptureState.instance.applyNativeState(
+          isActive: isActive,
+          explicitlyStopped: explicitlyStopped,
+          optedOut: optedOut,
+          replayActivationGeneration: replayActivationGeneration,
+          stopGeneration: stopGeneration,
+          lifecycleGeneration: lifecycleGeneration,
+          remoteNetworkTiming: remoteNetworkTiming,
+          remoteNetworkHeaders: remoteNetworkHeaders,
+          remoteNetworkBodies: remoteNetworkBodies,
+        );
+      }
+
       return (
-        isActive: state?['isActive'] as bool? ?? false,
+        isActive: isActive,
         sessionId: state?['sessionId'] as String?,
         secure: state?['secure'] as bool? ?? false,
         maskAllTexts: _boolOrNull(state?['maskAllTexts']),
         maskAllImages: _boolOrNull(state?['maskAllImages']),
+        remoteNetworkTiming: remoteNetworkTiming ?? false,
+        remoteNetworkHeaders: remoteNetworkHeaders ?? false,
+        remoteNetworkBodies: remoteNetworkBodies ?? false,
+        explicitlyStopped: explicitlyStopped ?? false,
+        replayActivationGeneration: replayActivationGeneration ?? 0,
+        stopGeneration: stopGeneration ?? 0,
+        lifecycleGeneration: lifecycleGeneration ?? 0,
+        optedOut: optedOut ?? false,
       );
     } catch (e) {
       printIfDebug('Error checking session replay status: $e');
@@ -98,11 +148,21 @@ class NativeCommunicator {
         secure: false,
         maskAllTexts: null,
         maskAllImages: null,
+        remoteNetworkTiming: false,
+        remoteNetworkHeaders: false,
+        remoteNetworkBodies: false,
+        explicitlyStopped: false,
+        replayActivationGeneration: 0,
+        stopGeneration: 0,
+        lifecycleGeneration: 0,
+        optedOut: false,
       );
     }
   }
 
   static bool? _boolOrNull(Object? value) => value is bool ? value : null;
+
+  static int? _intOrNull(Object? value) => value is num ? value.toInt() : null;
 
   Future<List<Uint8List?>> captureNativeScreenshots(
       List<Map<String, int>> views) async {

@@ -1,0 +1,356 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import '../posthog.dart';
+import '../posthog_flutter_io.dart';
+import '../posthog_flutter_platform_interface.dart';
+import 'network_capture_queue.dart';
+import 'network_capture_state.dart';
+import 'network_payload_cleaner.dart';
+
+/// Per-request network capture helper shared by `posthog_dio`, `posthog_http`
+/// (`PostHogHttpClient`), and `PostHogHttpOverrides`.
+///
+/// Captures a synchronous snapshot of the 3-state local mirror at request
+/// start so HTTP adapters never await a `MethodChannel` call on the hot path,
+/// evaluates Steps 1–3 body eligibility before copying, tees eligible response
+/// streams passively without read-ahead, and defers post-copy cleaning and
+/// `maskCapturedNetworkRequest` onto [PostHogNetworkCaptureQueue] (`Timer.run`).
+class PostHogNetworkCaptureSession {
+  PostHogNetworkCaptureSession._({
+    required this.url,
+    required this.method,
+    required this.startTime,
+    required this.startSnapshot,
+    required this.shouldRecord,
+    required this.shouldCaptureHeaders,
+    required this.shouldCaptureBodies,
+    required PostHogNetworkCaptureState state,
+    required PostHogNetworkCaptureQueue queue,
+  })  : _state = state,
+        _queue = queue;
+
+  final Uri url;
+  final String method;
+  final DateTime startTime;
+  final NetworkCaptureStartSnapshot startSnapshot;
+  final bool shouldRecord;
+  final bool shouldCaptureHeaders;
+  final bool shouldCaptureBodies;
+
+  final PostHogNetworkCaptureState _state;
+  final PostHogNetworkCaptureQueue _queue;
+  final Stopwatch _stopwatch = Stopwatch()..start();
+
+  bool _finished = false;
+  bool _skipped = false;
+
+  /// Begins tracking a network request synchronously at request start.
+  static PostHogNetworkCaptureSession start({
+    required Uri url,
+    required String method,
+    Map<String, List<String>>? requestHeaders,
+    PostHogNetworkCaptureState? state,
+    PostHogNetworkCaptureQueue? queue,
+  }) {
+    final captureState = state ?? PostHogNetworkCaptureState.instance;
+    final captureQueue = queue ?? PostHogNetworkCaptureQueue.instance;
+    final config = Posthog().config;
+    final replayConfig = config?.sessionReplayConfig;
+
+    final localTiming = replayConfig?.captureNetworkTelemetry ?? true;
+    final localHeaders = replayConfig?.captureNetworkHeaders ?? false;
+    final localBodies = replayConfig?.captureNetworkBodies ?? false;
+
+    final snapshot = captureState.snapshotAtStart();
+
+    final isAllowedTarget = isHttpOrHttpsUrl(url) &&
+        !isWebSocketUpgradeHeaders(requestHeaders) &&
+        !isOwnIngestionUrl(url, config?.host);
+
+    final blockedByLifecycle = snapshot.optedOut ||
+        (snapshot.mirrorState ==
+                PostHogNetworkReplayMirrorState.knownInactive &&
+            snapshot.explicitlyStopped);
+
+    final shouldRecord = localTiming && isAllowedTarget && !blockedByLifecycle;
+
+    final payloadsActiveAtStart = shouldRecord &&
+        snapshot.mirrorState == PostHogNetworkReplayMirrorState.active &&
+        !snapshot.explicitlyStopped &&
+        !snapshot.optedOut &&
+        snapshot.remoteNetworkTiming;
+
+    final shouldCaptureHeaders =
+        payloadsActiveAtStart && localHeaders && snapshot.remoteNetworkHeaders;
+    final shouldCaptureBodies =
+        payloadsActiveAtStart && localBodies && snapshot.remoteNetworkBodies;
+
+    return PostHogNetworkCaptureSession._(
+      url: url,
+      method: method,
+      startTime: DateTime.now(),
+      startSnapshot: snapshot,
+      shouldRecord: shouldRecord,
+      shouldCaptureHeaders: shouldCaptureHeaders,
+      shouldCaptureBodies: shouldCaptureBodies,
+      state: captureState,
+      queue: captureQueue,
+    );
+  }
+
+  /// Elapsed duration since request start.
+  Duration get elapsed => _stopwatch.elapsed;
+
+  /// Marks this request as skipped (for example when a WebSocket `Upgrade`
+  /// header is added after `open()`).
+  void markSkipped() {
+    _skipped = true;
+  }
+
+  /// Whether this session is still allowed to copy body bytes right now.
+  ///
+  /// Checked on each streamed chunk so a mid-stream `stopSessionRecording()` or
+  /// remote `recordBody = false` immediately discards the partial buffer.
+  bool isBodyCopyStillAllowed() {
+    if (!shouldCaptureBodies || _skipped) return false;
+    final replayConfig = Posthog().config?.sessionReplayConfig;
+    return _state.isBodyCopyStillAllowed(
+      start: startSnapshot,
+      localTimingEnabled: replayConfig?.captureNetworkTelemetry ?? true,
+      localBodiesEnabled: replayConfig?.captureNetworkBodies ?? false,
+    );
+  }
+
+  /// Evaluates Steps 1–3 eligibility for the request body.
+  BodyEligibility evaluateRequestBody({
+    Uri? urlOverride,
+    bool hasBody = true,
+    bool isStreamedRequest = false,
+    Map<String, List<String>>? requestHeaders,
+    int? declaredContentLength,
+  }) {
+    if (!shouldCaptureBodies || _skipped || !isBodyCopyStillAllowed()) {
+      return const BodyEligibility.omit();
+    }
+    final contentType = firstHeaderValue(requestHeaders, 'content-type');
+    final contentEncoding =
+        firstHeaderValue(requestHeaders, 'content-encoding');
+    final headerLength = declaredContentLength ??
+        parseContentLengthValues(
+            headerValues(requestHeaders, 'content-length'));
+    return evaluateBodyEligibility(
+      url: urlOverride ?? url,
+      method: method,
+      isResponse: false,
+      hasBody: hasBody,
+      isStreamedRequest: isStreamedRequest,
+      contentType: contentType,
+      contentEncoding: contentEncoding,
+      declaredContentLength: headerLength,
+    );
+  }
+
+  /// Evaluates Steps 1–3 eligibility for the response body.
+  BodyEligibility evaluateResponseBody({
+    Uri? urlOverride,
+    required int statusCode,
+    Map<String, List<String>>? responseHeaders,
+    int? declaredContentLength,
+    bool transparentlyDecompressed = false,
+    bool compressedNotDecompressed = false,
+    bool allowGzipResponse = false,
+  }) {
+    if (!shouldCaptureBodies || _skipped || !isBodyCopyStillAllowed()) {
+      return const BodyEligibility.omit();
+    }
+    final contentType = firstHeaderValue(responseHeaders, 'content-type');
+    final contentEncoding =
+        firstHeaderValue(responseHeaders, 'content-encoding');
+    final headerLength = declaredContentLength ??
+        parseContentLengthValues(
+          headerValues(responseHeaders, 'content-length'),
+        );
+    return evaluateBodyEligibility(
+      url: urlOverride ?? url,
+      method: method,
+      isResponse: true,
+      statusCode: statusCode,
+      hasBody: true,
+      contentType: contentType,
+      contentEncoding: contentEncoding,
+      transparentlyDecompressed: transparentlyDecompressed,
+      compressedNotDecompressed: compressedNotDecompressed,
+      allowGzipResponse: allowGzipResponse,
+      declaredContentLength: headerLength,
+    );
+  }
+
+  /// Helper to capture an already-in-memory request body (such as `String`,
+  /// `Uint8List`, `List<int>`, or JSON-serializable `Map`/`List`) under
+  /// Steps 1–4.
+  CapturedBodyPayload? captureInMemoryRequestBody({
+    required Object? data,
+    required Map<String, List<String>>? requestHeaders,
+    int? declaredContentLength,
+    bool isStreamed = false,
+  }) {
+    if (!shouldCaptureBodies || _skipped) return null;
+    if (data == null && !isStreamed) return null;
+
+    final eligibility = evaluateRequestBody(
+      hasBody: data != null,
+      isStreamedRequest: isStreamed,
+      requestHeaders: requestHeaders,
+      declaredContentLength: declaredContentLength,
+    );
+    switch (eligibility.kind) {
+      case BodyEligibilityKind.omit:
+        return null;
+      case BodyEligibilityKind.placeholder:
+        return CapturedBodyPayload.placeholder(eligibility.placeholder!);
+      case BodyEligibilityKind.capture:
+        return _encodeInMemoryPayload(data, charset: eligibility.charset);
+    }
+  }
+
+  CapturedBodyPayload? _encodeInMemoryPayload(
+    Object? data, {
+    String? charset,
+  }) {
+    try {
+      if (data == null) return null;
+      if (data is Uint8List) {
+        if (data.isEmpty) return null;
+        if (data.length > maxNetworkBodyBytes) {
+          return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);
+        }
+        return CapturedBodyPayload.bytes(
+          Uint8List.fromList(data),
+          charset: charset,
+        );
+      }
+      if (data is List<int>) {
+        if (data.isEmpty) return null;
+        if (data.length > maxNetworkBodyBytes) {
+          return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);
+        }
+        return CapturedBodyPayload.bytes(
+          Uint8List.fromList(data),
+          charset: charset,
+        );
+      }
+      if (data is String) {
+        if (data.isEmpty) return null;
+        if (data.length > maxNetworkBodyBytes ||
+            utf8ByteLength(data) > maxNetworkBodyBytes) {
+          return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);
+        }
+        return CapturedBodyPayload.text(data);
+      }
+      if (data is Map || data is List || data is num || data is bool) {
+        final encoded = jsonEncode(data);
+        if (encoded.isEmpty) return null;
+        if (encoded.length > maxNetworkBodyBytes ||
+            utf8ByteLength(encoded) > maxNetworkBodyBytes) {
+          return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);
+        }
+        return CapturedBodyPayload.text(encoded);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Finalizes and enqueues the captured network request at most once.
+  void finish({
+    Uri? urlOverride,
+    String? methodOverride,
+    int? statusCode,
+    Duration? durationOverride,
+    int? transferSize,
+    Map<String, List<String>>? requestHeaders,
+    Map<String, List<String>>? responseHeaders,
+    CapturedBodyPayload? requestBody,
+    CapturedBodyPayload? responseBody,
+  }) {
+    if (_finished) return;
+    _finished = true;
+    if (!shouldRecord || _skipped) return;
+
+    final effectiveUrl = urlOverride ?? url;
+    final effectiveMethod = methodOverride ?? method;
+    if (!isHttpOrHttpsUrl(effectiveUrl)) return;
+    if (isWebSocketUpgradeHeaders(requestHeaders)) return;
+    if (isOwnIngestionUrl(effectiveUrl, Posthog().config?.host)) return;
+
+    final duration = durationOverride ?? _stopwatch.elapsed;
+    final platform = PosthogFlutterPlatformInterface.instance;
+
+    final hasCallback =
+        Posthog().config?.sessionReplayConfig.maskCapturedNetworkRequest !=
+            null;
+    final needsOffPathPipeline = platform is PosthogFlutterIO ||
+        shouldCaptureHeaders ||
+        shouldCaptureBodies ||
+        hasCallback ||
+        startSnapshot.mirrorState != PostHogNetworkReplayMirrorState.unknown;
+
+    if (!needsOffPathPipeline) {
+      // Timing-only path on custom/fake platform implementations (for example
+      // adapter unit tests using a fake platform without configuring replay
+      // payloads): preserve direct synchronous dispatch to Posthog().
+      try {
+        Posthog().captureNetworkRequest(
+          url: stripUrlCredentialsAndFragment(effectiveUrl),
+          method: effectiveMethod,
+          statusCode: statusCode,
+          startTime: startTime,
+          duration: duration,
+          transferSize: transferSize,
+        );
+      } catch (_) {}
+      return;
+    }
+
+    _queue.enqueue(
+      PendingNetworkCaptureItem(
+        url: effectiveUrl,
+        method: effectiveMethod,
+        statusCode: statusCode,
+        startTime: startTime,
+        duration: duration,
+        transferSize: transferSize,
+        startSnapshot: startSnapshot,
+        configProvider: () => Posthog().config,
+        rawRequestHeaders: shouldCaptureHeaders ? requestHeaders : null,
+        rawResponseHeaders: shouldCaptureHeaders ? responseHeaders : null,
+        requestBody: shouldCaptureBodies ? requestBody : null,
+        responseBody: shouldCaptureBodies ? responseBody : null,
+        emitter: (record, snapshot) {
+          try {
+            final currentPlatform = PosthogFlutterPlatformInterface.instance;
+            if (currentPlatform is PosthogFlutterIO) {
+              currentPlatform.sendCleanedNetworkRequest(record, snapshot);
+            } else {
+              currentPlatform.captureNetworkRequest(
+                url: Uri.tryParse(record.url) ??
+                    stripUrlCredentialsAndFragment(effectiveUrl),
+                method: record.method,
+                statusCode: record.statusCode,
+                startTime: record.startTime,
+                duration: record.duration,
+                transferSize: record.transferSize,
+                requestHeaders: record.requestHeaders,
+                responseHeaders: record.responseHeaders,
+                requestBody: record.requestBody,
+                responseBody: record.responseBody,
+              );
+            }
+          } catch (_) {}
+        },
+      ),
+    );
+  }
+}

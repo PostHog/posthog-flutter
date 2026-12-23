@@ -8,6 +8,8 @@ import 'package:http/http.dart' as http;
 import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 import 'package:posthog_http/posthog_http.dart';
 
 typedef _Call = ({
@@ -17,6 +19,10 @@ typedef _Call = ({
   DateTime startTime,
   Duration duration,
   int? transferSize,
+  Map<String, String>? requestHeaders,
+  Map<String, String>? responseHeaders,
+  String? requestBody,
+  String? responseBody,
 });
 
 class _FakePlatform extends PosthogFlutterPlatformInterface {
@@ -41,6 +47,12 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
   Future<bool> isOptOut() async => false;
 
   @override
+  Future<void> startSessionRecording({bool resumeCurrent = true}) async {}
+
+  @override
+  Future<void> stopSessionRecording() async {}
+
+  @override
   void captureNetworkRequest({
     required Uri url,
     required String method,
@@ -48,6 +60,10 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
     required DateTime startTime,
     required Duration duration,
     int? transferSize,
+    Map<String, String>? requestHeaders,
+    Map<String, String>? responseHeaders,
+    String? requestBody,
+    String? responseBody,
   }) {
     if (throwOnCapture) throw StateError('recorder failure');
     calls.add((
@@ -57,6 +73,10 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
       startTime: startTime,
       duration: duration,
       transferSize: transferSize,
+      requestHeaders: requestHeaders,
+      responseHeaders: responseHeaders,
+      requestBody: requestBody,
+      responseBody: responseBody,
     ));
   }
 }
@@ -260,6 +280,8 @@ void main() {
 
   tearDown(() async {
     await server.close(force: true);
+    PostHogNetworkCaptureQueue.instance.clear();
+    PostHogNetworkCaptureState.instance.resetForTesting();
     PosthogFlutterPlatformInterface.instance = previousPlatform;
     expect(HttpOverrides.current, same(globalBefore));
   });
@@ -1168,4 +1190,676 @@ void main() {
       expect(headers['x-posthog-distinct-id'], ['user-123']);
     });
   });
+
+  group('headers and bodies', () {
+    Future<void> flushMacrotasks() async {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      for (var i = 0;
+          i < 50 && PostHogNetworkCaptureQueue.instance.pendingRecordCount > 0;
+          i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    Future<void> enableReplayPayloads({
+      bool captureHeaders = true,
+      bool captureBodies = true,
+      bool remoteTiming = true,
+      bool remoteHeaders = true,
+      bool remoteBodies = true,
+      PostHogCapturedNetworkRequest? Function(PostHogCapturedNetworkRequest)?
+          maskCapturedNetworkRequest,
+      String? host,
+    }) async {
+      final config = PostHogConfig('test_project_token');
+      if (host != null) config.host = host;
+      config.sessionReplay = true;
+      config.sessionReplayConfig
+        ..captureNetworkTelemetry = true
+        ..captureNetworkHeaders = captureHeaders
+        ..captureNetworkBodies = captureBodies
+        ..maskCapturedNetworkRequest = maskCapturedNetworkRequest;
+      await Posthog().setup(config);
+      PostHogNetworkCaptureState.instance.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: remoteTiming,
+        remoteNetworkHeaders: remoteHeaders,
+        remoteNetworkBodies: remoteBodies,
+      );
+    }
+
+    tearDown(() async {
+      await Posthog().close();
+      PostHogNetworkCaptureQueue.instance.clear();
+      PostHogNetworkCaptureState.instance.resetForTesting();
+    });
+
+    test(
+        'captures, lowercases, joins multi-value, and redacts sensitive headers',
+        () async {
+      await enableReplayPayloads(captureHeaders: true, captureBodies: false);
+      handler = (request) async {
+        request.response.headers
+          ..set('Content-Type', 'application/json')
+          ..add('X-Multi', 'one')
+          ..add('X-Multi', 'two')
+          ..set('Set-Cookie', 'sid=abc')
+          ..set('Location', 'https://next.example')
+          ..set('X-Firebase-AppCheck', 'appcheck-token')
+          ..set('X-JWT', 'jwt-val')
+          ..set('Content-Location', '/items/1')
+          ..set('X-User-Location', 'NYC');
+        request.response.write('{"ok":true}');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/headers'));
+        request.headers
+          ..set('Authorization', 'Bearer secret')
+          ..add('X-Req-Multi', 'first')
+          ..add('X-Req-Multi', 'second');
+        final response = await request.close();
+        await readBody(response);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.requestHeaders?['authorization'], 'redacted');
+      expect(call.requestHeaders?['x-req-multi'], 'first, second');
+      expect(call.responseHeaders?['content-type'], 'application/json');
+      expect(call.responseHeaders?['x-multi'], 'one, two');
+      expect(call.responseHeaders?['set-cookie'], 'redacted');
+      expect(call.responseHeaders?['location'], 'redacted');
+      expect(call.responseHeaders?['x-firebase-appcheck'], 'redacted');
+      expect(call.responseHeaders?['x-jwt'], 'redacted');
+      expect(call.responseHeaders?['content-location'], '/items/1');
+      expect(call.responseHeaders?['x-user-location'], 'NYC');
+      expect(call.requestBody, isNull);
+      expect(call.responseBody, isNull);
+    });
+
+    test(
+        'captures write/add/writeAll/writeln/writeCharCode and skips addStream/gzip',
+        () async {
+      await enableReplayPayloads();
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.write('ok');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+
+        final req1 = await client.postUrl(url('/writers'));
+        req1.headers.set('content-type', 'text/plain');
+        req1.write('a');
+        req1.writeAll(['b', 'c'], '-');
+        req1.writeln('d');
+        req1.writeCharCode(0x21);
+        req1.add(utf8.encode('e'));
+        final res1 = await req1.close();
+        await readBody(res1);
+
+        final req2 = await client.postUrl(url('/streamed'));
+        req2.headers.set('content-type', 'text/plain');
+        await req2.addStream(Stream.value(utf8.encode('stream-data')));
+        final res2 = await req2.close();
+        await readBody(res2);
+
+        final req3 = await client.postUrl(url('/gz-req'));
+        req3.headers
+          ..set('content-type', 'application/json')
+          ..set('content-encoding', 'gzip');
+        req3.add(gzip.encode(utf8.encode('{"a":1}')));
+        final res3 = await req3.close();
+        await readBody(res3);
+
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(3));
+      expect(platform.calls[0].requestBody, 'ab-cd\n!e');
+      expect(platform.calls[0].responseBody, 'ok');
+      expect(platform.calls[1].requestBody, isNull);
+      expect(platform.calls[2].requestBody, isNull);
+    });
+
+    test('holds chunked response body until EOF', () async {
+      await enableReplayPayloads();
+      final releaseSecond = Completer<void>();
+      handler = (request) async {
+        request.response.bufferOutput = false;
+        request.response.headers
+          ..set('content-type', 'text/plain')
+          ..chunkedTransferEncoding = true;
+        request.response.write('first-');
+        await request.response.flush();
+        await releaseSecond.future;
+        request.response.write('second');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/chunked'));
+        final response = await request.close();
+        final firstSeen = Completer<void>();
+        final buf = StringBuffer();
+        final done = response.listen((chunk) {
+          buf.write(utf8.decode(chunk));
+          if (!firstSeen.isCompleted) firstSeen.complete();
+        }).asFuture<void>();
+
+        await firstSeen.future;
+        await flushMacrotasks();
+        expect(platform.calls, isEmpty);
+
+        releaseSecond.complete();
+        await done;
+        await flushMacrotasks();
+        expect(buf.toString(), 'first-second');
+        client.close();
+      });
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.responseBody, 'first-second');
+      expect(platform.calls.single.statusCode, 200);
+    });
+
+    test('early cancel drops partial response body and omits transferSize',
+        () async {
+      await enableReplayPayloads();
+      final bodyText = 'x' * 500;
+      handler = (request) async {
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.contentLength = bodyText.length;
+        request.response.write(bodyText);
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/cancel'));
+        final response = await request.close();
+        final first = Completer<void>();
+        final sub = response.listen((_) {
+          if (!first.isCompleted) first.complete();
+        });
+        await first.future;
+        await sub.cancel();
+        await flushMacrotasks();
+        client.close(force: true);
+      });
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(platform.calls.single.transferSize, isNull);
+    });
+
+    test('mid-body stream error forwards error unchanged and omits body/size',
+        () async {
+      await enableReplayPayloads();
+      handler = (request) async {
+        final socket = await request.response.detachSocket(writeHeaders: false);
+        socket.write(
+          'HTTP/1.1 200 OK\r\n'
+          'Content-Type: text/plain\r\n'
+          'Content-Length: 100\r\n'
+          '\r\n'
+          'partial',
+        );
+        await socket.flush();
+        socket.destroy();
+      };
+
+      Object? caught;
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/err'));
+        final response = await request.close();
+        try {
+          await readBody(response);
+        } catch (e) {
+          caught = e;
+        }
+        client.close(force: true);
+      });
+      await flushMacrotasks();
+
+      expect(caught, isA<HttpException>());
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(platform.calls.single.transferSize, isNull);
+    });
+
+    test('unread eligible response stream emits nothing', () async {
+      await enableReplayPayloads();
+      handler = (request) async {
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.write('ignored');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/unread'));
+        await request.close();
+        await flushMacrotasks();
+        expect(platform.calls, isEmpty);
+        client.close(force: true);
+      });
+    });
+
+    test(
+        'transparently decompressed gzip captures full body past compressed Content-Length',
+        () async {
+      await enableReplayPayloads();
+      final payload =
+          '{"message":"${'decompress-me-' * 20}","token":"secret-val"}';
+      final compressed = gzip.encode(utf8.encode(payload));
+      expect(compressed.length, lessThan(payload.length));
+
+      handler = (request) async {
+        request.response.headers
+          ..set('content-type', 'application/json')
+          ..set('content-encoding', 'gzip');
+        request.response.contentLength = compressed.length;
+        request.response.add(compressed);
+        await request.response.close();
+      };
+
+      late HttpClientResponseCompressionState compressionState;
+      late int wireLength;
+      late String body;
+      await withHook(() async {
+        final client = HttpClient()..autoUncompress = true;
+        final request = await client.getUrl(url('/gzip-auto'));
+        final response = await request.close();
+        compressionState = response.compressionState;
+        wireLength = response.contentLength;
+        body = await readBody(response);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(
+        compressionState,
+        HttpClientResponseCompressionState.decompressed,
+      );
+      expect(wireLength, compressed.length);
+      expect(body, payload);
+      expect(platform.calls, hasLength(1));
+      expect(
+        platform.calls.single.responseBody,
+        '[SessionRecording] Response body redacted as might contain: secret',
+      );
+    });
+
+    test(
+        'undecoded compressed response (autoUncompress=false) is omitted in Step 1',
+        () async {
+      await enableReplayPayloads();
+      final compressed = gzip.encode(utf8.encode('{"hello":"compressed"}'));
+      handler = (request) async {
+        request.response.headers
+          ..set('content-type', 'application/json')
+          ..set('content-encoding', 'gzip');
+        request.response.contentLength = compressed.length;
+        request.response.add(compressed);
+        await request.response.close();
+      };
+
+      late HttpClientResponseCompressionState compressionState;
+      await withHook(() async {
+        final client = HttpClient()..autoUncompress = false;
+        final request = await client.getUrl(url('/gzip-raw'));
+        final response = await request.close();
+        compressionState = response.compressionState;
+        await response.drain<void>();
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(compressionState, HttpClientResponseCompressionState.compressed);
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.responseBody, isNull);
+    });
+
+    test(
+        'detachSocket finalizes incomplete and omits responseBody/transferSize',
+        () async {
+      await enableReplayPayloads();
+      handler = (request) async {
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.contentLength = 50;
+        request.response.write('x' * 50);
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/detach'));
+        final response = await request.close();
+        final socket = await response.detachSocket();
+        socket.destroy();
+        client.close(force: true);
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(platform.calls.single.transferSize, isNull);
+    });
+
+    test('enforces Steps 1-3 precedence and exact 1,000,000-byte boundary',
+        () async {
+      await enableReplayPayloads();
+      final exactBody = 'a' * maxNetworkBodyBytes;
+      final overBody = 'a' * (maxNetworkBodyBytes + 1);
+      handler = (request) async {
+        switch (request.uri.path) {
+          case '/img':
+            request.response.headers.set('content-type', 'image/png');
+            request.response.add([1, 2, 3]);
+          case '/grpc':
+            request.response.headers.set('content-type', 'application/grpc');
+            request.response.add([1, 2, 3]);
+          case '/sse':
+            request.response.headers.set('content-type', 'text/event-stream');
+            request.response.write('data: hi\n\n');
+          case '/exact':
+            request.response.headers.set('content-type', 'text/plain');
+            request.response.contentLength = exactBody.length;
+            request.response.write(exactBody);
+          case '/over':
+            request.response.headers.set('content-type', 'text/plain');
+            request.response.contentLength = overBody.length;
+            request.response.write(overBody);
+          default:
+            request.response.headers.set('content-type', 'text/plain');
+            request.response.write('ok');
+        }
+        await request.response.close();
+      };
+
+      final denyClient = _FakeClient(
+        (_) => Future<HttpClientRequest>.value(
+          _DenyHostRequest(Uri.parse('https://api.segment.io/v1/t')),
+        ),
+      );
+      await withHook(
+        () async {
+          await send((c) => c.getUrl(url('/img')));
+          await send((c) => c.getUrl(url('/grpc')));
+          await send((c) => c.getUrl(url('/sse')));
+          await send((c) => c.getUrl(url('/exact')));
+          await send((c) => c.getUrl(url('/over')));
+        },
+      );
+      await withHook(
+        () async {
+          final request = await HttpClient()
+              .postUrl(Uri.parse('https://api.segment.io/v1/t'));
+          request.headers.set('content-type', 'text/plain');
+          request.contentLength = maxNetworkBodyBytes + 1;
+          request.write('x');
+          final response = await request.close();
+          await readBody(response);
+        },
+        previous: _ClientOverrides(denyClient),
+      );
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(6));
+      expect(platform.calls[0].responseBody, isNull);
+      expect(platform.calls[1].responseBody, isNull);
+      expect(platform.calls[2].responseBody, isNull);
+      expect(platform.calls[3].responseBody?.length, maxNetworkBodyBytes);
+      expect(platform.calls[4].responseBody, bodyTooLargeMarker);
+      expect(platform.calls[5].requestBody, 'api.segment.io is in deny list');
+      expect(platform.calls[5].responseBody, 'api.segment.io is in deny list');
+    });
+
+    test(
+        'maskCapturedNetworkRequest runs on macrotask and replaces default scrubber',
+        () async {
+      var callbackCount = 0;
+      await enableReplayPayloads(
+        maskCapturedNetworkRequest: (req) {
+          callbackCount++;
+          if (req.url.endsWith('/drop')) return null;
+          req.responseBody = 'masked:${req.responseBody}';
+          return req;
+        },
+      );
+      handler = (request) async {
+        request.response.headers.set('content-type', 'application/json');
+        request.response.write('{"password":"keep"}');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req = await client.getUrl(url('/keep'));
+        final res = await req.close();
+        await readBody(res);
+        // Immediately at read-eof, callback must NOT have run yet.
+        expect(callbackCount, 0);
+        await Future<void>.microtask(() {});
+        expect(callbackCount, 0);
+        await flushMacrotasks();
+
+        final dropReq = await client.getUrl(url('/drop'));
+        final dropRes = await dropReq.close();
+        await readBody(dropRes);
+        await flushMacrotasks();
+        client.close();
+      });
+
+      expect(callbackCount, 2);
+      expect(platform.calls, hasLength(1));
+      expect(
+        platform.calls.single.responseBody,
+        'masked:{"password":"keep"}',
+      );
+    });
+
+    test(
+        'mid-stream stopSessionRecording drops entire record even after restart',
+        () async {
+      await enableReplayPayloads();
+      final releaseSecond = Completer<void>();
+      handler = (request) async {
+        request.response.bufferOutput = false;
+        request.response.headers
+          ..set('content-type', 'text/plain')
+          ..chunkedTransferEncoding = true;
+        request.response.write('chunk1');
+        await request.response.flush();
+        await releaseSecond.future;
+        request.response.write('chunk2');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/stop'));
+        final response = await request.close();
+        final first = Completer<void>();
+        final done = response.listen((_) {
+          if (!first.isCompleted) first.complete();
+        }).asFuture<void>();
+
+        await first.future;
+        await Posthog().stopSessionRecording();
+        await Posthog().startSessionRecording();
+        PostHogNetworkCaptureState.instance.applyNativeState(
+          isActive: true,
+          explicitlyStopped: false,
+          optedOut: false,
+          replayActivationGeneration: 2,
+          stopGeneration: 1,
+          lifecycleGeneration: 1,
+          remoteNetworkTiming: true,
+          remoteNetworkHeaders: true,
+          remoteNetworkBodies: true,
+        );
+        releaseSecond.complete();
+        await done;
+        await flushMacrotasks();
+        client.close();
+      });
+
+      expect(platform.calls, isEmpty);
+    });
+
+    test(
+        'remoteNetworkBodies=false omits body while keeping timing and headers',
+        () async {
+      await enableReplayPayloads(remoteBodies: false);
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.headers.set('content-type', 'application/json');
+        request.response.write('{"secret":"nope"}');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req = await client.postUrl(url('/no-body'));
+        req.headers.set('content-type', 'application/json');
+        req.write('{"req":"nope"}');
+        final res = await req.close();
+        await readBody(res);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.requestBody, isNull);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(
+        platform.calls.single.responseHeaders?['content-type'],
+        'application/json',
+      );
+    });
+
+    test('skips WebSocket upgrade and own-ingestion URLs', () async {
+      await enableReplayPayloads(
+          host: 'http://${server.address.host}:${server.port}');
+      handler = (request) async {
+        request.response.statusCode = 200;
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final wsReq = await client.getUrl(url('/ws'));
+        wsReq.headers.set('Upgrade', 'websocket');
+        final wsRes = await wsReq.close();
+        await readBody(wsRes);
+
+        final ownReq = await client.postUrl(url('/batch/'));
+        final ownRes = await ownReq.close();
+        await readBody(ownRes);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, isEmpty);
+    });
+  });
+}
+
+class _MemoryHttpHeaders implements HttpHeaders {
+  final Map<String, List<String>> _map = {};
+
+  @override
+  void add(String name, Object value, {bool preserveHeaderCase = false}) {
+    _map.putIfAbsent(name.toLowerCase(), () => []).add(value.toString());
+  }
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    _map[name.toLowerCase()] = [value.toString()];
+  }
+
+  @override
+  void forEach(void Function(String name, List<String> values) action) {
+    _map.forEach(action);
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _DenyHostRequest implements HttpClientRequest {
+  _DenyHostRequest(this.uri);
+
+  @override
+  final Uri uri;
+  @override
+  String get method => 'POST';
+  @override
+  int contentLength = -1;
+  @override
+  Encoding encoding = utf8;
+  @override
+  final HttpHeaders headers = _MemoryHttpHeaders();
+
+  @override
+  void write(Object? object) {}
+
+  @override
+  Future<HttpClientResponse> close() async => _DenyHostResponse();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _DenyHostResponse extends Stream<List<int>>
+    implements HttpClientResponse {
+  @override
+  int get statusCode => 200;
+  @override
+  int get contentLength => 2;
+  @override
+  HttpClientResponseCompressionState get compressionState =>
+      HttpClientResponseCompressionState.notCompressed;
+  @override
+  final HttpHeaders headers = _MemoryHttpHeaders()
+    ..set('content-type', 'text/plain');
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) =>
+      Stream<List<int>>.value(utf8.encode('ok')).listen(
+        onData,
+        onError: onError,
+        onDone: onDone,
+        cancelOnError: cancelOnError,
+      );
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

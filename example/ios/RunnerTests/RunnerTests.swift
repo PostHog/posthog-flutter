@@ -1,5 +1,5 @@
 import Flutter
-import PostHog
+@_spi(PostHogInternal) import PostHog
 @testable import posthog_flutter
 import UIKit
 import XCTest
@@ -260,6 +260,183 @@ class RunnerTests: XCTestCase {
         XCTAssertFalse(PosthogFlutterPlugin().networkCaptureGate())
     }
 
+    func testSendNetworkEventAttachesHeadersAndBodiesAndOmitsEmptyOrAbsentValues() throws {
+        let capture = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
+        var withPayloads = networkArguments()
+        withPayloads["requestHeaders"] = ["content-type": "application/json", "ignored-non-string": 42]
+        withPayloads["responseHeaders"] = ["x-trace-id": "abc"]
+        withPayloads["requestBody"] = #"{"ok":true}"#
+        withPayloads["responseBody"] = ""
+        let (plugin1, reply1) = sendNetworkEvent(withPayloads, gateOpen: true)
+        plugin1.drainDispatchQueueForTesting()
+
+        XCTAssertNil(reply1)
+        let req1 = try XCTUnwrap(capturedNetworkRequest(from: capture.events.last))
+        XCTAssertEqual(req1["requestHeaders"] as? [String: String], ["content-type": "application/json"])
+        XCTAssertEqual(req1["responseHeaders"] as? [String: String], ["x-trace-id": "abc"])
+        XCTAssertEqual(req1["requestBody"] as? String, #"{"ok":true}"#)
+        XCTAssertEqual(req1["responseBody"] as? String, "")
+
+        var withoutPayloads = networkArguments()
+        withoutPayloads["requestHeaders"] = [String: Any]()
+        withoutPayloads["responseHeaders"] = ["non-string": 123]
+        withoutPayloads["requestBody"] = NSNull()
+        let (plugin2, reply2) = sendNetworkEvent(withoutPayloads, gateOpen: true)
+        plugin2.drainDispatchQueueForTesting()
+
+        XCTAssertNil(reply2)
+        let req2 = try XCTUnwrap(capturedNetworkRequest(from: capture.events.last))
+        XCTAssertNil(req2["requestHeaders"])
+        XCTAssertNil(req2["responseHeaders"])
+        XCTAssertNil(req2["requestBody"])
+        XCTAssertNil(req2["responseBody"])
+    }
+
+    func testSendNetworkEventParsesMirrorStateAndGenerationsForWrapperCapturer() throws {
+        struct RecordedCall {
+            let request: [String: Any]
+            let timestamp: Date
+            let mirrorState: PostHogWrapperNetworkStartMirrorState
+            let replayActivationGeneration: Int?
+            let stopGeneration: Int?
+            let lifecycleGeneration: Int?
+        }
+
+        let cases: [(raw: Any?, expected: PostHogWrapperNetworkStartMirrorState)] = [
+            (nil, .unknown),
+            ("unknown", .unknown),
+            ("unexpected", .unknown),
+            ("knownInactive", .knownInactive),
+            ("known-inactive", .knownInactive),
+            ("active", .active),
+        ]
+
+        for testCase in cases {
+            var recorded: RecordedCall?
+            let plugin = PosthogFlutterPlugin()
+            plugin.wrapperNetworkRecordCapturer = { request, timestamp, mirrorState, actGen, stopGen, lifecycleGen in
+                recorded = RecordedCall(
+                    request: request,
+                    timestamp: timestamp,
+                    mirrorState: mirrorState,
+                    replayActivationGeneration: actGen,
+                    stopGeneration: stopGen,
+                    lifecycleGeneration: lifecycleGen
+                )
+                return true
+            }
+
+            var arguments = networkArguments()
+            if let raw = testCase.raw {
+                arguments["startMirrorState"] = raw
+            }
+            arguments["replayActivationGeneration"] = 4
+            arguments["stopGeneration"] = 2
+            arguments["lifecycleGeneration"] = 7
+            arguments["requestHeaders"] = ["x-test": "1"]
+            arguments["responseBody"] = "ok"
+
+            var reply: Any?
+            plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: arguments)) { value in
+                reply = value
+            }
+            plugin.drainDispatchQueueForTesting()
+
+            XCTAssertNil(reply)
+            let call = try XCTUnwrap(recorded)
+            XCTAssertEqual(call.mirrorState, testCase.expected)
+            XCTAssertEqual(call.replayActivationGeneration, 4)
+            XCTAssertEqual(call.stopGeneration, 2)
+            XCTAssertEqual(call.lifecycleGeneration, 7)
+            XCTAssertEqual(call.timestamp, Date(timeIntervalSince1970: 1_700_000_000))
+            XCTAssertEqual(call.request["requestHeaders"] as? [String: String], ["x-test": "1"])
+            XCTAssertEqual(call.request["responseBody"] as? String, "ok")
+        }
+    }
+
+    func testGetSessionReplayStateIncludesNetworkCaptureStateAndOptedOut() {
+        _ = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
+        let plugin = PosthogFlutterPlugin()
+        plugin.sessionReplayNetworkCaptureStateProvider = {
+            PostHogSessionReplayNetworkCaptureState(
+                replayActive: true,
+                explicitlyStopped: true,
+                replayActivationGeneration: 3,
+                stopGeneration: 2,
+                lifecycleGeneration: 5,
+                remoteNetworkTimingEnabled: true,
+                remoteRecordHeaders: true,
+                remoteRecordBody: false
+            )
+        }
+
+        var state: [String: Any] = [:]
+        plugin.handle(FlutterMethodCall(methodName: "getSessionReplayState", arguments: nil)) { value in
+            state = value as? [String: Any] ?? [:]
+        }
+
+        XCTAssertEqual(state["isActive"] as? Bool, true)
+        XCTAssertEqual(state["remoteNetworkTiming"] as? Bool, true)
+        XCTAssertEqual(state["remoteNetworkHeaders"] as? Bool, true)
+        XCTAssertEqual(state["remoteNetworkBodies"] as? Bool, false)
+        XCTAssertEqual(state["explicitlyStopped"] as? Bool, true)
+        XCTAssertEqual(state["replayActivationGeneration"] as? Int, 3)
+        XCTAssertEqual(state["stopGeneration"] as? Int, 2)
+        XCTAssertEqual(state["lifecycleGeneration"] as? Int, 5)
+        XCTAssertEqual(state["optedOut"] as? Bool, false)
+
+        plugin.handle(FlutterMethodCall(methodName: "disable", arguments: nil)) { _ in }
+        plugin.handle(FlutterMethodCall(methodName: "getSessionReplayState", arguments: nil)) { value in
+            state = value as? [String: Any] ?? [:]
+        }
+        XCTAssertEqual(state["optedOut"] as? Bool, true)
+
+        plugin.handle(FlutterMethodCall(methodName: "enable", arguments: nil)) { _ in }
+        plugin.handle(FlutterMethodCall(methodName: "getSessionReplayState", arguments: nil)) { value in
+            state = value as? [String: Any] ?? [:]
+        }
+        XCTAssertEqual(state["optedOut"] as? Bool, false)
+    }
+
+    func testCaptureWrapperReplayNetworkRecordDropsWhenNotSetUpOrReplayInactive() {
+        let request: [String: Any] = [
+            "name": "https://x.test/a",
+            "method": "GET",
+            "timestamp": Int64(1_700_000_000_000),
+            "duration": Int64(100),
+            "initiatorType": "fetch",
+            "entryType": "resource",
+        ]
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+
+        PostHogSDK.shared.close()
+        XCTAssertFalse(
+            PostHogSDK.shared.captureWrapperReplayNetworkRecord(
+                request,
+                timestamp: date,
+                startMirrorState: .unknown
+            )
+        )
+
+        let capture = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+        XCTAssertFalse(
+            PostHogSDK.shared.captureWrapperReplayNetworkRecord(
+                request,
+                timestamp: date,
+                startMirrorState: .active,
+                startReplayActivationGeneration: 1,
+                startStopGeneration: 0,
+                startLifecycleGeneration: 1
+            )
+        )
+        XCTAssertTrue(capture.events.isEmpty)
+    }
+
     func testGetTracingIdsReportsOptedOutBeforeSetupAndAfterClose() {
         PostHogSDK.shared.close()
         let plugin = PosthogFlutterPlugin()
@@ -325,6 +502,13 @@ class RunnerTests: XCTestCase {
             "durationMs": 250,
             "transferSize": 512,
         ]
+    }
+
+    private func capturedNetworkRequest(from event: PostHogEvent?) -> [String: Any]? {
+        let snapshots = event?.properties["$snapshot_data"] as? [[String: Any]]
+        let data = snapshots?.first?["data"] as? [String: Any]
+        let payload = data?["payload"] as? [String: Any]
+        return (payload?["requests"] as? [[String: Any]])?.first
     }
 
     private func sendNetworkEvent(_ arguments: Any?, gateOpen: Bool) -> (PosthogFlutterPlugin, Any?) {

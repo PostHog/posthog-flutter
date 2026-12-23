@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 
 /// Records this [Dio]'s requests into PostHog session replay.
 extension PostHogDio on Dio {
@@ -16,8 +18,10 @@ extension PostHogDio on Dio {
   /// `BrowserHttpClientAdapter` throws, and replacing it stops the recording.
   /// Calling it again does nothing.
   ///
-  /// The recorded duration ends when the response headers arrive. URLs are
-  /// recorded with their query strings, without credentials and fragments.
+  /// The recorded duration ends when the response headers arrive, or when the
+  /// response body finishes, closes, cancels, or fails if response body capture
+  /// is active for an eligible response. URLs are recorded with their query
+  /// strings, without credentials and fragments.
   ///
   /// Android and iOS only. On other platforms nothing is recorded, but the
   /// adapter is still wrapped. Session replay and the "Capture network requests"
@@ -47,14 +51,31 @@ class _PostHogAdapter implements HttpClientAdapter {
       options,
       await Posthog().getTracingHeaders(options.uri),
     );
-    final pending = _PendingRecord(options);
+    final reqHeaders = _safeNormalizeHeaders(requestOptions.headers);
+    final session = PostHogNetworkCaptureSession.start(
+      url: options.uri,
+      method: options.method,
+      requestHeaders: reqHeaders,
+    );
+    final reqBody = session.shouldCaptureBodies
+        ? _captureRequestBody(session, options, requestOptions, reqHeaders)
+        : null;
+    final pending = _PendingRecord(
+      sentLength: parseContentLengthValues(
+        headerValues(reqHeaders, Headers.contentLengthHeader),
+      ),
+      method: options.method,
+      requestHeaders: reqHeaders,
+      requestBody: reqBody,
+      session: session,
+    );
     _recordOnCancel(cancelFuture, pending);
     final ResponseBody response;
     try {
       response =
           await _inner.fetch(requestOptions, requestStream, cancelFuture);
     } catch (error, stackTrace) {
-      pending.record(null);
+      pending.recordError();
       final restored = _restoreRequestOptions(error, requestOptions, options);
       if (!identical(restored, error)) {
         Error.throwWithStackTrace(restored, stackTrace);
@@ -73,8 +94,61 @@ class _PostHogAdapter implements HttpClientAdapter {
         ),
       );
     }
-    pending.record(response);
+    pending.recordResponse(response);
     return response;
+  }
+
+  static Map<String, List<String>> _safeNormalizeHeaders(
+    Map<String, Object?> headers,
+  ) {
+    try {
+      return normalizeObjectHeaders(headers);
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static CapturedBodyPayload? _captureRequestBody(
+    PostHogNetworkCaptureSession session,
+    RequestOptions options,
+    RequestOptions requestOptions,
+    Map<String, List<String>> requestHeaders,
+  ) {
+    try {
+      final data = options.data;
+      if (data == null) return null;
+      if (data is Stream<Object?>) {
+        return session.captureInMemoryRequestBody(
+          data: null,
+          requestHeaders: requestHeaders,
+          isStreamed: true,
+        );
+      }
+      if (data is FormData) {
+        if (data.files.isNotEmpty) {
+          return session.captureInMemoryRequestBody(
+            data: null,
+            requestHeaders: requestHeaders,
+            isStreamed: true,
+          );
+        }
+        final encoded = data.fields.map((e) => '${e.key}=${e.value}').join('&');
+        return session.captureInMemoryRequestBody(
+          data: encoded,
+          requestHeaders: requestHeaders,
+          declaredContentLength:
+              _length(requestOptions.headers[Headers.contentLengthHeader]),
+        );
+      }
+      return session.captureInMemoryRequestBody(
+        data: data,
+        requestHeaders: requestHeaders,
+        declaredContentLength:
+            _length(requestOptions.headers[Headers.contentLengthHeader]),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   // Inner adapters attach the options they received to DioExceptions; swap back
@@ -115,13 +189,13 @@ class _PostHogAdapter implements HttpClientAdapter {
 
   // On Dio 5.2.0 the inner fetch can stay pending after a cancel. The listener
   // stays on the CancelToken, which can outlive many requests, so it holds
-  // only the pending record, which drops the request once recorded.
+  // only the pending record, which drops request references once recorded.
   static void _recordOnCancel(
     Future<void>? cancelFuture,
     _PendingRecord pending,
   ) {
     cancelFuture?.then(
-      (_) => pending.record(null),
+      (_) => pending.recordCancel(),
       onError: (Object _) {},
     );
   }
@@ -131,52 +205,157 @@ class _PostHogAdapter implements HttpClientAdapter {
 }
 
 class _PendingRecord {
-  _PendingRecord(RequestOptions options) : _options = options;
+  _PendingRecord({
+    required int? sentLength,
+    required String method,
+    required Map<String, List<String>> requestHeaders,
+    required CapturedBodyPayload? requestBody,
+    required PostHogNetworkCaptureSession session,
+  })  : _sentLength = sentLength,
+        _method = method,
+        _requestHeaders = requestHeaders,
+        _requestBody = requestBody,
+        _session = session;
 
-  RequestOptions? _options;
-  final DateTime _startTime = DateTime.now();
-  final Stopwatch _stopwatch = Stopwatch()..start();
+  final int? _sentLength;
+  final String _method;
+  Map<String, List<String>>? _requestHeaders;
+  CapturedBodyPayload? _requestBody;
+  final PostHogNetworkCaptureSession _session;
+  bool _done = false;
+  bool _awaitingStream = false;
 
-  void record(ResponseBody? response) {
-    final options = _options;
-    if (options == null) return;
-    _options = null;
-    final duration = _stopwatch.elapsed;
+  void recordCancel() {
+    if (_done || _awaitingStream) return;
+    _done = true;
+    _finish(
+      statusCode: null,
+      transferSize: _sentLength,
+    );
+  }
+
+  void recordError() {
+    if (_done) return;
+    _done = true;
+    _finish(
+      statusCode: null,
+      transferSize: _sentLength,
+    );
+  }
+
+  void recordResponse(ResponseBody response) {
+    if (_done) return;
     // Recording must never fail or delay the request.
     try {
-      Posthog().captureNetworkRequest(
-        url: options.uri.removeFragment(),
-        method: options.method,
-        statusCode: response?.statusCode,
-        startTime: _startTime,
-        duration: duration,
-        transferSize: _transferSize(options, response),
+      final responseHeaders = _session.shouldCaptureHeaders
+          ? _copyHeaders(response.headers)
+          : response.headers;
+      final receivedLength = _receivedLength(_method, response);
+      final transferSize = _combineLengths(_sentLength, receivedLength);
+
+      if (_session.shouldCaptureBodies) {
+        final eligibility = _session.evaluateResponseBody(
+          statusCode: response.statusCode,
+          responseHeaders: responseHeaders,
+          declaredContentLength: receivedLength,
+          allowGzipResponse: true,
+        );
+        switch (eligibility.kind) {
+          case BodyEligibilityKind.omit:
+            _done = true;
+            _finish(
+              statusCode: response.statusCode,
+              transferSize: transferSize,
+              responseHeaders: responseHeaders,
+            );
+          case BodyEligibilityKind.placeholder:
+            _done = true;
+            _finish(
+              statusCode: response.statusCode,
+              transferSize: transferSize,
+              responseHeaders: responseHeaders,
+              responseBody:
+                  CapturedBodyPayload.placeholder(eligibility.placeholder!),
+            );
+          case BodyEligibilityKind.capture:
+            _awaitingStream = true;
+            final collector = BoundedByteCollector();
+            final statusCode = response.statusCode;
+            response.stream = teeNetworkUint8ListStream(
+              response.stream,
+              collector: collector,
+              isCopyAllowed: _session.isBodyCopyStillAllowed,
+              onDone: (completed) {
+                if (_done) return;
+                _done = true;
+                _finish(
+                  statusCode: statusCode,
+                  transferSize: completed ? transferSize : null,
+                  responseHeaders: responseHeaders,
+                  responseBody: completed && _session.isBodyCopyStillAllowed()
+                      ? collector.toPayload(charset: eligibility.charset)
+                      : null,
+                );
+              },
+            );
+        }
+        return;
+      }
+
+      _done = true;
+      _finish(
+        statusCode: response.statusCode,
+        transferSize: transferSize,
+        responseHeaders: responseHeaders,
+      );
+    } catch (_) {
+      _done = true;
+      _requestHeaders = null;
+      _requestBody = null;
+    }
+  }
+
+  void _finish({
+    required int? statusCode,
+    required int? transferSize,
+    Map<String, List<String>>? responseHeaders,
+    CapturedBodyPayload? responseBody,
+  }) {
+    final requestHeaders = _requestHeaders;
+    final requestBody = _requestBody;
+    _requestHeaders = null;
+    _requestBody = null;
+    try {
+      _session.finish(
+        statusCode: statusCode,
+        transferSize: transferSize,
+        requestHeaders: requestHeaders,
+        responseHeaders: responseHeaders,
+        requestBody: requestBody,
+        responseBody: responseBody,
       );
     } catch (_) {}
   }
 }
 
-int? _transferSize(RequestOptions options, ResponseBody? response) {
-  final sent = _length(options.headers[Headers.contentLengthHeader]);
-  final received = response == null ? null : _receivedLength(options, response);
+Map<String, List<String>> _copyHeaders(Map<String, List<String>> headers) => {
+      for (final entry in headers.entries)
+        entry.key: List<String>.of(entry.value),
+    };
+
+int? _combineLengths(int? sent, int? received) {
   if (sent == null && received == null) return null;
   return (sent ?? 0) + (received ?? 0);
 }
 
-int? _receivedLength(RequestOptions options, ResponseBody response) {
+int? _receivedLength(String method, ResponseBody response) {
   // A HEAD or 304 response can carry the length of a body it doesn't send.
-  if (options.method.toUpperCase() == 'HEAD' || response.statusCode == 304) {
+  if (method.toUpperCase() == 'HEAD' || response.statusCode == 304) {
     return 0;
   }
-  final values = [
-    for (final entry in response.headers.entries)
-      if (entry.key.toLowerCase() == Headers.contentLengthHeader)
-        ...entry.value,
-  ];
-  if (values.isEmpty) return null;
-  final length = _length(values.first);
-  if (values.any((value) => _length(value) != length)) return null;
-  return length;
+  return parseContentLengthValues(
+    headerValues(response.headers, Headers.contentLengthHeader),
+  );
 }
 
 int? _length(Object? value) {
