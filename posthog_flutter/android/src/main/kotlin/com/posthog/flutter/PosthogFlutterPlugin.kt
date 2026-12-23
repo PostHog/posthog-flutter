@@ -670,14 +670,11 @@ class PosthogFlutterPlugin :
         val config = buildPostHogConfig(posthogConfig) ?: return
         config.apply {
             posthogConfig.getIfNotNull<Map<String, Any>>("sessionReplayConfig") { replayConfig ->
-                if (sessionReplay) {
-                    val captureNativeScreens =
-                        replayConfig["captureNativeScreens"] as? Boolean ?: false
-                    if (captureNativeScreens) {
-                        mainHandler.post { startOcclusionDetector() }
-                    } else {
-                        mainHandler.post { disableOcclusionDetector() }
-                    }
+                // Ignores sessionReplay: startSessionRecording() can turn replay on later.
+                val captureNativeScreens =
+                    replayConfig["captureNativeScreens"] as? Boolean ?: false
+                if (captureNativeScreens) {
+                    mainHandler.post { startOcclusionDetector() }
                 } else {
                     mainHandler.post { disableOcclusionDetector() }
                 }
@@ -967,7 +964,9 @@ class PosthogFlutterPlugin :
     // stacking captures and mistaking in-flight for a delivery gap.
     private var bridgeCaptureInFlight = false
 
-    private var occlusionDetectorRunning = false
+    @VisibleForTesting
+    internal var occlusionDetectorRunning = false
+        private set
 
     private var lifecycleCallbacksRegistered = false
 
