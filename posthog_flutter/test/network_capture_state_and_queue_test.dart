@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +8,8 @@ import 'package:posthog_flutter/src/posthog.dart';
 import 'package:posthog_flutter/src/posthog_config.dart';
 import 'package:posthog_flutter/src/posthog_flutter_io.dart';
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+import 'package:posthog_flutter/src/replay/network_body_worker_stub.dart'
+    if (dart.library.io) 'package:posthog_flutter/src/replay/network_body_worker_io.dart';
 import 'package:posthog_flutter/src/replay/network_capture_queue.dart';
 import 'package:posthog_flutter/src/replay/network_capture_session.dart';
 import 'package:posthog_flutter/src/replay/network_capture_state.dart';
@@ -503,6 +507,114 @@ void main() {
       await drainQueue(queue);
       expect(emitted, hasLength(16));
       expect(emitted.last, 'https://example.com/blob/15');
+    });
+
+    test(
+        'logs overflow drop at most once per session without record contents and resets on clear/resetCallbackErrorLog',
+        () async {
+      final logs = <String>[];
+      final config = makeConfig();
+      final snapshot = state.snapshotAtStart();
+      final oneMb = Uint8List(1000000)..fillRange(0, 1000000, 0x61);
+
+      await runZoned(
+        () async {
+          for (var i = 0; i < 32; i++) {
+            expect(
+              queue.enqueue(
+                makeItem(
+                  url: 'https://example.com/fill/$i',
+                  snapshot: snapshot,
+                  configProvider: () => config,
+                  emitter: (_, __) {},
+                ),
+              ),
+              isTrue,
+            );
+          }
+
+          // Multiple overflows must emit at most one log line and never leak
+          // record contents.
+          expect(
+            queue.enqueue(
+              makeItem(
+                url: 'https://example.com/secret-overflow-1',
+                snapshot: snapshot,
+                configProvider: () => config,
+                responseBody:
+                    const CapturedBodyPayload.text('secret-overflow-body-1'),
+                emitter: (_, __) {},
+              ),
+            ),
+            isFalse,
+          );
+          expect(
+            queue.enqueue(
+              makeItem(
+                url: 'https://example.com/secret-overflow-2',
+                snapshot: snapshot,
+                configProvider: () => config,
+                responseBody:
+                    const CapturedBodyPayload.text('secret-overflow-body-2'),
+                emitter: (_, __) {},
+              ),
+            ),
+            isFalse,
+          );
+          expect(logs, hasLength(1));
+          expect(
+            logs.single,
+            '[PostHog] Network capture queue full; dropping captured network request.',
+          );
+          expect(logs.single, isNot(contains('secret-overflow')));
+
+          queue.resetCallbackErrorLog();
+          expect(
+            queue.enqueue(
+              makeItem(
+                url: 'https://example.com/secret-overflow-3',
+                snapshot: snapshot,
+                configProvider: () => config,
+                emitter: (_, __) {},
+              ),
+            ),
+            isFalse,
+          );
+          expect(logs, hasLength(2));
+
+          queue.clear();
+          for (var i = 0; i < 16; i++) {
+            expect(
+              queue.enqueue(
+                makeItem(
+                  url: 'https://example.com/byte-fill/$i',
+                  snapshot: snapshot,
+                  configProvider: () => config,
+                  responseBody: CapturedBodyPayload.bytes(oneMb),
+                  emitter: (_, __) {},
+                ),
+              ),
+              isTrue,
+            );
+          }
+          expect(
+            queue.enqueue(
+              makeItem(
+                url: 'https://example.com/secret-byte-overflow',
+                snapshot: snapshot,
+                configProvider: () => config,
+                responseBody: CapturedBodyPayload.bytes(oneMb),
+                emitter: (_, __) {},
+              ),
+            ),
+            isFalse,
+          );
+          expect(logs, hasLength(3));
+        },
+        zoneSpecification: ZoneSpecification(
+          print: (_, __, ___, line) => logs.add(line),
+        ),
+      );
     });
 
     test(
@@ -1032,7 +1144,796 @@ void main() {
       expect(rawBytesPayload?.bytes, Uint8List.fromList([65, 66, 67]));
       expect(rawBytesPayload?.text, isNull);
     });
+
+    test(
+        'offloads >= 16 KB Uint8List decode and default scrub, preserves placeholders, and keeps FIFO order',
+        () async {
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      final config = makeConfig();
+      final snapshot = state.snapshotAtStart();
+      final padding = 'x' * defaultWorkerOffloadThresholdBytes;
+
+      final keywordBody = Uint8List.fromList(
+        utf8.encode('{"pad":"$padding","password":"secret"}'),
+      );
+      final cardBody = Uint8List.fromList(
+        utf8.encode('{"pad":"$padding","card":"4111-1111-1111-1111"}'),
+      );
+      final ssnBody = Uint8List.fromList(
+        utf8.encode('{"pad":"$padding","ssn":"123-45-6789"}'),
+      );
+      final badControlBody = Uint8List(defaultWorkerOffloadThresholdBytes)
+        ..fillRange(0, defaultWorkerOffloadThresholdBytes, 0x61)
+        ..[10] = 0x00;
+
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/1-keyword',
+          snapshot: snapshot,
+          configProvider: () => config,
+          requestBody:
+              const CapturedBodyPayload.placeholder(bodyTooLargeMarker),
+          responseBody: CapturedBodyPayload.bytes(keywordBody),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/2-small',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: const CapturedBodyPayload.text('{"ok":true}'),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/3-card',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: CapturedBodyPayload.bytes(cardBody),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/4-ssn',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: CapturedBodyPayload.bytes(ssnBody),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/5-control',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: CapturedBodyPayload.bytes(badControlBody),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+
+      await drainQueue(queue);
+
+      expect(emitted.map((r) => r.url).toList(), [
+        'https://example.com/1-keyword',
+        'https://example.com/2-small',
+        'https://example.com/3-card',
+        'https://example.com/4-ssn',
+        'https://example.com/5-control',
+      ]);
+      expect(emitted[0].requestBody, bodyTooLargeMarker);
+      expect(
+        emitted[0].responseBody,
+        '[SessionRecording] Response body redacted as might contain: password',
+      );
+      expect(emitted[1].responseBody, '{"ok":true}');
+      expect(
+        emitted[2].responseBody,
+        '[SessionRecording] Response body redacted',
+      );
+      expect(
+        emitted[3].responseBody,
+        '[SessionRecording] Response body redacted',
+      );
+      expect(emitted[4].responseBody, isNull);
+    });
+
+    test(
+        'offloads >= 16 KB body with maskCapturedNetworkRequest without default scrubbing',
+        () async {
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      String? seenBody;
+      final padding = 'z' * defaultWorkerOffloadThresholdBytes;
+      final rawJson = '{"pad":"$padding","password":"secret"}';
+      final config = makeConfig(
+        maskCallback: (request) {
+          seenBody = request.responseBody;
+          request.responseBody = '{"masked":true}';
+          return request;
+        },
+      );
+      final snapshot = state.snapshotAtStart();
+
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/large-callback',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: CapturedBodyPayload.bytes(
+            Uint8List.fromList(utf8.encode(rawJson)),
+          ),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+
+      await drainQueue(queue);
+
+      expect(seenBody, rawJson);
+      expect(emitted, hasLength(1));
+      expect(emitted.single.responseBody, '{"masked":true}');
+    });
+
+    test('counts in-flight offloaded item toward 32-record and 16 MB caps',
+        () async {
+      final fakeWorker = _FakeNetworkBodyWorker();
+      final testQueue = PostHogNetworkCaptureQueue(
+        state: state,
+        bodyWorker: fakeWorker,
+      );
+      addTearDown(testQueue.clear);
+
+      final config = makeConfig();
+      final snapshot = state.snapshotAtStart();
+      final oneMb = Uint8List(1000000)..fillRange(0, 1000000, 0x61);
+
+      // Part 1: 32-record cap while item 0 is awaiting worker.
+      expect(
+        testQueue.enqueue(
+          makeItem(
+            url: 'https://example.com/cap-0',
+            snapshot: snapshot,
+            configProvider: () => config,
+            responseBody: CapturedBodyPayload.bytes(oneMb),
+            emitter: (_, __) {},
+          ),
+        ),
+        isTrue,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(fakeWorker.requests, hasLength(1));
+      expect(testQueue.pendingRecordCount, 1);
+      expect(testQueue.pendingBodyBytes, 1000000);
+
+      for (var i = 1; i < 16; i++) {
+        expect(
+          testQueue.enqueue(
+            makeItem(
+              url: 'https://example.com/cap-byte-$i',
+              snapshot: snapshot,
+              configProvider: () => config,
+              responseBody: CapturedBodyPayload.bytes(oneMb),
+              emitter: (_, __) {},
+            ),
+          ),
+          isTrue,
+        );
+      }
+      expect(testQueue.pendingBodyBytes, 16000000);
+      expect(
+        testQueue.enqueue(
+          makeItem(
+            url: 'https://example.com/cap-byte-overflow',
+            snapshot: snapshot,
+            configProvider: () => config,
+            responseBody: CapturedBodyPayload.bytes(oneMb),
+            emitter: (_, __) {},
+          ),
+        ),
+        isFalse,
+      );
+
+      // Fill remaining 16 record slots with empty-body items.
+      for (var i = 16; i < 32; i++) {
+        expect(
+          testQueue.enqueue(
+            makeItem(
+              url: 'https://example.com/cap-rec-$i',
+              snapshot: snapshot,
+              configProvider: () => config,
+              emitter: (_, __) {},
+            ),
+          ),
+          isTrue,
+        );
+      }
+      expect(testQueue.pendingRecordCount, 32);
+      expect(
+        testQueue.enqueue(
+          makeItem(
+            url: 'https://example.com/cap-rec-overflow',
+            snapshot: snapshot,
+            configProvider: () => config,
+            emitter: (_, __) {},
+          ),
+        ),
+        isFalse,
+      );
+
+      testQueue.clear();
+      expect(testQueue.pendingRecordCount, 0);
+      expect(testQueue.pendingBodyBytes, 0);
+      expect(fakeWorker.disposeCalls, 1);
+    });
+
+    test(
+        're-checks lifecycle, consent, remote body flag, and callback changes after worker returns',
+        () async {
+      final largeBytes = Uint8List.fromList(
+        utf8.encode(
+            '{"pad":"${'a' * defaultWorkerOffloadThresholdBytes}","password":"secret"}'),
+      );
+
+      Future<
+          ({
+            List<PostHogCapturedNetworkRequest> emitted,
+            int callbackCalls,
+            String? seenInCallback,
+          })> runCase({
+        required bool initialCallback,
+        required void Function(PostHogConfig config) mutateMidFlight,
+        bool workerScrubbedResult = true,
+        String? workerResponseText,
+      }) async {
+        state.resetForTesting();
+        activateMirror(state);
+        final fakeWorker = _FakeNetworkBodyWorker();
+        final testQueue = PostHogNetworkCaptureQueue(
+          state: state,
+          bodyWorker: fakeWorker,
+        );
+        final emitted = <PostHogCapturedNetworkRequest>[];
+        var callbackCalls = 0;
+        String? seenInCallback;
+        final config = makeConfig(
+          maskCallback: initialCallback
+              ? (req) {
+                  callbackCalls++;
+                  seenInCallback = req.responseBody;
+                  return req;
+                }
+              : null,
+        );
+        final snapshot = state.snapshotAtStart();
+
+        testQueue.enqueue(
+          makeItem(
+            url: 'https://example.com/midflight',
+            snapshot: snapshot,
+            configProvider: () => config,
+            responseBody: CapturedBodyPayload.bytes(largeBytes),
+            emitter: (r, _) => emitted.add(r),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(fakeWorker.requests, hasLength(1));
+
+        mutateMidFlight(config);
+        fakeWorker.requests.single.completer.complete((
+          requestText: null,
+          requestIsPlaceholder: false,
+          responseText: workerResponseText ??
+              (workerScrubbedResult
+                  ? '[SessionRecording] Response body redacted as might contain: password'
+                  : utf8.decode(largeBytes)),
+          responseIsPlaceholder: false,
+          scrubbed: workerScrubbedResult,
+        ));
+        await drainQueue(testQueue);
+        testQueue.clear();
+        return (
+          emitted: emitted,
+          callbackCalls: callbackCalls,
+          seenInCallback: seenInCallback,
+        );
+      }
+
+      // stopSessionRecording() while worker in flight.
+      final stopRes = await runCase(
+        initialCallback: true,
+        workerScrubbedResult: false,
+        mutateMidFlight: (_) => state.onManagedStopSessionRecording(),
+      );
+      expect(stopRes.callbackCalls, 0);
+      expect(stopRes.emitted, isEmpty);
+
+      // optOut() while worker in flight.
+      final optOutRes = await runCase(
+        initialCallback: true,
+        workerScrubbedResult: false,
+        mutateMidFlight: (_) => state.onOptOut(),
+      );
+      expect(optOutRes.callbackCalls, 0);
+      expect(optOutRes.emitted, isEmpty);
+
+      // reset() while worker in flight.
+      final resetRes = await runCase(
+        initialCallback: true,
+        workerScrubbedResult: false,
+        mutateMidFlight: (_) => state.onReset(),
+      );
+      expect(resetRes.callbackCalls, 0);
+      expect(resetRes.emitted, isEmpty);
+
+      // remoteNetworkBodies = false while worker in flight.
+      final remoteBodyOffRes = await runCase(
+        initialCallback: true,
+        workerScrubbedResult: false,
+        mutateMidFlight: (_) => state.applyNativeState(
+          isActive: true,
+          replayActivationGeneration: 1,
+          stopGeneration: 0,
+          lifecycleGeneration: 1,
+          remoteNetworkTiming: true,
+          remoteNetworkHeaders: true,
+          remoteNetworkBodies: false,
+        ),
+      );
+      expect(remoteBodyOffRes.callbackCalls, 1);
+      expect(remoteBodyOffRes.seenInCallback, isNull);
+      expect(remoteBodyOffRes.emitted, hasLength(1));
+      expect(remoteBodyOffRes.emitted.single.responseBody, isNull);
+
+      // Callback removed while worker in flight: must still default-scrub.
+      final callbackRemovedRes = await runCase(
+        initialCallback: true,
+        workerScrubbedResult: false,
+        mutateMidFlight: (config) {
+          config.sessionReplayConfig.maskCapturedNetworkRequest = null;
+        },
+      );
+      expect(callbackRemovedRes.callbackCalls, 0);
+      expect(callbackRemovedRes.emitted, hasLength(1));
+      expect(
+        callbackRemovedRes.emitted.single.responseBody,
+        '[SessionRecording] Response body redacted as might contain: password',
+      );
+
+      // Callback attached while worker in flight: must receive un-scrubbed body.
+      String? attachedSeen;
+      final callbackAddedRes = await runCase(
+        initialCallback: false,
+        workerScrubbedResult: true,
+        mutateMidFlight: (config) {
+          config.sessionReplayConfig.maskCapturedNetworkRequest = (req) {
+            attachedSeen = req.responseBody;
+            return req;
+          };
+        },
+      );
+      expect(attachedSeen, utf8.decode(largeBytes));
+      expect(callbackAddedRes.emitted, hasLength(1));
+
+      // clear() while worker in flight drops stale item and does not clobber a
+      // newly enqueued item.
+      state.resetForTesting();
+      activateMirror(state);
+      final fakeWorker = _FakeNetworkBodyWorker();
+      final testQueue = PostHogNetworkCaptureQueue(
+        state: state,
+        bodyWorker: fakeWorker,
+      );
+      addTearDown(testQueue.clear);
+      final emitted = <String>[];
+      final config = makeConfig();
+      final snapshot = state.snapshotAtStart();
+
+      testQueue.enqueue(
+        makeItem(
+          url: 'https://example.com/stale',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: CapturedBodyPayload.bytes(largeBytes),
+          emitter: (r, _) => emitted.add(r.url),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final staleCompleter = fakeWorker.requests.single.completer;
+
+      testQueue.clear();
+      testQueue.enqueue(
+        makeItem(
+          url: 'https://example.com/fresh',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: CapturedBodyPayload.bytes(largeBytes),
+          emitter: (r, _) => emitted.add(r.url),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(fakeWorker.requests, hasLength(2));
+
+      staleCompleter.complete((
+        requestText: null,
+        requestIsPlaceholder: false,
+        responseText: 'stale',
+        responseIsPlaceholder: false,
+        scrubbed: true,
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(testQueue.pendingRecordCount, 1);
+
+      fakeWorker.requests[1].completer.complete((
+        requestText: null,
+        requestIsPlaceholder: false,
+        responseText: 'fresh',
+        responseIsPlaceholder: false,
+        scrubbed: true,
+      ));
+      await drainQueue(testQueue);
+      expect(emitted, ['https://example.com/fresh']);
+    });
+
+    test(
+        'worker failure does not hang queue and continues draining subsequent items',
+        () async {
+      final fakeWorker = _FakeNetworkBodyWorker();
+      final testQueue = PostHogNetworkCaptureQueue(
+        state: state,
+        bodyWorker: fakeWorker,
+      );
+      addTearDown(testQueue.clear);
+
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      final config = makeConfig();
+      final snapshot = state.snapshotAtStart();
+      final largeBytes = Uint8List(defaultWorkerOffloadThresholdBytes)
+        ..fillRange(0, defaultWorkerOffloadThresholdBytes, 0x61);
+
+      // Item 1: async worker failure.
+      testQueue.enqueue(
+        makeItem(
+          url: 'https://example.com/fail-async',
+          statusCode: 201,
+          snapshot: snapshot,
+          configProvider: () => config,
+          rawRequestHeaders: {
+            'Authorization': ['Bearer secret'],
+            'X-Trace': ['async-1'],
+          },
+          rawResponseHeaders: {
+            'Set-Cookie': ['sid=1'],
+            'Content-Type': ['application/json'],
+          },
+          requestBody: const CapturedBodyPayload.placeholder(
+            bodyTooLargeMarker,
+          ),
+          responseBody: CapturedBodyPayload.bytes(largeBytes),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      // Item 2: small item right after.
+      testQueue.enqueue(
+        makeItem(
+          url: 'https://example.com/after-async-fail',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: const CapturedBodyPayload.text('ok'),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      fakeWorker.requests.single.completer.completeError(StateError('boom'));
+      await drainQueue(testQueue);
+
+      expect(testQueue.pendingRecordCount, 0);
+      expect(testQueue.pendingBodyBytes, 0);
+      expect(
+        emitted.map((r) => r.url).toList(),
+        [
+          'https://example.com/fail-async',
+          'https://example.com/after-async-fail',
+        ],
+      );
+      final asyncFailed = emitted[0];
+      expect(asyncFailed.statusCode, 201);
+      expect(asyncFailed.requestHeaders, {
+        'authorization': 'redacted',
+        'x-trace': 'async-1',
+      });
+      expect(asyncFailed.responseHeaders, {
+        'set-cookie': 'redacted',
+        'content-type': 'application/json',
+      });
+      expect(asyncFailed.requestBody, bodyTooLargeMarker);
+      expect(asyncFailed.responseBody, isNull);
+
+      // Item 3: synchronous worker throw.
+      fakeWorker.throwSync = true;
+      testQueue.enqueue(
+        makeItem(
+          url: 'https://example.com/fail-sync',
+          statusCode: 502,
+          snapshot: snapshot,
+          configProvider: () => config,
+          rawRequestHeaders: {
+            'Authorization': ['Bearer secret-2'],
+            'X-Trace': ['sync-1'],
+          },
+          rawResponseHeaders: {
+            'Set-Cookie': ['sid=2'],
+            'Content-Type': ['application/json'],
+          },
+          requestBody: const CapturedBodyPayload.placeholder(
+            bodyTooLargeMarker,
+          ),
+          responseBody: CapturedBodyPayload.bytes(largeBytes),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      testQueue.enqueue(
+        makeItem(
+          url: 'https://example.com/after-sync-fail',
+          snapshot: snapshot,
+          configProvider: () => config,
+          responseBody: const CapturedBodyPayload.text('ok2'),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      await drainQueue(testQueue);
+
+      expect(testQueue.pendingRecordCount, 0);
+      expect(testQueue.pendingBodyBytes, 0);
+      expect(
+        emitted.map((r) => r.url).toList(),
+        [
+          'https://example.com/fail-async',
+          'https://example.com/after-async-fail',
+          'https://example.com/fail-sync',
+          'https://example.com/after-sync-fail',
+        ],
+      );
+      final syncFailed = emitted[2];
+      expect(syncFailed.statusCode, 502);
+      expect(syncFailed.requestHeaders, {
+        'authorization': 'redacted',
+        'x-trace': 'sync-1',
+      });
+      expect(syncFailed.responseHeaders, {
+        'set-cookie': 'redacted',
+        'content-type': 'application/json',
+      });
+      expect(syncFailed.requestBody, bodyTooLargeMarker);
+      expect(syncFailed.responseBody, isNull);
+    });
+
+    test('real NetworkBodyWorker can be disposed mid-flight and reused',
+        () async {
+      final worker = NetworkBodyWorker();
+      addTearDown(worker.dispose);
+
+      final bytes = Uint8List.fromList(
+        utf8.encode('hello ${'w' * defaultWorkerOffloadThresholdBytes}'),
+      );
+      final cancelled = worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(bytes),
+        scrub: true,
+      );
+      worker.dispose();
+      await expectLater(cancelled, throwsA(isA<StateError>()));
+
+      final result = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(bytes),
+        scrub: true,
+      );
+      expect(result.scrubbed, isTrue);
+      expect(result.responseText, utf8.decode(bytes));
+    });
+
+    test(
+        'NetworkBodyWorker shuts down after idleTimeout and respawns cleanly on next process',
+        () async {
+      final worker = NetworkBodyWorker(
+        idleTimeout: const Duration(milliseconds: 50),
+      );
+      addTearDown(worker.dispose);
+
+      final firstBytes = Uint8List.fromList(
+        utf8.encode('{"password":"secret","pad":"${'a' * 1024}"}'),
+      );
+      final firstResult = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(firstBytes),
+        scrub: true,
+      );
+      expect(firstResult.scrubbed, isTrue);
+      expect(
+        firstResult.responseText,
+        '[SessionRecording] Response body redacted as might contain: password',
+      );
+      expect(worker.isActiveForTesting, isTrue);
+
+      for (var i = 0; i < 100 && worker.isActiveForTesting; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(worker.isActiveForTesting, isFalse);
+
+      final secondBytes = Uint8List.fromList(
+        utf8.encode('respawned ${'b' * 1024}'),
+      );
+      final secondResult = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(secondBytes),
+        scrub: true,
+      );
+      expect(worker.isActiveForTesting, isTrue);
+      expect(secondResult.scrubbed, isTrue);
+      expect(secondResult.responseText, utf8.decode(secondBytes));
+    });
+
+    test(
+        'NetworkBodyWorker recovers from unexpected isolate exit and respawns cleanly',
+        () async {
+      final worker = NetworkBodyWorker();
+      addTearDown(worker.dispose);
+
+      final firstBytes = Uint8List.fromList(
+        utf8.encode('first ${'a' * 1024}'),
+      );
+      final firstResult = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(firstBytes),
+        scrub: true,
+      );
+      expect(firstResult.scrubbed, isTrue);
+      expect(firstResult.responseText, utf8.decode(firstBytes));
+      expect(worker.isActiveForTesting, isTrue);
+
+      worker.killIsolateForTesting();
+      for (var i = 0; i < 100 && worker.isActiveForTesting; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(worker.isActiveForTesting, isFalse);
+
+      final secondBytes = Uint8List.fromList(
+        utf8.encode('recovered ${'b' * 1024}'),
+      );
+      final secondResult = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(secondBytes),
+        scrub: true,
+      );
+      expect(worker.isActiveForTesting, isTrue);
+      expect(secondResult.scrubbed, isTrue);
+      expect(secondResult.responseText, utf8.decode(secondBytes));
+    });
+
+    test(
+        'NetworkBodyWorker terminates immediately when parent isolate exits cleanly',
+        () async {
+      final reportPort = ReceivePort();
+      final workerExitedPort = ReceivePort();
+      final parentIsolate = await Isolate.spawn<SendPort>(
+        _parentIsolateWithLongLivedWorker,
+        reportPort.sendPort,
+      );
+      addTearDown(() {
+        reportPort.close();
+        workerExitedPort.close();
+        parentIsolate.kill(priority: Isolate.immediate);
+      });
+
+      final report = await reportPort.first.timeout(const Duration(seconds: 5))
+          as ({Isolate worker, SendPort exitTrigger});
+      final workerIsolate = report.worker;
+      addTearDown(() => workerIsolate.kill(priority: Isolate.immediate));
+
+      workerIsolate.addOnExitListener(workerExitedPort.sendPort);
+      report.exitTrigger.send(null);
+
+      await workerExitedPort.first.timeout(const Duration(seconds: 5));
+    });
+
+    test(
+        'NetworkBodyWorker terminates immediately when parent isolate is killed',
+        () async {
+      final reportPort = ReceivePort();
+      final workerExitedPort = ReceivePort();
+      final parentIsolate = await Isolate.spawn<SendPort>(
+        _parentIsolateWithLongLivedWorker,
+        reportPort.sendPort,
+      );
+      addTearDown(() {
+        reportPort.close();
+        workerExitedPort.close();
+        parentIsolate.kill(priority: Isolate.immediate);
+      });
+
+      final report = await reportPort.first.timeout(const Duration(seconds: 5))
+          as ({Isolate worker, SendPort exitTrigger});
+      final workerIsolate = report.worker;
+      addTearDown(() => workerIsolate.kill(priority: Isolate.immediate));
+
+      workerIsolate.addOnExitListener(workerExitedPort.sendPort);
+      parentIsolate.kill(priority: Isolate.immediate);
+
+      await workerExitedPort.first.timeout(const Duration(seconds: 5));
+    });
   });
+}
+
+Future<void> _parentIsolateWithLongLivedWorker(SendPort reportPort) async {
+  final worker = NetworkBodyWorker(idleTimeout: const Duration(hours: 1));
+  final bytes = Uint8List.fromList(utf8.encode('hello ${'a' * 1024}'));
+  await worker.process(
+    requestBody: null,
+    responseBody: CapturedBodyPayload.bytes(bytes),
+    scrub: true,
+  );
+  for (var i = 0; i < 1000 && worker.isolateForTesting == null; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+  final workerIsolate = worker.isolateForTesting;
+  if (workerIsolate == null) {
+    throw StateError('Worker isolate handle was not populated');
+  }
+  final exitTriggerPort = ReceivePort();
+  reportPort
+      .send((worker: workerIsolate, exitTrigger: exitTriggerPort.sendPort));
+  await exitTriggerPort.first;
+  exitTriggerPort.close();
+  Isolate.exit();
+}
+
+class _FakeNetworkBodyWorker implements NetworkBodyWorker {
+  final List<
+      ({
+        CapturedBodyPayload? requestBody,
+        CapturedBodyPayload? responseBody,
+        bool scrub,
+        Completer<NetworkBodyWorkResult> completer,
+      })> requests = [];
+  int disposeCalls = 0;
+  bool throwSync = false;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  bool get isActiveForTesting => false;
+
+  @override
+  Isolate? get isolateForTesting => null;
+
+  @override
+  void killIsolateForTesting() {}
+
+  @override
+  Future<NetworkBodyWorkResult> process({
+    required CapturedBodyPayload? requestBody,
+    required CapturedBodyPayload? responseBody,
+    required bool scrub,
+  }) {
+    if (throwSync) {
+      throw StateError('sync worker failure');
+    }
+    final completer = Completer<NetworkBodyWorkResult>();
+    requests.add((
+      requestBody: requestBody,
+      responseBody: responseBody,
+      scrub: scrub,
+      completer: completer,
+    ));
+    return completer.future;
+  }
+
+  @override
+  void dispose() {
+    disposeCalls++;
+  }
 }
 
 class _NoopReplayPlatform extends PosthogFlutterPlatformInterface {

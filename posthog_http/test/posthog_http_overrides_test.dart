@@ -1198,9 +1198,9 @@ void main() {
   group('headers and bodies', () {
     Future<void> flushMacrotasks() async {
       await Future<void>.delayed(const Duration(milliseconds: 5));
-      for (var i = 0;
-          i < 50 && PostHogNetworkCaptureQueue.instance.pendingRecordCount > 0;
-          i++) {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (PostHogNetworkCaptureQueue.instance.pendingRecordCount > 0 &&
+          DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(Duration.zero);
       }
       await Future<void>.delayed(Duration.zero);
@@ -2119,6 +2119,384 @@ void main() {
       await flushMacrotasks();
 
       expect(platform.calls, isEmpty);
+    });
+
+    test(
+        'Dio CancelToken mid-body via PostHogHttpOverrides records status and headers without partial body or transferSize',
+        () async {
+      await enableReplayPayloads();
+      final releaseServer = Completer<void>();
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.bufferOutput = false;
+        request.response.statusCode = 200;
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.headers.set('x-custom', 'yes');
+        request.response.contentLength = 100;
+        request.response.write('chunk-1');
+        await request.response.flush();
+        await releaseServer.future;
+        try {
+          await request.response.close();
+        } catch (_) {}
+      };
+
+      await withHook(() async {
+        final dio = Dio();
+        final cancelToken = CancelToken();
+        try {
+          await expectLater(
+            dio.getUri<String>(
+              url('/dio-cancel-mid-body'),
+              cancelToken: cancelToken,
+              onReceiveProgress: (received, _) {
+                if (received > 0 && !cancelToken.isCancelled) {
+                  cancelToken.cancel('cancelled mid-body');
+                }
+              },
+            ),
+            throwsA(
+              isA<DioException>().having(
+                (e) => e.type,
+                'type',
+                DioExceptionType.cancel,
+              ),
+            ),
+          );
+        } finally {
+          if (!releaseServer.isCompleted) releaseServer.complete();
+          dio.close(force: true);
+        }
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, 200);
+      expect(call.responseHeaders?['content-type'], 'text/plain');
+      expect(call.responseHeaders?['x-custom'], 'yes');
+      expect(call.responseBody, isNull);
+      expect(call.transferSize, isNull);
+    });
+
+    test(
+        'post-headers request.abort() preserves full response body and transferSize when server finishes streaming',
+        () async {
+      await enableReplayPayloads();
+      final aborted = Completer<void>();
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.bufferOutput = false;
+        request.response.statusCode = 200;
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.contentLength = 14;
+        request.response.write('chunk-1');
+        await request.response.flush();
+        await aborted.future;
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        request.response.write('chunk-2');
+        await request.response.close();
+      };
+
+      final receivedChunks = <int>[];
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.postUrl(url('/abort-after-headers'));
+        request.headers.set('content-type', 'text/plain');
+        request.write('req-body');
+        final response = await request.close();
+
+        final firstChunk = Completer<void>();
+        final streamDone = Completer<void>();
+        response.listen(
+          (chunk) {
+            receivedChunks.addAll(chunk);
+            if (!firstChunk.isCompleted) firstChunk.complete();
+          },
+          onDone: () {
+            if (!streamDone.isCompleted) streamDone.complete();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!streamDone.isCompleted) {
+              streamDone.completeError(error, stackTrace);
+            }
+          },
+        );
+
+        await firstChunk.future;
+        request.abort();
+        await flushMacrotasks();
+        expect(platform.calls, isEmpty);
+
+        aborted.complete();
+        await streamDone.future;
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(utf8.decode(receivedChunks), 'chunk-1chunk-2');
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, 200);
+      expect(call.responseBody, 'chunk-1chunk-2');
+      expect(call.requestBody, 'req-body');
+      expect(call.transferSize, isNotNull);
+    });
+
+    test(
+        'POST with request.abort() and mid-body stream cancel preserves requestBody, status, and response headers',
+        () async {
+      await enableReplayPayloads();
+      final releaseServer = Completer<void>();
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.bufferOutput = false;
+        request.response.statusCode = 201;
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.headers.set('x-probe', 'ok');
+        request.response.contentLength = 14;
+        request.response.write('chunk-1');
+        await request.response.flush();
+        await releaseServer.future;
+        try {
+          request.response.write('chunk-2');
+          await request.response.close();
+        } catch (_) {}
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        try {
+          final request =
+              await client.postUrl(url('/abort-and-cancel-mid-body'));
+          request.headers.set('content-type', 'text/plain');
+          request.write('important-request-body');
+          final response = await request.close();
+
+          final firstChunk = Completer<void>();
+          final sub = response.listen(
+            (_) {
+              if (!firstChunk.isCompleted) firstChunk.complete();
+            },
+            onError: (Object _, StackTrace __) {},
+          );
+
+          await firstChunk.future;
+          request.abort();
+          await sub.cancel();
+        } finally {
+          if (!releaseServer.isCompleted) releaseServer.complete();
+          client.close(force: true);
+        }
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, 201);
+      expect(call.responseHeaders?['x-probe'], 'ok');
+      expect(call.requestBody, 'important-request-body');
+      expect(call.responseBody, isNull);
+      expect(call.transferSize, isNull);
+    });
+
+    test('unread response stream with request.abort() does not emit a record',
+        () async {
+      await enableReplayPayloads();
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.statusCode = 200;
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.write('unread-body');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.postUrl(url('/abort-unread-response'));
+        request.headers.set('content-type', 'text/plain');
+        request.write('req-body');
+        await request.close();
+        request.abort();
+        await flushMacrotasks();
+        client.close(force: true);
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, isEmpty);
+    });
+
+    test('request.abort() before response omits status and request body',
+        () async {
+      await enableReplayPayloads();
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.postUrl(url('/abort-before-response'));
+        request.headers.set('content-type', 'text/plain');
+        request.write('req-body');
+        request.abort();
+        await expectLater(request.done, throwsA(isA<HttpException>()));
+        await expectLater(request.close(), throwsA(isA<HttpException>()));
+        client.close(force: true);
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, isNull);
+      expect(call.requestBody, isNull);
+      expect(call.responseHeaders, isNull);
+      expect(call.responseBody, isNull);
+      expect(call.transferSize, isNull);
+    });
+
+    test(
+        'write, writeln, and writeAll do not stringify objects when body capture is disabled',
+        () async {
+      await enableReplayPayloads(captureHeaders: false, captureBodies: false);
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.write('ok');
+        await request.response.close();
+      };
+
+      final writeObj = _CountingString('hello');
+      final writelnObj = _CountingString('world');
+      final allObj1 = _CountingString('one');
+      final allObj2 = _CountingString('two');
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req = await client.postUrl(url('/no-stringify'));
+        req.headers.set('content-type', 'text/plain');
+        req.write(writeObj);
+        req.writeln(writelnObj);
+        req.writeAll([allObj1, allObj2], ',');
+        req.writeCharCode(0x21);
+        final res = await req.close();
+        await readBody(res);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(writeObj.toStringCalls, 1);
+      expect(writelnObj.toStringCalls, 1);
+      expect(allObj1.toStringCalls, 1);
+      expect(allObj2.toStringCalls, 1);
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.requestBody, isNull);
+
+      platform.calls.clear();
+      await enableReplayPayloads(captureHeaders: true, captureBodies: true);
+
+      final capturedWrite = _CountingString('hello');
+      final capturedWriteln = _CountingString('world');
+      final capturedAll1 = _CountingString('one');
+      final capturedAll2 = _CountingString('two');
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req = await client.postUrl(url('/with-stringify'));
+        req.headers.set('content-type', 'text/plain');
+        req.write(capturedWrite);
+        req.writeln(capturedWriteln);
+        req.writeAll([capturedAll1, capturedAll2], ',');
+        req.writeCharCode(0x21);
+        final res = await req.close();
+        await readBody(res);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.requestBody, 'helloworld\none,two!');
+    });
+
+    test(
+        'write and writeln stop stringifying after Step 1 skip or body overflow',
+        () async {
+      await enableReplayPayloads(captureHeaders: true, captureBodies: true);
+      handler = (request) async {
+        await request.drain<void>();
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.write('ok');
+        await request.response.close();
+      };
+
+      final firstSkipped = _CountingString('first');
+      final afterSkipWrite = _CountingString('second');
+      final afterSkipWriteln = _CountingString('third');
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req = await client.postUrl(url('/skip-no-restringify'));
+        req.headers.set('content-type', 'application/octet-stream');
+        req.write(firstSkipped);
+        req.write(afterSkipWrite);
+        req.writeln(afterSkipWriteln);
+        req.writeCharCode(0x21);
+        final res = await req.close();
+        await readBody(res);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(afterSkipWrite.toStringCalls, 1);
+      expect(afterSkipWriteln.toStringCalls, 1);
+      expect(platform.calls, hasLength(1));
+
+      platform.calls.clear();
+      final afterDirectOverflowWrite = _CountingString('after-direct-write');
+      final afterDirectOverflowWriteln =
+          _CountingString('after-direct-writeln');
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req =
+            await client.postUrl(url('/overflow-direct-no-restringify'));
+        req.headers.set('content-type', 'text/plain');
+        req.write('a' * (maxNetworkBodyBytes + 1));
+        req.write(afterDirectOverflowWrite);
+        req.writeln(afterDirectOverflowWriteln);
+        req.writeCharCode(0x21);
+        final res = await req.close();
+        await readBody(res);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(afterDirectOverflowWrite.toStringCalls, 1);
+      expect(afterDirectOverflowWriteln.toStringCalls, 1);
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.requestBody, bodyTooLargeMarker);
+
+      platform.calls.clear();
+      final afterCollectorOverflowWrite =
+          _CountingString('after-collector-write');
+      final afterCollectorOverflowWriteln =
+          _CountingString('after-collector-writeln');
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req =
+            await client.postUrl(url('/overflow-collector-no-restringify'));
+        req.headers.set('content-type', 'text/plain');
+        req.write('a' * 600000);
+        req.write('b' * 600000);
+        req.write(afterCollectorOverflowWrite);
+        req.writeln(afterCollectorOverflowWriteln);
+        req.writeCharCode(0x21);
+        final res = await req.close();
+        await readBody(res);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(afterCollectorOverflowWrite.toStringCalls, 1);
+      expect(afterCollectorOverflowWriteln.toStringCalls, 1);
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.requestBody, bodyTooLargeMarker);
     });
   });
 }

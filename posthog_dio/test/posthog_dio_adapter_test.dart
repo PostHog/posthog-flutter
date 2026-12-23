@@ -152,8 +152,13 @@ Map<String, Object?> _lowerKeys(Map<String, Object?> headers) {
 Future<void> _settle() => Future<void>.delayed(Duration.zero);
 
 Future<void> _drainMacrotasks() async {
-  // Queue drains one item per Timer.run macrotask; yield twice to be safe.
-  await Future<void>.delayed(Duration.zero);
+  // Wait for the macrotask queue (and any background body worker isolate) to
+  // drain, with a bounded timeout so regressions fail instead of hanging.
+  final deadline = DateTime.now().add(const Duration(seconds: 5));
+  do {
+    await Future<void>.delayed(Duration.zero);
+  } while (PostHogNetworkCaptureQueue.instance.pendingRecordCount > 0 &&
+      DateTime.now().isBefore(deadline));
   await Future<void>.delayed(Duration.zero);
 }
 

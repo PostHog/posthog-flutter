@@ -3,6 +3,8 @@ import 'dart:collection';
 
 import '../posthog_config.dart';
 import '../util/logging.dart';
+import 'network_body_worker_stub.dart'
+    if (dart.library.io) 'network_body_worker_io.dart';
 import 'network_capture_state.dart';
 import 'network_payload_cleaner.dart';
 import 'posthog_captured_network_request.dart';
@@ -14,6 +16,10 @@ const int maxPendingNetworkCaptureRecords = 32;
 /// Maximum pending copied body bytes in the off-path post-copy queue
 /// (including any record currently executing).
 const int maxPendingNetworkCaptureBodyBytes = 16000000;
+
+/// Minimum copied body size (bytes) at which pure body decoding and default
+/// scrubbing are offloaded to the background worker isolate.
+const int defaultWorkerOffloadThresholdBytes = 16384;
 
 /// Callback used to emit a finalized, cleaned network request record.
 typedef NetworkRecordEmitter = void Function(
@@ -73,8 +79,13 @@ class PendingNetworkCaptureItem {
 ///   record currently executing.
 /// - Drops the newest record on overflow without blocking or affecting
 ///   already-queued records.
-/// - Re-checks runtime and lifecycle gates both before and after
-///   `maskCapturedNetworkRequest`.
+/// - Offloads pure body decode and default scrubbing for payloads at or above
+///   [workerOffloadThresholdBytes] (default 16,384 bytes) to a lazy persistent
+///   background `Isolate` on platforms supporting `dart:isolate`.
+/// - Keeps `maskCapturedNetworkRequest`, lifecycle/consent gate re-checks, and
+///   emission on the UI isolate.
+/// - Re-checks runtime and lifecycle gates before offloading, after returning
+///   from the worker, and after `maskCapturedNetworkRequest`.
 /// - Catches callback throws per record, drops the record, logs at most once
 ///   per recorder instance without logging record contents.
 class PostHogNetworkCaptureQueue {
@@ -82,9 +93,12 @@ class PostHogNetworkCaptureQueue {
     PostHogNetworkCaptureState? state,
     this.maxPendingRecords = maxPendingNetworkCaptureRecords,
     this.maxPendingBodyBytes = maxPendingNetworkCaptureBodyBytes,
+    this.workerOffloadThresholdBytes = defaultWorkerOffloadThresholdBytes,
     void Function(void Function())? scheduleMacrotask,
+    NetworkBodyWorker? bodyWorker,
   })  : _state = state ?? PostHogNetworkCaptureState.instance,
-        _scheduleMacrotask = scheduleMacrotask ?? Timer.run;
+        _scheduleMacrotask = scheduleMacrotask ?? Timer.run,
+        _bodyWorker = bodyWorker ?? NetworkBodyWorker();
 
   static final PostHogNetworkCaptureQueue instance =
       PostHogNetworkCaptureQueue();
@@ -92,7 +106,9 @@ class PostHogNetworkCaptureQueue {
   final PostHogNetworkCaptureState _state;
   final int maxPendingRecords;
   final int maxPendingBodyBytes;
+  final int workerOffloadThresholdBytes;
   final void Function(void Function()) _scheduleMacrotask;
+  final NetworkBodyWorker _bodyWorker;
 
   final Queue<PendingNetworkCaptureItem> _queue =
       Queue<PendingNetworkCaptureItem>();
@@ -100,21 +116,32 @@ class PostHogNetworkCaptureQueue {
   bool _scheduled = false;
   bool _executing = false;
   int _executingBytes = 0;
+  bool _awaitingWorker = false;
+  int _clearGeneration = 0;
   bool _loggedCallbackError = false;
+  bool _loggedOverflowDrop = false;
 
   int get pendingRecordCount => _queue.length + (_executing ? 1 : 0);
   int get pendingBodyBytes => _queuedBytes + _executingBytes;
 
-  /// Resets the log-once flag (for example on a new `setup()` or `close()`).
+  /// Resets the log-once flags (for example on a new `setup()` or `close()`).
   void resetCallbackErrorLog() {
     _loggedCallbackError = false;
+    _loggedOverflowDrop = false;
   }
 
-  /// Drops all queued items (used on `close()` and in tests).
+  /// Drops all queued items and tears down any background body worker isolate
+  /// (used on `close()` and in tests).
   void clear() {
+    _clearGeneration++;
     _queue.clear();
     _queuedBytes = 0;
+    _executing = false;
+    _executingBytes = 0;
+    _awaitingWorker = false;
     _loggedCallbackError = false;
+    _loggedOverflowDrop = false;
+    _bodyWorker.dispose();
   }
 
   /// Enqueues [item] for processing on a later event-loop macrotask.
@@ -125,13 +152,19 @@ class PostHogNetworkCaptureQueue {
     final itemBytes = item.copiedBodyBytes;
     if (pendingRecordCount + 1 > maxPendingRecords ||
         pendingBodyBytes + itemBytes > maxPendingBodyBytes) {
+      if (!_loggedOverflowDrop) {
+        _loggedOverflowDrop = true;
+        printIfDebug(
+          '[PostHog] Network capture queue full; dropping captured network request.',
+        );
+      }
       return false;
     }
 
     _queue.addLast(item);
     _queuedBytes += itemBytes;
 
-    if (!_scheduled) {
+    if (!_scheduled && !_awaitingWorker) {
       _scheduled = true;
       _scheduleMacrotask(_drainNext);
     }
@@ -140,7 +173,7 @@ class PostHogNetworkCaptureQueue {
 
   void _drainNext() {
     _scheduled = false;
-    if (_queue.isEmpty) return;
+    if (_awaitingWorker || _queue.isEmpty) return;
 
     // Drain multiple queued items per macrotask up to a short time budget so
     // concurrent bursts don't backlog one-per-timer, while still yielding to the
@@ -152,26 +185,29 @@ class PostHogNetworkCaptureQueue {
       _queuedBytes -= itemBytes;
       _executing = true;
       _executingBytes = itemBytes;
+      var handedOffToWorker = false;
       try {
-        _processItem(item);
+        handedOffToWorker = _startProcessItem(item, itemBytes);
       } catch (_) {
         // Never let a capture error escape the event loop.
       } finally {
-        _executing = false;
-        _executingBytes = 0;
+        if (!handedOffToWorker) {
+          _executing = false;
+          _executingBytes = 0;
+        }
       }
-      if (budget.elapsedMilliseconds >= 8) {
+      if (handedOffToWorker || budget.elapsedMilliseconds >= 8) {
         break;
       }
     }
 
-    if (_queue.isNotEmpty && !_scheduled) {
+    if (!_awaitingWorker && _queue.isNotEmpty && !_scheduled) {
       _scheduled = true;
       _scheduleMacrotask(_drainNext);
     }
   }
 
-  void _processItem(PendingNetworkCaptureItem item) {
+  bool _startProcessItem(PendingNetworkCaptureItem item, int itemBytes) {
     final config = item.configProvider();
     final replayConfig = config?.sessionReplayConfig;
     final localTiming = replayConfig?.captureNetworkTelemetry ?? true;
@@ -181,8 +217,8 @@ class PostHogNetworkCaptureQueue {
     final callback = replayConfig?.maskCapturedNetworkRequest;
 
     // 1. Mandatory URL / scheme / own-ingestion filtering before callback.
-    if (!isHttpOrHttpsUrl(item.url)) return;
-    if (isOwnIngestionUrl(item.url, config?.host)) return;
+    if (!isHttpOrHttpsUrl(item.url)) return false;
+    if (isOwnIngestionUrl(item.url, config?.host)) return false;
 
     // 2. Pre-callback runtime & lifecycle gate re-check.
     final preGates = _state.evaluateGates(
@@ -192,22 +228,50 @@ class PostHogNetworkCaptureQueue {
       localBodiesEnabled: localBodies,
       hasMaskCallback: callback != null,
     );
-    if (!preGates.allowRecord) return;
+    if (!preGates.allowRecord) return false;
 
-    // 3. Mandatory URL credential & fragment removal.
-    final cleanedUrl = stripUrlCredentialsAndFragment(item.url);
+    final shouldOffload = _bodyWorker.isSupported &&
+        preGates.allowBodies &&
+        itemBytes >= workerOffloadThresholdBytes &&
+        (_payloadNeedsWork(item.requestBody) ||
+            _payloadNeedsWork(item.responseBody));
 
-    // 4. Mandatory sensitive header redaction (only when headers allowed).
-    final Map<String, String>? cleanedRequestHeaders = preGates.allowHeaders
-        ? (item.rawRequestHeaders != null
-            ? cleanMultiValueHeaders(item.rawRequestHeaders)
-            : cleanSingleValueHeaders(item.singleValueRequestHeaders))
-        : null;
-    final Map<String, String>? cleanedResponseHeaders = preGates.allowHeaders
-        ? (item.rawResponseHeaders != null
-            ? cleanMultiValueHeaders(item.rawResponseHeaders)
-            : cleanSingleValueHeaders(item.singleValueResponseHeaders))
-        : null;
+    if (shouldOffload) {
+      final Future<NetworkBodyWorkResult> workFuture;
+      try {
+        workFuture = _bodyWorker.process(
+          requestBody: item.requestBody,
+          responseBody: item.responseBody,
+          scrub: callback == null,
+        );
+      } catch (_) {
+        _completeItem(
+          item: item,
+          gates: preGates,
+          callback: callback,
+          finalReqBody:
+              preGates.allowBodies ? _placeholderText(item.requestBody) : null,
+          finalResBody:
+              preGates.allowBodies ? _placeholderText(item.responseBody) : null,
+        );
+        return false;
+      }
+      _awaitingWorker = true;
+      final generation = _clearGeneration;
+      workFuture.then(
+        (result) => _finishOffloadedItem(
+          generation: generation,
+          item: item,
+          result: result,
+        ),
+        onError: (Object _) => _finishOffloadedItem(
+          generation: generation,
+          item: item,
+          result: null,
+        ),
+      );
+      return true;
+    }
 
     // 5. Strict text decoding / control-char rejection (only when bodies
     // allowed).
@@ -231,6 +295,119 @@ class PostHogNetworkCaptureQueue {
         finalResBody = scrubBodyContent(finalResBody, isRequest: false);
       }
     }
+
+    _completeItem(
+      item: item,
+      gates: preGates,
+      callback: callback,
+      finalReqBody: finalReqBody,
+      finalResBody: finalResBody,
+    );
+    return false;
+  }
+
+  void _finishOffloadedItem({
+    required int generation,
+    required PendingNetworkCaptureItem item,
+    required NetworkBodyWorkResult? result,
+  }) {
+    if (generation != _clearGeneration) return;
+    try {
+      final config = item.configProvider();
+      final replayConfig = config?.sessionReplayConfig;
+      final localTiming = replayConfig?.captureNetworkTelemetry ?? true;
+      final localHeaders = replayConfig?.captureNetworkHeaders ?? false;
+      final localBodies = replayConfig?.captureNetworkBodies ?? false;
+      final callback = replayConfig?.maskCapturedNetworkRequest;
+
+      // Re-check URL / own-ingestion and lifecycle/consent gates after
+      // returning from the worker isolate.
+      if (isHttpOrHttpsUrl(item.url) &&
+          !isOwnIngestionUrl(item.url, config?.host)) {
+        final gates = _state.evaluateGates(
+          start: item.startSnapshot,
+          localTimingEnabled: localTiming,
+          localHeadersEnabled: localHeaders,
+          localBodiesEnabled: localBodies,
+          hasMaskCallback: callback != null,
+        );
+        if (gates.allowRecord) {
+          String? finalReqBody;
+          String? finalResBody;
+          if (gates.allowBodies) {
+            if (result == null) {
+              finalReqBody = _placeholderText(item.requestBody);
+              finalResBody = _placeholderText(item.responseBody);
+            } else if (callback != null && result.scrubbed) {
+              // A masking callback was attached while the worker ran;
+              // re-decode un-scrubbed so it never receives pre-scrubbed text.
+              finalReqBody = _resolveBodyPayload(item.requestBody).text;
+              finalResBody = _resolveBodyPayload(item.responseBody).text;
+            } else {
+              finalReqBody = result.requestText;
+              finalResBody = result.responseText;
+              if (callback == null && !result.scrubbed) {
+                // The masking callback was removed while the worker ran;
+                // scrub before emission so PII never leaks unscrubbed.
+                if (finalReqBody != null && !result.requestIsPlaceholder) {
+                  finalReqBody =
+                      scrubBodyContent(finalReqBody, isRequest: true);
+                }
+                if (finalResBody != null && !result.responseIsPlaceholder) {
+                  finalResBody =
+                      scrubBodyContent(finalResBody, isRequest: false);
+                }
+              }
+            }
+          }
+
+          _completeItem(
+            item: item,
+            gates: gates,
+            callback: callback,
+            finalReqBody: finalReqBody,
+            finalResBody: finalResBody,
+          );
+        }
+      }
+    } catch (_) {
+      // Never let a capture error escape the event loop.
+    } finally {
+      if (generation == _clearGeneration) {
+        _awaitingWorker = false;
+        _executing = false;
+        _executingBytes = 0;
+        if (_queue.isNotEmpty && !_scheduled) {
+          _scheduled = true;
+          _scheduleMacrotask(_drainNext);
+        }
+      }
+    }
+  }
+
+  void _completeItem({
+    required PendingNetworkCaptureItem item,
+    required NetworkGateEvaluation gates,
+    required PostHogCapturedNetworkRequest? Function(
+      PostHogCapturedNetworkRequest,
+    )? callback,
+    required String? finalReqBody,
+    required String? finalResBody,
+  }) {
+    // 3. Mandatory URL credential & fragment removal.
+    final cleanedUrl = stripUrlCredentialsAndFragment(item.url);
+
+    // 4. Mandatory sensitive header redaction (only when headers allowed).
+    final Map<String, String>? cleanedRequestHeaders = gates.allowHeaders
+        ? (item.rawRequestHeaders != null
+            ? cleanMultiValueHeaders(item.rawRequestHeaders)
+            : cleanSingleValueHeaders(item.singleValueRequestHeaders))
+        : null;
+    final Map<String, String>? cleanedResponseHeaders = gates.allowHeaders
+        ? (item.rawResponseHeaders != null
+            ? cleanMultiValueHeaders(item.rawResponseHeaders)
+            : cleanSingleValueHeaders(item.singleValueResponseHeaders))
+        : null;
 
     final clampedDuration =
         item.duration.isNegative ? Duration.zero : item.duration;
@@ -292,6 +469,19 @@ class PostHogNetworkCaptureQueue {
 
     // 9. Emit cleaned record.
     item.emitter(record, item.startSnapshot);
+  }
+
+  String? _placeholderText(CapturedBodyPayload? payload) {
+    if (payload == null || !payload.isPlaceholder) return null;
+    return payload.text;
+  }
+
+  bool _payloadNeedsWork(CapturedBodyPayload? payload) {
+    if (payload == null || payload.isPlaceholder) return false;
+    final rawBytes = payload.bytes;
+    if (rawBytes != null) return rawBytes.isNotEmpty;
+    final rawText = payload.text;
+    return rawText != null && rawText.isNotEmpty;
   }
 
   ({String? text, bool isPlaceholder}) _resolveBodyPayload(

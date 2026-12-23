@@ -365,12 +365,11 @@ void main() {
 
   group('headers and bodies', () {
     Future<void> flushMacrotasks() async {
-      await Future<void>.delayed(Duration.zero);
-      for (var i = 0;
-          i < 50 && PostHogNetworkCaptureQueue.instance.pendingRecordCount > 0;
-          i++) {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      do {
         await Future<void>.delayed(Duration.zero);
-      }
+      } while (PostHogNetworkCaptureQueue.instance.pendingRecordCount > 0 &&
+          DateTime.now().isBefore(deadline));
       await Future<void>.delayed(Duration.zero);
     }
 

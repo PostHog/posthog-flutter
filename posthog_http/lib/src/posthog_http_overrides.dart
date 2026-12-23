@@ -35,6 +35,9 @@ import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 ///   requests are not recorded.
 /// * Redirects followed by hand with [HttpClientResponse.redirect] record only
 ///   the first request.
+/// * Does not record request bodies sent via [HttpClientRequest.addStream],
+///   which includes default `package:http` and Dio clients. To capture their
+///   request bodies, use `PostHogHttpClient` or `dio.addPostHog()` instead.
 ///
 /// Use this hook or a client adapter such as `PostHogHttpClient`, not both:
 /// with both, a request is recorded twice. The exception is an adapter over a
@@ -398,6 +401,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   bool _requestBodyOverflowed = false;
   BoundedByteCollector? _requestBodyCollector;
   _RequestSnapshot? _requestSnapshot;
+  bool _responsePending = false;
 
   // Applied on first write, so they also replace headers the app set after
   // open().
@@ -474,10 +478,26 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
     return true;
   }
 
-  void _captureRequestString(String text) {
+  bool _shouldCaptureNextRequestString() {
+    if (!_shouldAttemptRequestBodyCapture() || _requestBodyOverflowed) {
+      return false;
+    }
+    if (_requestBodyPrecheckSkipped && _sawRequestBodyBytes) {
+      return false;
+    }
+    final collector = _requestBodyCollector;
+    if (collector != null &&
+        (collector.discarded || collector.overflowed || collector.failed)) {
+      return false;
+    }
+    return true;
+  }
+
+  void _captureRequestString(Object? object, {bool appendNewline = false}) {
     try {
+      if (!_shouldCaptureNextRequestString()) return;
+      final text = appendNewline ? '$object\n' : '$object';
       if (text.isEmpty) return;
-      if (!_shouldAttemptRequestBodyCapture()) return;
       final enc = _inner.encoding;
       _captureEncodedPiece(text, enc);
     } catch (_) {
@@ -667,21 +687,25 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
           response,
         );
         final charset = eligibility.charset;
+        void finishResponse(bool completed) {
+          _responsePending = false;
+          _recordSample(
+            sample,
+            reqSnapshot,
+            statusCode: statusCode,
+            transferSize: completed ? transferSize : null,
+            responseHeaders: resHeaders,
+            responseBody:
+                completed ? collector.toPayload(charset: charset) : null,
+          );
+        }
+
+        _responsePending = true;
         return _RecordingHttpClientResponse(
           response,
           collector: collector,
           isCopyAllowed: session.isBodyCopyStillAllowed,
-          onDone: (completed) {
-            _recordSample(
-              sample,
-              reqSnapshot,
-              statusCode: statusCode,
-              transferSize: completed ? transferSize : null,
-              responseHeaders: resHeaders,
-              responseBody:
-                  completed ? collector.toPayload(charset: charset) : null,
-            );
-          },
+          onDone: finishResponse,
         );
     }
   }
@@ -786,9 +810,17 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
 
   @override
   void abort([Object? exception, StackTrace? stackTrace]) {
-    _discardRequestBody();
-    _inner.abort(exception, stackTrace);
-    _recordFailureSample(omitRequestBody: true);
+    final responsePending = _responsePending;
+    if (!responsePending) {
+      _discardRequestBody();
+    }
+    try {
+      _inner.abort(exception, stackTrace);
+    } finally {
+      if (!responsePending) {
+        _recordFailureSample(omitRequestBody: true);
+      }
+    }
   }
 
   @override
@@ -880,7 +912,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   void write(Object? object) {
     _setTracingHeaders();
     _inner.write(object);
-    _captureRequestString('$object');
+    _captureRequestString(object);
   }
 
   @override
@@ -986,14 +1018,19 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   void writeln([Object? object = '']) {
     _setTracingHeaders();
     _inner.writeln(object);
-    _captureRequestString('$object\n');
+    _captureRequestString(object, appendNewline: true);
   }
 
   @override
   void writeCharCode(int charCode) {
     _setTracingHeaders();
     _inner.writeCharCode(charCode);
-    _captureRequestString(String.fromCharCode(charCode));
+    try {
+      if (!_shouldCaptureNextRequestString()) return;
+      _captureEncodedPiece(String.fromCharCode(charCode), _inner.encoding);
+    } catch (_) {
+      _discardRequestBody();
+    }
   }
 }
 
