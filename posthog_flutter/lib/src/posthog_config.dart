@@ -786,10 +786,14 @@ class PostHogSessionReplayConfig {
 
   /// Record request and response headers into the session replay Network tab.
   ///
-  /// Both this option and the project's "Capture headers" replay setting must
+  /// Both this option and the project's "Header capture" replay setting must
   /// be enabled, along with [captureNetworkTelemetry] and active session
   /// replay. Sensitive headers are replaced with `redacted` before
   /// [maskCapturedNetworkRequest] runs.
+  ///
+  /// Headers added by the underlying platform network stack after Dart HTTP
+  /// hooks (such as `User-Agent`, `Accept-Encoding`, or cookie-jar `Cookie`
+  /// headers) are not visible to Dart adapters and are not captured.
   ///
   /// This is a Dart-side gate and is not passed to the native SDK.
   ///
@@ -798,7 +802,7 @@ class PostHogSessionReplayConfig {
 
   /// Record request and response bodies into the session replay Network tab.
   ///
-  /// Both this option and the project's "Capture payloads" replay setting must
+  /// Both this option and the project's "Capture body" replay setting must
   /// be enabled, along with [captureNetworkTelemetry] and active session
   /// replay. Bodies over 1,000,000 bytes, binary payloads, protobuf/gRPC,
   /// server-sent events, undecoded compressed payloads, and bodies on denied
@@ -819,7 +823,12 @@ class PostHogSessionReplayConfig {
   ///
   /// When set, this callback replaces the default body-content scrubber
   /// (payment cards, US SSNs, and sensitive keywords). Return `null` to drop
-  /// the request.
+  /// the request. If the callback throws, the error is caught per record and
+  /// the record is dropped without falling back to the default scrubber or
+  /// affecting the application's HTTP request.
+  ///
+  /// Runs asynchronously on a later event-loop task (`Timer.run`) after
+  /// response delivery returns to the caller.
   ///
   /// Default: null. Android and iOS only.
   PostHogCapturedNetworkRequest? Function(

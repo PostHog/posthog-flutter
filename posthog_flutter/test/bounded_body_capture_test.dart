@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -51,6 +52,43 @@ void main() {
       expect(collector.discarded, isTrue);
       expect(collector.bufferedBytes, 0);
       expect(collector.toPayload(), isNull);
+    });
+
+    test(
+        'sniffUndecodedGzip discards [0x1f, 0x8b, ...] and produces null even if >1,000,000 bytes follow',
+        () {
+      final collector = BoundedByteCollector(sniffUndecodedGzip: true);
+      collector.add([0x1F, 0x8B, 0x08, 0x00]);
+      collector.add(Uint8List(maxNetworkBodyBytes + 1));
+
+      expect(collector.discarded, isTrue);
+      expect(collector.overflowed, isFalse);
+      expect(collector.bufferedBytes, 0);
+      expect(collector.toPayload(), isNull);
+    });
+
+    test(
+        'sniffUndecodedGzip discards gzip magic split across two 1-byte chunks',
+        () {
+      final collector = BoundedByteCollector(sniffUndecodedGzip: true);
+      collector.add([0x1F]);
+      expect(collector.discarded, isFalse);
+      collector.add([0x8B]);
+      collector.add(Uint8List(maxNetworkBodyBytes + 1));
+
+      expect(collector.discarded, isTrue);
+      expect(collector.overflowed, isFalse);
+      expect(collector.bufferedBytes, 0);
+      expect(collector.toPayload(), isNull);
+    });
+
+    test('sniffUndecodedGzip captures non-gzip UTF-8 bytes normally', () {
+      final collector = BoundedByteCollector(sniffUndecodedGzip: true);
+      final bytes = utf8.encode('{"ok":true}');
+      collector.add(bytes);
+
+      expect(collector.discarded, isFalse);
+      expect(collector.toPayload()?.bytes, bytes);
     });
   });
 

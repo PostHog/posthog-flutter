@@ -105,16 +105,7 @@ const List<String> _ownIngestionPaths = [
   '/batch',
   '/e/',
   '/i/',
-  '/api/conversations/v1/widget/',
 ];
-
-final RegExp _cardCandidateRegex = RegExp(
-  r'(^|[^0-9A-Za-z_])([0-9][0-9 -]*[0-9])(?=$|[^0-9A-Za-z_])',
-);
-
-final RegExp _ssnRegex = RegExp(
-  r'(?!000|666)[0-9]{3}-?(?!00)[0-9]{2}-?(?!0000)[0-9]{4}',
-);
 
 final RegExp _charsetParamRegex = RegExp(
   r'''(?:^|;)\s*charset\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s;]+))''',
@@ -529,7 +520,15 @@ BodyEligibility evaluateBodyEligibility({
   }
 
   // Step 3: declared uncompressed Content-Length > 1,000,000.
+  // When allowGzipResponse is true and Content-Encoding is gzip, defer to
+  // Step 4 so chunk-1 magic-byte sniffing can omit undecoded gzip payloads
+  // rather than emitting a size marker for raw compressed bytes.
+  final deferGzipToSniff = isResponse &&
+      allowGzipResponse &&
+      !transparentlyDecompressed &&
+      _hasGzipEncoding(contentEncoding);
   if (!transparentlyDecompressed &&
+      !deferGzipToSniff &&
       declaredContentLength != null &&
       declaredContentLength > maxNetworkBodyBytes) {
     return const BodyEligibility.placeholder(bodyTooLargeMarker);
@@ -537,6 +536,14 @@ BodyEligibility evaluateBodyEligibility({
 
   // Step 4: eligible for bounded copy & strict decoding.
   return BodyEligibility.capture(charset: extractCharset(contentType));
+}
+
+bool _hasGzipEncoding(String? contentEncoding) {
+  if (contentEncoding == null || contentEncoding.isEmpty) return false;
+  for (final part in contentEncoding.split(',')) {
+    if (part.trim().toLowerCase() == 'gzip') return true;
+  }
+  return false;
 }
 
 /// Strictly decodes [bytes] using [charset] (default UTF-8) with
@@ -686,39 +693,142 @@ String scrubBodyContent(String body, {required bool isRequest}) {
     return '[SessionRecording] $direction body redacted';
   }
 
-  final lower = body.toLowerCase();
-  for (final keyword in _scrubberKeywords) {
-    if (lower.contains(keyword)) {
-      return '[SessionRecording] $direction body redacted as might contain: $keyword';
-    }
+  final matchedKeyword = _findFirstScrubberKeyword(body);
+  if (matchedKeyword != null) {
+    return '[SessionRecording] $direction body redacted as might contain: $matchedKeyword';
   }
 
   return body;
 }
 
-bool _containsPaymentCard(String text) {
-  for (final match in _cardCandidateRegex.allMatches(text)) {
-    final candidate = match.group(2);
-    if (candidate == null) continue;
-    final digitsOnly = _stripSpacesAndHyphens(candidate);
-    final len = digitsOnly.length;
-    if (len < 13) continue;
-    for (var start = 0; start <= len - 13; start++) {
-      final maxSubLen = (len - start) < 16 ? (len - start) : 16;
-      for (var subLen = 13; subLen <= maxSubLen; subLen++) {
-        if (_matchesCardNetwork(digitsOnly, start, subLen) &&
-            _passesLuhn(digitsOnly, start, subLen)) {
-          return true;
+/// Zero-allocation linear ASCII case-insensitive keyword scan preserving the
+/// exact precedence order of [_scrubberKeywords].
+String? _findFirstScrubberKeyword(String text) {
+  final len = text.length;
+  var bestIndex = _scrubberKeywords.length;
+  for (var i = 0; i < len; i++) {
+    final c = _asciiLower(text.codeUnitAt(i));
+    // Fast-path filter on the 6 possible starting letters of _scrubberKeywords.
+    switch (c) {
+      case 0x70: // 'p': password(0), passwd(2), privatekey(8), private_key(9)
+        if (_matchesKeywordAt(text, i, 'password')) return 'password';
+        if (bestIndex > 2 && _matchesKeywordAt(text, i, 'passwd')) {
+          bestIndex = 2;
+        } else if (bestIndex > 8 && _matchesKeywordAt(text, i, 'privatekey')) {
+          bestIndex = 8;
+        } else if (bestIndex > 9 && _matchesKeywordAt(text, i, 'private_key')) {
+          bestIndex = 9;
         }
+      case 0x73: // 's': secret(1)
+        if (bestIndex > 1 && _matchesKeywordAt(text, i, 'secret')) {
+          bestIndex = 1;
+        }
+      case 0x61: // 'a': api_key(3), apikey(4), auth(5)
+        if (bestIndex > 3 && _matchesKeywordAt(text, i, 'api_key')) {
+          bestIndex = 3;
+        } else if (bestIndex > 4 && _matchesKeywordAt(text, i, 'apikey')) {
+          bestIndex = 4;
+        } else if (bestIndex > 5 && _matchesKeywordAt(text, i, 'auth')) {
+          bestIndex = 5;
+        }
+      case 0x63: // 'c': credentials(6)
+        if (bestIndex > 6 && _matchesKeywordAt(text, i, 'credentials')) {
+          bestIndex = 6;
+        }
+      case 0x6D: // 'm': mysql_pwd(7)
+        if (bestIndex > 7 && _matchesKeywordAt(text, i, 'mysql_pwd')) {
+          bestIndex = 7;
+        }
+      case 0x74: // 't': token(10)
+        if (bestIndex > 10 && _matchesKeywordAt(text, i, 'token')) {
+          bestIndex = 10;
+        }
+    }
+  }
+  return bestIndex < _scrubberKeywords.length
+      ? _scrubberKeywords[bestIndex]
+      : null;
+}
+
+int _asciiLower(int unit) => (unit >= 0x41 && unit <= 0x5A) ? unit + 32 : unit;
+
+bool _matchesKeywordAt(String text, int start, String keyword) {
+  final kLen = keyword.length;
+  if (start + kLen > text.length) return false;
+  for (var j = 1; j < kLen; j++) {
+    if (_asciiLower(text.codeUnitAt(start + j)) != keyword.codeUnitAt(j)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Linear scan for payment cards matching
+/// `(^|[^0-9A-Za-z_])([0-9][0-9 -]*[0-9])(?=$|[^0-9A-Za-z_])` (including
+/// backtracking when a trailing digit belongs to an identifier like `3rd`).
+bool _containsPaymentCard(String text) {
+  final len = text.length;
+  final digits = <int>[];
+  var i = 0;
+  while (i < len) {
+    final unit = text.codeUnitAt(i);
+    if (unit < 0x30 || unit > 0x39) {
+      i++;
+      continue;
+    }
+    if (i > 0 && _isAsciiIdentifier(text.codeUnitAt(i - 1))) {
+      // Skip to the end of this identifier token.
+      i++;
+      while (i < len && _isAsciiIdentifier(text.codeUnitAt(i))) {
+        i++;
+      }
+      continue;
+    }
+
+    digits.clear();
+    var lastValidDigitCount = 0;
+    var j = i;
+    while (j < len) {
+      final c = text.codeUnitAt(j);
+      if (c >= 0x30 && c <= 0x39) {
+        digits.add(c - 0x30);
+        final next = (j + 1 < len) ? text.codeUnitAt(j + 1) : null;
+        if (!_isAsciiIdentifier(next)) {
+          lastValidDigitCount = digits.length;
+        }
+        j++;
+      } else if (c == 0x20 || c == 0x2D) {
+        j++;
+      } else {
+        break;
+      }
+    }
+
+    if (lastValidDigitCount >= 13 &&
+        _hasValidCardWindow(digits, lastValidDigitCount)) {
+      return true;
+    }
+    i = j;
+  }
+  return false;
+}
+
+bool _hasValidCardWindow(List<int> digits, int count) {
+  for (var start = 0; start <= count - 13; start++) {
+    final maxSubLen = (count - start) < 16 ? (count - start) : 16;
+    for (var subLen = 13; subLen <= maxSubLen; subLen++) {
+      if (_matchesCardNetwork(digits, start, subLen) &&
+          _passesLuhn(digits, start, subLen)) {
+        return true;
       }
     }
   }
   return false;
 }
 
-bool _matchesCardNetwork(String d, int start, int len) {
-  final d0 = d.codeUnitAt(start) - 0x30;
-  final d1 = d.codeUnitAt(start + 1) - 0x30;
+bool _matchesCardNetwork(List<int> d, int start, int len) {
+  final d0 = d[start];
+  final d1 = d[start + 1];
   final p2 = d0 * 10 + d1;
 
   if (d0 == 4) {
@@ -728,9 +838,7 @@ bool _matchesCardNetwork(String d, int start, int len) {
   if (len == 16) {
     // Mastercard: 51-55 or 2221-2720
     if (p2 >= 51 && p2 <= 55) return true;
-    final d2 = d.codeUnitAt(start + 2) - 0x30;
-    final d3 = d.codeUnitAt(start + 3) - 0x30;
-    final p4 = p2 * 100 + d2 * 10 + d3;
+    final p4 = p2 * 100 + d[start + 2] * 10 + d[start + 3];
     if (p4 >= 2221 && p4 <= 2720) return true;
     // Discover: 6011 or 65xx
     if (p4 == 6011 || p2 == 65) return true;
@@ -742,38 +850,23 @@ bool _matchesCardNetwork(String d, int start, int len) {
     // Amex: 34 or 37
     if (p2 == 34 || p2 == 37) return true;
     // JCB 15-digit: 2131 or 1800
-    final d2 = d.codeUnitAt(start + 2) - 0x30;
-    final d3 = d.codeUnitAt(start + 3) - 0x30;
-    final p4 = p2 * 100 + d2 * 10 + d3;
+    final p4 = p2 * 100 + d[start + 2] * 10 + d[start + 3];
     return p4 == 2131 || p4 == 1800;
   }
   if (len == 14) {
-    // Diners Club: 300-305, 36, 38, 39
-    if (p2 == 36 || p2 == 38 || p2 == 39) return true;
-    final d2 = d.codeUnitAt(start + 2) - 0x30;
-    final p3 = p2 * 10 + d2;
+    // Diners Club: 300-305, 36, 38 (matches sdk-specs and posthog-js)
+    if (p2 == 36 || p2 == 38) return true;
+    final p3 = p2 * 10 + d[start + 2];
     return p3 >= 300 && p3 <= 305;
   }
   return false;
 }
 
-String _stripSpacesAndHyphens(String input) {
-  final buf = StringBuffer();
-  for (var i = 0; i < input.length; i++) {
-    final c = input.codeUnitAt(i);
-    if (c != 0x20 && c != 0x2D) {
-      buf.writeCharCode(c);
-    }
-  }
-  return buf.toString();
-}
-
-bool _passesLuhn(String digits, int start, int length) {
+bool _passesLuhn(List<int> digits, int start, int length) {
   var sum = 0;
   var doubleDigit = false;
   for (var i = start + length - 1; i >= start; i--) {
-    var d = digits.codeUnitAt(i) - 0x30;
-    if (d < 0 || d > 9) return false;
+    var d = digits[i];
     if (doubleDigit) {
       d *= 2;
       if (d > 9) d -= 9;
@@ -784,17 +877,54 @@ bool _passesLuhn(String digits, int start, int length) {
   return sum % 10 == 0;
 }
 
+/// Linear scan for US SSNs matching
+/// `(?!000|666)[0-9]{3}-?(?!00)[0-9]{2}-?(?!0000)[0-9]{4}` with digit and
+/// identifier boundary guards.
 bool _containsUsSsn(String text) {
   final len = text.length;
-  for (final match in _ssnRegex.allMatches(text)) {
-    final prev = match.start > 0 ? text.codeUnitAt(match.start - 1) : null;
-    final next = match.end < len ? text.codeUnitAt(match.end) : null;
-    if (_isAsciiDigit(prev) || _isAsciiDigit(next)) {
+  for (var i = 0; i <= len - 9; i++) {
+    final c0 = text.codeUnitAt(i);
+    if (c0 < 0x30 || c0 > 0x39) continue;
+    final prev = i > 0 ? text.codeUnitAt(i - 1) : null;
+    if (_isAsciiDigit(prev)) continue;
+
+    final c1 = text.codeUnitAt(i + 1);
+    final c2 = text.codeUnitAt(i + 2);
+    if (c1 < 0x30 || c1 > 0x39 || c2 < 0x30 || c2 > 0x39) continue;
+    final area = (c0 - 0x30) * 100 + (c1 - 0x30) * 10 + (c2 - 0x30);
+    if (area == 0 || area == 666) continue;
+
+    var p = i + 3;
+    if (p < len && text.codeUnitAt(p) == 0x2D) p++;
+    if (p + 6 > len) continue;
+    final g0 = text.codeUnitAt(p);
+    final g1 = text.codeUnitAt(p + 1);
+    if (g0 < 0x30 || g0 > 0x39 || g1 < 0x30 || g1 > 0x39) continue;
+    if (g0 == 0x30 && g1 == 0x30) continue;
+    p += 2;
+
+    if (p < len && text.codeUnitAt(p) == 0x2D) p++;
+    if (p + 4 > len) continue;
+    final s0 = text.codeUnitAt(p);
+    final s1 = text.codeUnitAt(p + 1);
+    final s2 = text.codeUnitAt(p + 2);
+    final s3 = text.codeUnitAt(p + 3);
+    if (s0 < 0x30 ||
+        s0 > 0x39 ||
+        s1 < 0x30 ||
+        s1 > 0x39 ||
+        s2 < 0x30 ||
+        s2 > 0x39 ||
+        s3 < 0x30 ||
+        s3 > 0x39) {
       continue;
     }
-    if (_isAsciiIdentifier(prev) && _isAsciiIdentifier(next)) {
-      continue;
-    }
+    if (s0 == 0x30 && s1 == 0x30 && s2 == 0x30 && s3 == 0x30) continue;
+    p += 4;
+
+    final next = p < len ? text.codeUnitAt(p) : null;
+    if (_isAsciiDigit(next)) continue;
+    if (_isAsciiIdentifier(prev) && _isAsciiIdentifier(next)) continue;
     return true;
   }
   return false;

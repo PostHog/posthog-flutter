@@ -767,10 +767,27 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     }
   }
 
+  /// Whether this platform supports Android/iOS mobile session replay network
+  /// capture.
+  @internal
+  bool get supportsMobileNetworkReplay => isSupportedPlatform() && !isMacOS();
+
+  Future<Map<Object?, Object?>?> _fetchNativeReplayState() async {
+    if (!supportsMobileNetworkReplay) return null;
+    try {
+      final state = await _invoke('getSessionReplayState');
+      return state is Map ? state : null;
+    } catch (e) {
+      printIfDebug('Exception on getSessionReplayState: $e');
+      return null;
+    }
+  }
+
   @override
   Future<void> reset() async {
     PostHogNetworkCaptureState.instance.onReset();
     if (!isSupportedPlatform()) {
+      PostHogNetworkCaptureState.instance.onResetSettled();
       return;
     }
 
@@ -778,6 +795,10 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       await _invoke('reset', _flagsGenerationArguments());
     } on PlatformException catch (exception) {
       printIfDebug('Exeption on reset: $exception');
+    } finally {
+      final reconciled = await _fetchNativeReplayState();
+      PostHogNetworkCaptureState.instance
+          .onResetSettled(reconciledState: reconciled);
     }
   }
 
@@ -785,6 +806,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   Future<void> optOut() async {
     PostHogNetworkCaptureState.instance.onOptOut();
     if (!isSupportedPlatform()) {
+      PostHogNetworkCaptureState.instance.onOptOutSettled();
       return;
     }
 
@@ -792,6 +814,10 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       await _invoke('disable');
     } on PlatformException catch (exception) {
       printIfDebug('Exeption on disable: $exception');
+    } finally {
+      final reconciled = await _fetchNativeReplayState();
+      PostHogNetworkCaptureState.instance
+          .onOptOutSettled(reconciledState: reconciled);
     }
   }
 
@@ -806,6 +832,10 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       await _invoke('enable');
     } on PlatformException catch (exception) {
       printIfDebug('Exeption on enable: $exception');
+    } finally {
+      final reconciled = await _fetchNativeReplayState();
+      PostHogNetworkCaptureState.instance
+          .onOptInSettled(reconciledState: reconciled);
     }
   }
 
@@ -1330,7 +1360,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   @override
   Future<void> startSessionRecording({bool resumeCurrent = true}) async {
-    if (!isSupportedPlatform() || isMacOS()) {
+    if (!supportsMobileNetworkReplay) {
       return;
     }
 
@@ -1339,15 +1369,16 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     } on PlatformException catch (exception) {
       printIfDebug('Exception on startSessionRecording: $exception');
     } finally {
+      final reconciled = await _fetchNativeReplayState();
       PostHogNetworkCaptureState.instance
-          .onManagedStartSessionRecordingSettled();
+          .onManagedStartSessionRecordingSettled(reconciledState: reconciled);
     }
   }
 
   @override
   Future<void> stopSessionRecording() async {
     PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
-    if (!isSupportedPlatform() || isMacOS()) {
+    if (!supportsMobileNetworkReplay) {
       PostHogNetworkCaptureState.instance
           .onManagedStopSessionRecordingSettled();
       return;
@@ -1358,8 +1389,9 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     } on PlatformException catch (exception) {
       printIfDebug('Exception on stopSessionRecording: $exception');
     } finally {
+      final reconciled = await _fetchNativeReplayState();
       PostHogNetworkCaptureState.instance
-          .onManagedStopSessionRecordingSettled();
+          .onManagedStopSessionRecordingSettled(reconciledState: reconciled);
     }
   }
 
@@ -1376,11 +1408,12 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     String? requestBody,
     String? responseBody,
   }) {
-    if (!isSupportedPlatform() || isMacOS()) {
+    if (!supportsMobileNetworkReplay) {
       return;
     }
     final config = _config ?? Posthog().config;
-    if (config?.sessionReplayConfig.captureNetworkTelemetry == false) {
+    final replayConfig = config?.sessionReplayConfig;
+    if (replayConfig?.captureNetworkTelemetry == false) {
       return;
     }
     if (!isHttpOrHttpsUrl(url)) {
@@ -1404,11 +1437,38 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
             !startSnapshot.optedOut &&
             startSnapshot.remoteNetworkTiming;
     final allowHeadersAtStart = allowPayloadsAtStart &&
-        (config?.sessionReplayConfig.captureNetworkHeaders ?? false) &&
+        (replayConfig?.captureNetworkHeaders ?? false) &&
         startSnapshot.remoteNetworkHeaders;
     final allowBodiesAtStart = allowPayloadsAtStart &&
-        (config?.sessionReplayConfig.captureNetworkBodies ?? false) &&
+        (replayConfig?.captureNetworkBodies ?? false) &&
         startSnapshot.remoteNetworkBodies;
+    final hasCallback = replayConfig?.maskCapturedNetworkRequest != null;
+
+    // Plain timing-only calls (no headers, no bodies, no callback) bypass the
+    // 32-record post-copy queue so ordinary bursts do not drop timing records.
+    if (!allowHeadersAtStart && !allowBodiesAtStart && !hasCallback) {
+      final gates = PostHogNetworkCaptureState.instance.evaluateGates(
+        start: startSnapshot,
+        localTimingEnabled: replayConfig?.captureNetworkTelemetry ?? true,
+        localHeadersEnabled: false,
+        localBodiesEnabled: false,
+        hasMaskCallback: false,
+      );
+      if (!gates.allowRecord) return;
+      sendCleanedNetworkRequest(
+        PostHogCapturedNetworkRequest(
+          url: stripUrlCredentialsAndFragment(url).toString(),
+          method: method,
+          statusCode: statusCode,
+          startTime: startTime,
+          duration: duration.isNegative ? Duration.zero : duration,
+          transferSize:
+              (transferSize != null && transferSize > 0) ? transferSize : null,
+        ),
+        startSnapshot,
+      );
+      return;
+    }
 
     final requestPayload = allowBodiesAtStart
         ? _cleanDirectPayload(

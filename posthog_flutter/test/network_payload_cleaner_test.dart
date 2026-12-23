@@ -111,7 +111,7 @@ void main() {
       expect(
         isOwnIngestionUrl(
             Uri.parse('$host/api/conversations/v1/widget/abc'), host),
-        isTrue,
+        isFalse,
       );
       expect(
         isOwnIngestionUrl(Uri.parse('$host/flags'), host),
@@ -536,7 +536,10 @@ void main() {
         ('Mastercard 2-series spaced', '2223 0031 2200 3222'),
         ('Discover', '6011 1111 1111 1117'),
         ('Amex', '3782 822463 10005'),
-        ('Diners', '3056 9309 0259 04'),
+        ('Diners 300', '30000000000004'),
+        ('Diners 305', '3056 9309 0259 04'),
+        ('Diners 36', '36000000000008'),
+        ('Diners 38', '38000000000006'),
         ('JCB', '3530 1113 3330 0000'),
       ];
       for (final (label, number) in cards) {
@@ -558,6 +561,12 @@ void main() {
       expect(scrubBodyContent(invalidCard, isRequest: true), invalidCard);
     });
 
+    test('does not redact Diners 14-digit 39 prefix even when Luhn valid', () {
+      const diners39 = '{"card":"39000000000005"}';
+      expect(scrubBodyContent(diners39, isRequest: true), diners39);
+      expect(scrubBodyContent(diners39, isRequest: false), diners39);
+    });
+
     test('redacts "card1 4242 4242 4242 4242 3rd floor"', () {
       expect(
         scrubBodyContent('card1 4242 4242 4242 4242 3rd floor',
@@ -574,6 +583,14 @@ void main() {
       expect(
         scrubBodyContent('ssn=123456789', isRequest: false),
         '[SessionRecording] Response body redacted',
+      );
+      expect(
+        scrubBodyContent('ref-123-45-6789-end', isRequest: true),
+        '[SessionRecording] Request body redacted',
+      );
+      expect(
+        scrubBodyContent('abc123-45-6789def', isRequest: true),
+        'abc123-45-6789def',
       );
 
       for (final invalid in [
@@ -595,6 +612,30 @@ void main() {
       const uuid = '{"id":"a2086e30-2564-40d2-b260-074641cd3b89"}';
       expect(scrubBodyContent(timestamp, isRequest: false), timestamp);
       expect(scrubBodyContent(uuid, isRequest: false), uuid);
+    });
+
+    test(
+        'scrubs a 1,000,000-byte benign JSON body well under 150 ms in JIT mode',
+        () {
+      const chunk =
+          '{"id":"a2086e30-2564-40d2-b260-074641cd3b89","ts":1760000000008,'
+          '"ref":"12-34-5678","zip":"999-00-1234","note":"floor 3rd"},';
+      const maxPrefixLen = maxNetworkBodyBytes - 9;
+      final repeats = (maxPrefixLen - 1) ~/ chunk.length;
+      final prefix = '[${chunk * repeats}';
+      final padLength = maxNetworkBodyBytes - prefix.length - 9;
+      final largeBody = '$prefix{"p":"${'x' * padLength}"}]';
+      expect(largeBody.length, maxNetworkBodyBytes);
+
+      // Warm up JIT before measuring the 1 MB scan.
+      scrubBodyContent(chunk, isRequest: false);
+
+      final stopwatch = Stopwatch()..start();
+      final result = scrubBodyContent(largeBody, isRequest: false);
+      stopwatch.stop();
+
+      expect(result, same(largeBody));
+      expect(stopwatch.elapsedMilliseconds, lessThan(150));
     });
 
     test('matches all 11 keywords case-insensitively in exact precedence order',

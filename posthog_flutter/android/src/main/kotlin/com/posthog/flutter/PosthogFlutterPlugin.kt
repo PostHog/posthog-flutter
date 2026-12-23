@@ -48,6 +48,7 @@ import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import io.flutter.plugin.common.PluginRegistry
 import java.util.Date
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
@@ -280,13 +281,11 @@ class PosthogFlutterPlugin :
                     loaded.toFlutterMap() + ("generation" to flagsGeneration),
                 )
             }
-        PostHog.setReplayNetworkMirrorStateListener { mirrorState ->
-            invokeFlutterMethod(
-                "onSessionReplayStateChanged",
-                replayNetworkStateToFlutterMap(mirrorState),
-            )
-        }
+        val listenerAlreadyInstalled = registerReplayMirrorPlugin(this)
         initPlugin()
+        if (listenerAlreadyInstalled) {
+            pushReplayNetworkState(replayNetworkMirrorState())
+        }
 
         channel.setMethodCallHandler(this)
         @Suppress("DEPRECATION")
@@ -576,6 +575,13 @@ class PosthogFlutterPlugin :
             "optedOut" to PostHog.isOptOut(),
         )
 
+    private fun pushReplayNetworkState(mirrorState: PostHogReplayNetworkMirrorState) {
+        invokeFlutterMethod(
+            "onSessionReplayStateChanged",
+            replayNetworkStateToFlutterMap(mirrorState),
+        )
+    }
+
     // peekSessionId(), not getSessionId(): the expiring accessor would rotate the
     // session from this read, moving where the idle and maximum-duration bounds
     // are applied. The send still resolves an expiring id, as it always has.
@@ -781,6 +787,7 @@ class PosthogFlutterPlugin :
             builtEvents.clear()
             updateFlagsGeneration(call)
             setupPostHog(args)
+            pushReplayNetworkState(replayNetworkMirrorState())
 
             result.success(null)
         } catch (e: Throwable) {
@@ -1031,7 +1038,7 @@ class PosthogFlutterPlugin :
         val engine = binding.flutterEngine
         engine.removeEngineLifecycleListener(engineLifecycleListener)
         stopOcclusionDetector()
-        PostHog.setReplayNetworkMirrorStateListener(null)
+        unregisterReplayMirrorPlugin(this)
         featureFlagsSubscription?.unsubscribe()
         featureFlagsSubscription = null
         flutterSurveysDelegate?.detachFromEngine()
@@ -2601,6 +2608,38 @@ class PosthogFlutterPlugin :
         internal fun resetPushIdentityRouteForTesting() {
             pushChannelCandidates.clear()
             activeChannel = null
+        }
+
+        private val replayMirrorLock = Any()
+        private val replayMirrorPlugins = CopyOnWriteArraySet<PosthogFlutterPlugin>()
+
+        private fun registerReplayMirrorPlugin(plugin: PosthogFlutterPlugin): Boolean =
+            synchronized(replayMirrorLock) {
+                val wasEmpty = replayMirrorPlugins.isEmpty()
+                replayMirrorPlugins.add(plugin)
+                if (wasEmpty) {
+                    PostHog.setReplayNetworkMirrorStateListener { mirrorState ->
+                        replayMirrorPlugins.forEach { it.pushReplayNetworkState(mirrorState) }
+                    }
+                }
+                !wasEmpty
+            }
+
+        private fun unregisterReplayMirrorPlugin(plugin: PosthogFlutterPlugin) {
+            synchronized(replayMirrorLock) {
+                replayMirrorPlugins.remove(plugin)
+                if (replayMirrorPlugins.isEmpty()) {
+                    PostHog.setReplayNetworkMirrorStateListener(null)
+                }
+            }
+        }
+
+        @VisibleForTesting
+        internal fun clearReplayMirrorPluginsForTesting() {
+            synchronized(replayMirrorLock) {
+                replayMirrorPlugins.clear()
+                PostHog.setReplayNetworkMirrorStateListener(null)
+            }
         }
 
         // On the companion so the closure can't capture a setup-time plugin. A null

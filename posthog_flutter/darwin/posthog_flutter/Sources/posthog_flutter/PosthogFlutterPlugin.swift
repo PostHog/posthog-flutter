@@ -42,7 +42,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     #endif
 
     static var instance: PosthogFlutterPlugin?
-    private var channel: FlutterMethodChannel?
+    var channel: FlutterMethodChannel?
 
     // Events built for the Dart beforeSend callbacks, keyed by uuid, until Dart
     // sends or drops them. Main-thread confined, like the channel callbacks.
@@ -1085,6 +1085,8 @@ extension PosthogFlutterPlugin {
             }
         }
         #if os(iOS)
+            replayNetworkStateUnsubscribe?()
+            replayNetworkStateUnsubscribe = nil
             DispatchQueue.main.async { [weak self] in
                 self?.stopOcclusionDetector()
             }

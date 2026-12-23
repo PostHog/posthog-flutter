@@ -1550,6 +1550,59 @@ void main() {
     });
 
     test(
+        'captures URL-encoded Map body using form-urlencoded wire format, not JSON',
+        () async {
+      await configureReplay();
+      final dio = newDio(_FakeAdapter());
+
+      await dio.post<Object?>(
+        'https://example.com/form-map',
+        data: {'user': 'ada', 'greeting': 'hello world'},
+        options: Options(contentType: Headers.formUrlEncodedContentType),
+      );
+      await _drainMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(
+        platform.calls.single.requestBody,
+        'user=ada&greeting=hello+world',
+      );
+    });
+
+    test(
+        'omits raw undecoded gzip response bodies including Content-Length > 1MB',
+        () async {
+      await configureReplay();
+      final rawGzip = Uint8List.fromList([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
+      final dio = newDio(
+        _FakeAdapter(
+          bodyBuilder: (options) => ResponseBody.fromBytes(
+            rawGzip,
+            200,
+            headers: {
+              'content-type': ['application/json'],
+              'content-encoding': ['gzip'],
+              if (options.uri.path == '/gz-big') 'content-length': ['5000000'],
+            },
+          ),
+        ),
+      );
+
+      final smallRes = await dio.get<List<int>>('https://example.com/gz-small',
+          options: Options(responseType: ResponseType.bytes));
+      final bigRes = await dio.get<List<int>>('https://example.com/gz-big',
+          options: Options(responseType: ResponseType.bytes));
+      await _drainMacrotasks();
+      await _drainMacrotasks();
+
+      expect(smallRes.data, rawGzip);
+      expect(bigRes.data, rawGzip);
+      expect(platform.calls, hasLength(2));
+      expect(platform.calls[0].responseBody, isNull);
+      expect(platform.calls[1].responseBody, isNull);
+    });
+
+    test(
         'skips non-http(s) schemes, WebSocket upgrades, and own-ingestion URLs',
         () async {
       await configureReplay();

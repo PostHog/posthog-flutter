@@ -1,12 +1,15 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../posthog.dart';
 import '../posthog_flutter_io.dart';
 import '../posthog_flutter_platform_interface.dart';
 import 'network_capture_queue.dart';
 import 'network_capture_state.dart';
 import 'network_payload_cleaner.dart';
+import 'posthog_captured_network_request.dart';
 
 /// Per-request network capture helper shared by `posthog_dio`, `posthog_http`
 /// (`PostHogHttpClient`), and `PostHogHttpOverrides`.
@@ -45,6 +48,16 @@ class PostHogNetworkCaptureSession {
   bool _finished = false;
   bool _skipped = false;
 
+  static bool _isSupportedReplayPlatform() {
+    if (kIsWeb) return false;
+    final platform = PosthogFlutterPlatformInterface.instance;
+    if (platform is UnsupportedNetworkReplayPlatform) return false;
+    if (platform is PosthogFlutterIO) {
+      return platform.supportsMobileNetworkReplay;
+    }
+    return true;
+  }
+
   /// Begins tracking a network request synchronously at request start.
   static PostHogNetworkCaptureSession start({
     required Uri url,
@@ -64,7 +77,9 @@ class PostHogNetworkCaptureSession {
 
     final snapshot = captureState.snapshotAtStart();
 
-    final isAllowedTarget = isHttpOrHttpsUrl(url) &&
+    final supportedPlatform = _isSupportedReplayPlatform();
+    final isAllowedTarget = supportedPlatform &&
+        isHttpOrHttpsUrl(url) &&
         !isWebSocketUpgradeHeaders(requestHeaders) &&
         !isOwnIngestionUrl(url, config?.host);
 
@@ -262,39 +277,64 @@ class PostHogNetworkCaptureSession {
   }) {
     if (_finished) return;
     _finished = true;
-    if (!shouldRecord || _skipped) return;
+    if (!shouldRecord || _skipped || !_isSupportedReplayPlatform()) return;
 
     final effectiveUrl = urlOverride ?? url;
     final effectiveMethod = methodOverride ?? method;
     if (!isHttpOrHttpsUrl(effectiveUrl)) return;
     if (isWebSocketUpgradeHeaders(requestHeaders)) return;
-    if (isOwnIngestionUrl(effectiveUrl, Posthog().config?.host)) return;
+    final config = Posthog().config;
+    if (isOwnIngestionUrl(effectiveUrl, config?.host)) return;
 
     final duration = durationOverride ?? _stopwatch.elapsed;
     final platform = PosthogFlutterPlatformInterface.instance;
+    final replayConfig = config?.sessionReplayConfig;
+    final hasCallback = replayConfig?.maskCapturedNetworkRequest != null;
 
-    final hasCallback =
-        Posthog().config?.sessionReplayConfig.maskCapturedNetworkRequest !=
-            null;
-    final needsOffPathPipeline = platform is PosthogFlutterIO ||
-        shouldCaptureHeaders ||
-        shouldCaptureBodies ||
-        hasCallback ||
-        startSnapshot.mirrorState != PostHogNetworkReplayMirrorState.unknown;
+    // Plain timing-only records (no headers, no bodies, no callback) bypass
+    // the 32-record post-copy queue so ordinary concurrent request bursts do
+    // not drop timing entries.
+    final needsPostCopyQueue =
+        shouldCaptureHeaders || shouldCaptureBodies || hasCallback;
 
-    if (!needsOffPathPipeline) {
-      // Timing-only path on custom/fake platform implementations (for example
-      // adapter unit tests using a fake platform without configuring replay
-      // payloads): preserve direct synchronous dispatch to Posthog().
+    if (!needsPostCopyQueue) {
+      final gates = _state.evaluateGates(
+        start: startSnapshot,
+        localTimingEnabled: replayConfig?.captureNetworkTelemetry ?? true,
+        localHeadersEnabled: false,
+        localBodiesEnabled: false,
+        hasMaskCallback: false,
+      );
+      if (!gates.allowRecord) return;
+
+      final cleanedUrl = stripUrlCredentialsAndFragment(effectiveUrl);
+      final clampedDuration = duration.isNegative ? Duration.zero : duration;
+      final sanitizedTransferSize =
+          (transferSize != null && transferSize > 0) ? transferSize : null;
+
       try {
-        Posthog().captureNetworkRequest(
-          url: stripUrlCredentialsAndFragment(effectiveUrl),
-          method: effectiveMethod,
-          statusCode: statusCode,
-          startTime: startTime,
-          duration: duration,
-          transferSize: transferSize,
-        );
+        if (platform is PosthogFlutterIO) {
+          platform.sendCleanedNetworkRequest(
+            PostHogCapturedNetworkRequest(
+              url: cleanedUrl.toString(),
+              method: effectiveMethod,
+              statusCode: statusCode,
+              startTime: startTime,
+              duration: clampedDuration,
+              transferSize: sanitizedTransferSize,
+            ),
+            startSnapshot,
+          );
+        } else {
+          Posthog().captureNetworkRequest(
+            url: cleanedUrl,
+            method: effectiveMethod,
+            statusCode: statusCode,
+            startTime: startTime,
+            duration: clampedDuration,
+            transferSize: sanitizedTransferSize,
+          );
+        }
       } catch (_) {}
       return;
     }

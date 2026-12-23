@@ -145,6 +145,27 @@ class _PostHogAdapter implements HttpClientAdapter {
             ),
         };
       }
+      if (data is Map<String, Object?> &&
+          _isFormUrlEncoded(requestHeaders, options.contentType)) {
+        final effectiveHeaders =
+            _headersWithOptionContentType(requestHeaders, options.contentType);
+        // Avoid URL-encoding unless Steps 1-3 actually allow capturing.
+        final eligibility = session.evaluateRequestBody(
+          hasBody: true,
+          requestHeaders: effectiveHeaders,
+          declaredContentLength: declaredContentLength,
+        );
+        return switch (eligibility.kind) {
+          BodyEligibilityKind.omit => null,
+          BodyEligibilityKind.placeholder =>
+            CapturedBodyPayload.placeholder(eligibility.placeholder!),
+          BodyEligibilityKind.capture => session.captureInMemoryRequestBody(
+              data: Transformer.urlEncodeMap(data, options.listFormat),
+              requestHeaders: effectiveHeaders,
+              declaredContentLength: declaredContentLength,
+            ),
+        };
+      }
       return session.captureInMemoryRequestBody(
         data: data,
         requestHeaders: requestHeaders,
@@ -153,6 +174,37 @@ class _PostHogAdapter implements HttpClientAdapter {
     } catch (_) {
       return null;
     }
+  }
+
+  static bool _isFormUrlEncoded(
+    Map<String, List<String>> requestHeaders,
+    String? optionContentType,
+  ) {
+    final headerContentType =
+        firstHeaderValue(requestHeaders, Headers.contentTypeHeader);
+    final effective =
+        (headerContentType != null && headerContentType.isNotEmpty)
+            ? headerContentType
+            : optionContentType;
+    return effective != null &&
+        effective.toLowerCase().contains(Headers.formUrlEncodedContentType);
+  }
+
+  static Map<String, List<String>> _headersWithOptionContentType(
+    Map<String, List<String>> requestHeaders,
+    String? optionContentType,
+  ) {
+    final headerContentType =
+        firstHeaderValue(requestHeaders, Headers.contentTypeHeader);
+    if ((headerContentType != null && headerContentType.isNotEmpty) ||
+        optionContentType == null ||
+        optionContentType.isEmpty) {
+      return requestHeaders;
+    }
+    return {
+      ...requestHeaders,
+      Headers.contentTypeHeader: <String>[optionContentType],
+    };
   }
 
   // Inner adapters attach the options they received to DioExceptions; swap back
@@ -283,7 +335,9 @@ class _PendingRecord {
             );
           case BodyEligibilityKind.capture:
             _awaitingStream = true;
-            final collector = BoundedByteCollector();
+            final collector = BoundedByteCollector(
+              sniffUndecodedGzip: _hasGzipContentEncoding(responseHeaders),
+            );
             final statusCode = response.statusCode;
             response.stream = teeNetworkUint8ListStream(
               response.stream,
@@ -346,6 +400,15 @@ Map<String, List<String>> _copyHeaders(Map<String, List<String>> headers) => {
       for (final entry in headers.entries)
         entry.key: List<String>.of(entry.value),
     };
+
+bool _hasGzipContentEncoding(Map<String, List<String>>? headers) {
+  for (final value in headerValues(headers, 'content-encoding')) {
+    for (final part in value.split(',')) {
+      if (part.trim().toLowerCase() == 'gzip') return true;
+    }
+  }
+  return false;
+}
 
 int? _combineLengths(int? sent, int? received) {
   if (sent == null && received == null) return null;

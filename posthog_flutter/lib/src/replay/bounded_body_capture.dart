@@ -9,13 +9,19 @@ import 'network_payload_cleaner.dart';
 /// As soon as the running total passes [maxBytes], the buffer is cleared
 /// immediately and [overflowed] becomes `true`.
 class BoundedByteCollector {
-  BoundedByteCollector({this.maxBytes = maxNetworkBodyBytes});
+  BoundedByteCollector({
+    this.maxBytes = maxNetworkBodyBytes,
+    this.sniffUndecodedGzip = false,
+  });
 
   final int maxBytes;
+  final bool sniffUndecodedGzip;
 
   final List<Uint8List> _chunks = <Uint8List>[];
   int _bufferedBytes = 0;
   int _totalBytes = 0;
+  int _sniffCount = 0;
+  int _firstByte = -1;
   bool _overflowed = false;
   bool _discarded = false;
   bool _failed = false;
@@ -49,6 +55,21 @@ class BoundedByteCollector {
   void _appendBytes(List<int> chunk, {required bool copy}) {
     _totalBytes += chunk.length;
     if (_overflowed || _discarded || _failed) return;
+
+    // Bail out immediately on chunk 1 when sniffing raw undecoded gzip bytes
+    // (0x1f 0x8b) so we neither buffer nor emit bodyTooLargeMarker for them.
+    if (sniffUndecodedGzip && _sniffCount < 2) {
+      for (var i = 0; i < chunk.length && _sniffCount < 2; i++) {
+        final b = chunk[i] & 0xFF;
+        if (_sniffCount == 0) {
+          _firstByte = b;
+        } else if (_firstByte == 0x1F && b == 0x8B) {
+          discard();
+          return;
+        }
+        _sniffCount++;
+      }
+    }
 
     if (_bufferedBytes + chunk.length > maxBytes) {
       markOverflowed();

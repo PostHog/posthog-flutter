@@ -9,6 +9,7 @@ import 'package:posthog_flutter/src/posthog_flutter_desktop.dart';
 import 'package:posthog_flutter/src/posthog_flutter_io.dart';
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_flutter/src/replay/network_capture_queue.dart';
+import 'package:posthog_flutter/src/replay/network_capture_session.dart';
 import 'package:posthog_flutter/src/replay/network_capture_state.dart';
 
 void main() {
@@ -525,6 +526,329 @@ void main() {
     });
 
     test(
+        'startSessionRecording reconciles mirror state via getSessionReplayState without a pushed event',
+        () async {
+      final config = PostHogConfig('test_project_token')
+        ..sessionReplayConfig.captureNetworkHeaders = true
+        ..sessionReplayConfig.captureNetworkBodies = true;
+      await io.setup(config);
+
+      var nativeState = <String, Object?>{
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      };
+      onMethodCall = (call) async {
+        switch (call.method) {
+          case 'stopSessionRecording':
+            nativeState = {
+              ...nativeState,
+              'isActive': false,
+              'explicitlyStopped': true,
+              'stopGeneration': 1,
+            };
+            return null;
+          case 'startSessionRecording':
+            nativeState = {
+              ...nativeState,
+              'isActive': true,
+              'explicitlyStopped': false,
+              'replayActivationGeneration': 2,
+              'stopGeneration': 1,
+            };
+            return null;
+          case 'getSessionReplayState':
+            return Map<String, Object?>.from(nativeState);
+          default:
+            return null;
+        }
+      };
+
+      await pushReplayState(nativeState);
+      await io.stopSessionRecording();
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.knownInactive,
+      );
+
+      await io.startSessionRecording();
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.active,
+      );
+
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/after-start'),
+        method: 'POST',
+        statusCode: 200,
+        startTime: start,
+        duration: const Duration(milliseconds: 12),
+        requestHeaders: {'Content-Type': 'application/json'},
+        responseHeaders: {'X-Trace': 'trace-2'},
+        requestBody: '{"hello":"world"}',
+        responseBody: '{"ok":true}',
+      );
+      await flush();
+
+      expect(networkCalls(), hasLength(1));
+      expect(networkCalls().single.arguments, {
+        'url': 'https://example.com/after-start',
+        'method': 'POST',
+        'statusCode': 200,
+        'startTimestampMs': 1700000000000,
+        'durationMs': 12,
+        'requestHeaders': {'content-type': 'application/json'},
+        'responseHeaders': {'x-trace': 'trace-2'},
+        'requestBody': '{"hello":"world"}',
+        'responseBody': '{"ok":true}',
+        'startMirrorState': 'active',
+        'replayActivationGeneration': 2,
+        'stopGeneration': 1,
+        'lifecycleGeneration': 1,
+      });
+    });
+
+    test(
+        'timing-only direct captureNetworkRequest calls bypass the 32-record queue cap',
+        () async {
+      for (var i = 0; i < 45; i++) {
+        io.captureNetworkRequest(
+          url: Uri.parse('https://example.com/timing/$i'),
+          method: 'GET',
+          statusCode: 200,
+          startTime: start,
+          duration: const Duration(milliseconds: 5),
+        );
+      }
+      await flush();
+
+      expect(networkCalls(), hasLength(45));
+    });
+
+    test(
+        'stopSessionRecording from unknown ignores stale pre-stop active push while stop is in flight',
+        () async {
+      final stopCompleter = Completer<Object?>();
+      onMethodCall = (call) async {
+        if (call.method == 'stopSessionRecording') {
+          return stopCompleter.future;
+        }
+        if (call.method == 'getSessionReplayState') {
+          return {
+            'isActive': false,
+            'explicitlyStopped': true,
+            'optedOut': false,
+            'replayActivationGeneration': 1,
+            'stopGeneration': 1,
+            'lifecycleGeneration': 1,
+            'remoteNetworkTiming': true,
+            'remoteNetworkHeaders': true,
+            'remoteNetworkBodies': true,
+          };
+        }
+        return null;
+      };
+
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.unknown,
+      );
+      final stopFuture = io.stopSessionRecording();
+
+      await pushReplayState({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 1,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.knownInactive,
+      );
+      expect(PostHogNetworkCaptureState.instance.explicitlyStopped, isTrue);
+
+      stopCompleter.complete(null);
+      await stopFuture;
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.knownInactive,
+      );
+      expect(PostHogNetworkCaptureState.instance.explicitlyStopped, isTrue);
+    });
+
+    test(
+        'failed stopSessionRecording reconciles mirror state via getSessionReplayState',
+        () async {
+      final activeState = <String, Object?>{
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      };
+      await pushReplayState(activeState);
+
+      onMethodCall = (call) async {
+        if (call.method == 'stopSessionRecording') {
+          throw PlatformException(code: 'stop_failed');
+        }
+        if (call.method == 'getSessionReplayState') {
+          return activeState;
+        }
+        return null;
+      };
+
+      await io.stopSessionRecording();
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.active,
+      );
+      expect(PostHogNetworkCaptureState.instance.explicitlyStopped, isFalse);
+    });
+
+    test(
+        'optOut ignores stale pre-optOut active push while disable is in flight',
+        () async {
+      await pushReplayState({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+
+      final disableCompleter = Completer<Object?>();
+      onMethodCall = (call) async {
+        if (call.method == 'disable') {
+          return disableCompleter.future;
+        }
+        if (call.method == 'getSessionReplayState') {
+          return {
+            'isActive': false,
+            'explicitlyStopped': false,
+            'optedOut': true,
+            'replayActivationGeneration': 1,
+            'stopGeneration': 0,
+            'lifecycleGeneration': 1,
+            'remoteNetworkTiming': true,
+            'remoteNetworkHeaders': true,
+            'remoteNetworkBodies': true,
+          };
+        }
+        return null;
+      };
+
+      final optOutFuture = io.optOut();
+      await pushReplayState({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+      expect(PostHogNetworkCaptureState.instance.optedOut, isTrue);
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.knownInactive,
+      );
+
+      disableCompleter.complete(null);
+      await optOutFuture;
+      expect(PostHogNetworkCaptureState.instance.optedOut, isTrue);
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.knownInactive,
+      );
+    });
+
+    test(
+        'close keeps nativeLifecycleGeneration monotonic and ignores stale pre-close active push',
+        () async {
+      await pushReplayState({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 2,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+
+      await io.close();
+      expect(PostHogNetworkCaptureState.instance.nativeLifecycleGeneration, 2);
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.unknown,
+      );
+
+      await pushReplayState({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.unknown,
+      );
+      expect(PostHogNetworkCaptureState.instance.nativeLifecycleGeneration, 2);
+    });
+
+    test(
+        'mirror unknown with maskCapturedNetworkRequest drops locally without invoking callback or sending',
+        () async {
+      var callbackCalls = 0;
+      final config = PostHogConfig('test_project_token')
+        ..sessionReplayConfig.maskCapturedNetworkRequest = (request) {
+          callbackCalls++;
+          return request;
+        };
+      await io.setup(config);
+
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/api'),
+        method: 'GET',
+        statusCode: 200,
+        startTime: start,
+        duration: const Duration(milliseconds: 10),
+      );
+      await flush();
+
+      expect(callbackCalls, 0);
+      expect(networkCalls(), isEmpty);
+    });
+
+    test(
         'drops own-ingestion URLs and non-http(s) URLs before maskCapturedNetworkRequest',
         () async {
       var callbackCalls = 0;
@@ -535,13 +859,23 @@ void main() {
           return request;
         };
       await io.setup(config);
+      await pushReplayState({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
 
       final droppedUrls = [
         'https://us.i.posthog.com/s/',
         'https://us.i.posthog.com/batch',
         'https://us.i.posthog.com/e/',
         'https://us.i.posthog.com/i/v0/e/',
-        'https://us.i.posthog.com/api/conversations/v1/widget/123',
         'data:text/plain,hello',
         'file:///tmp/secret.txt',
       ];
@@ -559,6 +893,24 @@ void main() {
 
       expect(callbackCalls, 0);
       expect(networkCalls(), isEmpty);
+
+      // Conversations widget endpoint is not an own-ingestion path.
+      io.captureNetworkRequest(
+        url: Uri.parse(
+            'https://us.i.posthog.com/api/conversations/v1/widget/123'),
+        method: 'POST',
+        statusCode: 200,
+        startTime: start,
+        duration: const Duration(milliseconds: 10),
+      );
+      await flush();
+
+      expect(callbackCalls, 1);
+      expect(networkCalls(), hasLength(1));
+      expect(
+        (networkCalls().single.arguments as Map)['url'],
+        'https://us.i.posthog.com/api/conversations/v1/widget/123',
+      );
     });
   });
 
@@ -579,6 +931,56 @@ void main() {
       await flush();
 
       expect(networkCalls(), isEmpty);
+    });
+
+    test(
+        'PostHogNetworkCaptureSession does not invoke maskCapturedNetworkRequest on desktop',
+        () async {
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      final platform = PosthogFlutterDesktop(
+        appDirectory: () async => null,
+        appInfo: const DesktopAppInfo(),
+        timezone: null,
+      );
+      PosthogFlutterPlatformInterface.instance = platform;
+
+      var callbackCalls = 0;
+      final config = PostHogConfig('test_project_token')
+        ..sessionReplayConfig.captureNetworkHeaders = true
+        ..sessionReplayConfig.captureNetworkBodies = true
+        ..sessionReplayConfig.maskCapturedNetworkRequest = (request) {
+          callbackCalls++;
+          return request;
+        };
+
+      try {
+        await Posthog().setup(config);
+        PostHogNetworkCaptureState.instance.applyNativeState(
+          isActive: true,
+          explicitlyStopped: false,
+          optedOut: false,
+          replayActivationGeneration: 1,
+          stopGeneration: 0,
+          lifecycleGeneration: 1,
+          remoteNetworkTiming: true,
+          remoteNetworkHeaders: true,
+          remoteNetworkBodies: true,
+        );
+
+        final session = PostHogNetworkCaptureSession.start(
+          url: Uri.parse('https://example.com/desktop'),
+          method: 'GET',
+        );
+        session.finish(statusCode: 200);
+        await flush();
+
+        expect(session.shouldRecord, isFalse);
+        expect(callbackCalls, 0);
+        expect(networkCalls(), isEmpty);
+      } finally {
+        await Posthog().close();
+        PosthogFlutterPlatformInterface.instance = previousPlatform;
+      }
     });
   });
 

@@ -147,7 +147,9 @@ class PostHogHttpClient extends http.BaseClient {
         );
         return response;
       case BodyEligibilityKind.capture:
-        final collector = BoundedByteCollector();
+        final collector = BoundedByteCollector(
+          sniffUndecodedGzip: _hasGzipContentEncoding(resHeaders),
+        );
         final capturedSession = session;
         final charset = eligibility.charset;
         // Capture scalars only so `request` (and its bodyBytes) can be GC'd
@@ -192,6 +194,15 @@ class PostHogHttpClient extends http.BaseClient {
     return <String, List<String>>{
       for (final entry in headers.entries) entry.key: <String>[entry.value],
     };
+  }
+
+  static bool _hasGzipContentEncoding(Map<String, List<String>>? headers) {
+    for (final value in headerValues(headers, 'content-encoding')) {
+      for (final part in value.split(',')) {
+        if (part.trim().toLowerCase() == 'gzip') return true;
+      }
+    }
+    return false;
   }
 
   static void _finishSafely(

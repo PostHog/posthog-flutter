@@ -3,9 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:posthog_flutter/posthog_flutter.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/posthog_flutter_io.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 // ignore: implementation_imports
@@ -1760,6 +1763,215 @@ void main() {
       );
     });
 
+    test(
+        'manual response.redirect() still records the 302 when body capture is enabled',
+        () async {
+      await enableReplayPayloads(captureBodies: true);
+      handler = (request) async {
+        if (request.uri.path == '/from') {
+          request.response
+            ..statusCode = 302
+            ..headers.set('location', '/to')
+            ..headers.set('content-type', 'text/plain')
+            ..write('Redirecting...');
+        } else {
+          request.response
+            ..statusCode = 200
+            ..headers.set('content-type', 'text/plain')
+            ..write('arrived');
+        }
+        await request.response.close();
+      };
+
+      late String finalBody;
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/from'));
+        request.followRedirects = false;
+        final response = await request.close();
+        final redirected = await response.redirect();
+        finalBody = await readBody(redirected);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(finalBody, 'arrived');
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.url, url('/from'));
+      expect(platform.calls.single.statusCode, 302);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(platform.calls.single.transferSize, isNull);
+    });
+
+    test(
+        'writeAll stays lazy on octet-stream and stops buffering past 1MB while delivering all items',
+        () async {
+      await enableReplayPayloads(captureBodies: true);
+
+      // (a) application/octet-stream: 0 items pulled before _inner.writeAll consumes them.
+      var pulledBeforeInner = -1;
+      var pulled = 0;
+      Iterable<Object?> octetItems() sync* {
+        for (var i = 0; i < 3; i++) {
+          pulled++;
+          yield 'chunk-$i';
+        }
+      }
+
+      final deliveredOctet = <Object?>[];
+      final octetReq = _WriteAllCaptureRequest(
+        Uri.parse('https://example.com/bin'),
+        onWriteAll: (objects, separator) {
+          pulledBeforeInner = pulled;
+          deliveredOctet.addAll(objects);
+        },
+      )..headers.set('content-type', 'application/octet-stream');
+      await withHook(
+        () async {
+          final req = await HttpClient().postUrl(octetReq.uri);
+          req.headers.set('content-type', 'application/octet-stream');
+          req.writeAll(octetItems(), ',');
+          final res = await req.close();
+          await readBody(res);
+        },
+        previous: _ClientOverrides(
+          _FakeClient(
+            (_) => Future<HttpClientRequest>.value(octetReq),
+          ),
+        ),
+      );
+      await flushMacrotasks();
+
+      expect(pulledBeforeInner, 0);
+      expect(deliveredOctet, ['chunk-0', 'chunk-1', 'chunk-2']);
+      expect(platform.calls.single.requestBody, isNull);
+
+      // (b) >1 MB lazy generator stops buffering at 1,000,000 bytes, emits
+      // bodyTooLargeMarker, and still delivers every item to _inner.
+      platform.calls.clear();
+      final items = List<_CountingString>.generate(
+        1100,
+        (_) => _CountingString('a' * 1000),
+      );
+      Iterable<Object?> bigItems() sync* {
+        for (final item in items) {
+          yield item;
+        }
+      }
+
+      var receivedBytes = 0;
+      handler = (request) async {
+        await for (final chunk in request) {
+          receivedBytes += chunk.length;
+        }
+        request.response.headers.set('content-type', 'text/plain');
+        request.response.write('ok');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final req = await client.postUrl(url('/big-write-all'));
+        req.headers.set('content-type', 'text/plain');
+        req.writeAll(bigItems());
+        final res = await req.close();
+        await readBody(res);
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(receivedBytes, 1100 * 1000);
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.requestBody, bodyTooLargeMarker);
+      // Items 0..1000 are captured (toString called by both _inner and tee);
+      // item 1000 trips overflow, so items 1001..1099 are never captured.
+      expect(items.first.toStringCalls, 2);
+      expect(items[1000].toStringCalls, 2);
+      expect(
+        items.sublist(1001).every((item) => item.toStringCalls == 1),
+        isTrue,
+      );
+    });
+
+    test(
+        'default timing-only config records all 45 concurrent requests through PosthogFlutterIO without dropping at 32',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      // TestWidgetsFlutterBinding installs a mock HttpOverrides that returns
+      // 400 with no loopback request; restore the prior global override so
+      // this test exercises 45 real concurrent loopback requests.
+      HttpOverrides.global = globalBefore;
+      const channel = MethodChannel('posthog_flutter');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final sentEvents = <Map<Object?, Object?>>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'sendNetworkEvent') {
+          sentEvents.add(call.arguments as Map<Object?, Object?>);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final ioPlatform = PosthogFlutterIO();
+      PosthogFlutterPlatformInterface.instance = ioPlatform;
+      addTearDown(() => PosthogFlutterPlatformInterface.instance = platform);
+
+      final config = PostHogConfig('test_project_token')..sessionReplay = true;
+      expect(config.sessionReplayConfig.captureNetworkHeaders, isFalse);
+      expect(config.sessionReplayConfig.captureNetworkBodies, isFalse);
+      expect(config.sessionReplayConfig.maskCapturedNetworkRequest, isNull);
+      await Posthog().setup(config);
+      PostHogNetworkCaptureState.instance.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+      );
+
+      handler = (request) async {
+        request.response.write('ok');
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        await Future.wait(
+          List.generate(45, (i) async {
+            final req = await client.getUrl(url('/burst/$i'));
+            final res = await req.close();
+            await readBody(res);
+          }),
+        );
+        client.close();
+      });
+
+      for (var i = 0; i < 50 && sentEvents.length < 45; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      expect(sentEvents, hasLength(45));
+      expect(
+        sentEvents.map((e) => Uri.parse(e['url']! as String).path),
+        unorderedEquals([for (var i = 0; i < 45; i++) '/burst/$i']),
+      );
+      expect(
+        sentEvents.every(
+          (e) =>
+              e['requestHeaders'] == null &&
+              e['responseHeaders'] == null &&
+              e['requestBody'] == null &&
+              e['responseBody'] == null,
+        ),
+        isTrue,
+      );
+    });
+
     test('skips WebSocket upgrade and own-ingestion URLs', () async {
       await enableReplayPayloads(
           host: 'http://${server.address.host}:${server.port}');
@@ -1785,6 +1997,46 @@ void main() {
       expect(platform.calls, isEmpty);
     });
   });
+}
+
+class _CountingString {
+  _CountingString(this.value);
+
+  final String value;
+  int toStringCalls = 0;
+
+  @override
+  String toString() {
+    toStringCalls++;
+    return value;
+  }
+}
+
+class _WriteAllCaptureRequest implements HttpClientRequest {
+  _WriteAllCaptureRequest(this.uri, {required this.onWriteAll});
+
+  @override
+  final Uri uri;
+  final void Function(Iterable<Object?> objects, String separator) onWriteAll;
+  @override
+  String get method => 'POST';
+  @override
+  int contentLength = -1;
+  @override
+  Encoding encoding = utf8;
+  @override
+  final HttpHeaders headers = _MemoryHttpHeaders();
+
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) {
+    onWriteAll(objects, separator);
+  }
+
+  @override
+  Future<HttpClientResponse> close() async => _DenyHostResponse();
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _MemoryHttpHeaders implements HttpHeaders {

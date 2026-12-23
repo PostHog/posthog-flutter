@@ -1,8 +1,11 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:posthog_flutter/src/posthog.dart';
 import 'package:posthog_flutter/src/posthog_config.dart';
+import 'package:posthog_flutter/src/posthog_flutter_io.dart';
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_flutter/src/replay/network_capture_queue.dart';
 import 'package:posthog_flutter/src/replay/network_capture_state.dart';
 import 'package:posthog_flutter/src/replay/network_payload_cleaner.dart';
@@ -137,7 +140,26 @@ void main() {
       expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
       expect(state.explicitlyStopped, isTrue);
 
-      // Once native advances stopGeneration to 4, updates resume.
+      // Even stopGeneration=4 without explicitlyStopped=true is ignored while
+      // the managed stop is still pending.
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        replayActivationGeneration: 3,
+        stopGeneration: 4,
+        lifecycleGeneration: 1,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+      expect(state.explicitlyStopped, isTrue);
+
+      // Once native acknowledges the stop at stopGeneration=4, updates resume.
+      state.applyNativeState(
+        isActive: false,
+        explicitlyStopped: true,
+        replayActivationGeneration: 2,
+        stopGeneration: 4,
+        lifecycleGeneration: 1,
+      );
       state.applyNativeState(
         isActive: true,
         explicitlyStopped: false,
@@ -205,7 +227,95 @@ void main() {
       expect(state.remoteNetworkBodies, isTrue);
     });
 
-    test('close resets mirror, generations, and remote flags', () {
+    test(
+        'stopSessionRecording from unknown ignores stale pre-stop active push with stopGeneration 1',
+        () {
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
+      state.onManagedStopSessionRecording();
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+      expect(state.explicitlyStopped, isTrue);
+    });
+
+    test(
+        'stopSessionRecording from active ignores stale pre-stop inactive push without clearing explicitlyStopped',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      state.onManagedStopSessionRecording();
+
+      state.applyNativeState(
+        isActive: false,
+        explicitlyStopped: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+      expect(state.explicitlyStopped, isTrue);
+
+      state.applyNativeState(
+        isActive: false,
+        explicitlyStopped: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+      expect(state.explicitlyStopped, isTrue);
+    });
+
+    test(
+        'onManagedStopSessionRecordingSettled reconciles state when native stop did not take effect',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      state.onManagedStopSessionRecording();
+      expect(state.explicitlyStopped, isTrue);
+
+      state.onManagedStopSessionRecordingSettled(
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 1,
+          'stopGeneration': 0,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+      expect(state.explicitlyStopped, isFalse);
+    });
+
+    test(
+        'optOut ignores stale pre-optOut active push while opt-out is in flight',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      state.onOptOut();
+
+      state.applyNativeState(
+        isActive: true,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+      );
+      expect(state.optedOut, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+    });
+
+    test(
+        'close resets mirror and remote flags while keeping generations monotonic',
+        () {
       activateMirror(
         state,
         activationGen: 3,
@@ -222,12 +332,60 @@ void main() {
       expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
       expect(state.explicitlyStopped, isFalse);
       expect(state.optedOut, isFalse);
-      expect(state.replayActivationGeneration, 0);
-      expect(state.stopGeneration, 0);
-      expect(state.nativeLifecycleGeneration, 0);
+      expect(state.replayActivationGeneration, 3);
+      expect(state.stopGeneration, 2);
+      expect(state.nativeLifecycleGeneration, 4);
       expect(state.remoteNetworkTiming, isFalse);
       expect(state.remoteNetworkHeaders, isFalse);
       expect(state.remoteNetworkBodies, isFalse);
+
+      // Stale pre-close push is ignored both while closed and after re-setup.
+      state.applyNativeState(
+        isActive: true,
+        lifecycleGeneration: 1,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
+
+      state.onSetup(optOut: false);
+      state.applyNativeState(
+        isActive: true,
+        lifecycleGeneration: 1,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
+
+      state.applyNativeState(
+        isActive: true,
+        lifecycleGeneration: 5,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+      expect(state.nativeLifecycleGeneration, 5);
+    });
+
+    test(
+        'Posthog().stopSessionRecording() with PosthogFlutterIO increments localStopGeneration once',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('posthog_flutter');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+      PosthogFlutterPlatformInterface.instance = PosthogFlutterIO();
+
+      try {
+        final before = state.localStopGeneration;
+        await Posthog().stopSessionRecording();
+        expect(state.localStopGeneration, before + 1);
+      } finally {
+        messenger.setMockMethodCallHandler(channel, null);
+        PosthogFlutterPlatformInterface.instance = previousPlatform;
+      }
     });
   });
 
@@ -715,6 +873,111 @@ void main() {
       await drainQueue(queue);
 
       expect(duringCallbackRan, isTrue);
+      expect(emitted, isEmpty);
+    });
+
+    test(
+        'drops record without invoking maskCapturedNetworkRequest while mirror is unknown',
+        () async {
+      state.resetForTesting();
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      var callbackCalls = 0;
+      final config = makeConfig(
+        maskCallback: (request) {
+          callbackCalls++;
+          return request;
+        },
+      );
+      final snapshot = state.snapshotAtStart();
+
+      expect(
+        state
+            .evaluateGates(
+              start: snapshot,
+              localTimingEnabled: true,
+              localHeadersEnabled: true,
+              localBodiesEnabled: true,
+              hasMaskCallback: true,
+            )
+            .allowRecord,
+        isFalse,
+      );
+      expect(
+        state
+            .evaluateGates(
+              start: snapshot,
+              localTimingEnabled: true,
+              localHeadersEnabled: true,
+              localBodiesEnabled: true,
+              hasMaskCallback: false,
+            )
+            .allowRecord,
+        isTrue,
+      );
+
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/unknown-with-callback',
+          snapshot: snapshot,
+          configProvider: () => config,
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      await drainQueue(queue);
+
+      expect(callbackCalls, 0);
+      expect(emitted, isEmpty);
+    });
+
+    test(
+        'drops request started while mirror was unknown once mirror populates with lifecycleGeneration 1 and stopGeneration 0',
+        () async {
+      state.resetForTesting();
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      var callbackCalls = 0;
+      final plainConfig = makeConfig();
+      final callbackConfig = makeConfig(
+        maskCallback: (request) {
+          callbackCalls++;
+          return request;
+        },
+      );
+      final startSnapshot = state.snapshotAtStart();
+
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/unknown-to-active-plain',
+          snapshot: startSnapshot,
+          configProvider: () => plainConfig,
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/unknown-to-active-callback',
+          snapshot: startSnapshot,
+          configProvider: () => callbackConfig,
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      expect(
+        state
+            .evaluateGates(
+              start: startSnapshot,
+              localTimingEnabled: true,
+              localHeadersEnabled: true,
+              localBodiesEnabled: true,
+              hasMaskCallback: false,
+            )
+            .allowRecord,
+        isFalse,
+      );
+
+      await drainQueue(queue);
+
+      expect(callbackCalls, 0);
       expect(emitted, isEmpty);
     });
   });

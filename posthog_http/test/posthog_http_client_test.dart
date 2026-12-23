@@ -875,6 +875,43 @@ void main() {
       );
     });
 
+    test(
+        'omits raw undecoded gzip response bodies including Content-Length > 1MB',
+        () async {
+      await enableReplayPayloads();
+      final rawGzip = Uint8List.fromList([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming((request, _) async {
+          return http.StreamedResponse(
+            Stream<List<int>>.value(rawGzip),
+            200,
+            contentLength: request.url.path == '/gz-big' ? 5000000 : null,
+            headers: {
+              'content-type': 'application/json',
+              'content-encoding': 'gzip',
+              if (request.url.path == '/gz-big') 'content-length': '5000000',
+            },
+          );
+        }),
+      );
+
+      final smallRes = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/gz-small')),
+      );
+      final smallBytes = await smallRes.stream.toBytes();
+      final bigRes = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/gz-big')),
+      );
+      final bigBytes = await bigRes.stream.toBytes();
+      await flushMacrotasks();
+
+      expect(smallBytes, rawGzip);
+      expect(bigBytes, rawGzip);
+      expect(platform.calls, hasLength(2));
+      expect(platform.calls[0].responseBody, isNull);
+      expect(platform.calls[1].responseBody, isNull);
+    });
+
     test('skips WebSocket upgrade and own-ingestion URLs', () async {
       await enableReplayPayloads(host: 'https://us.i.posthog.com');
       final client = PostHogHttpClient(

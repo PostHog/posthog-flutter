@@ -142,18 +142,27 @@ class PostHogNetworkCaptureQueue {
     _scheduled = false;
     if (_queue.isEmpty) return;
 
-    final item = _queue.removeFirst();
-    final itemBytes = item.copiedBodyBytes;
-    _queuedBytes -= itemBytes;
-    _executing = true;
-    _executingBytes = itemBytes;
-    try {
-      _processItem(item);
-    } catch (_) {
-      // Never let a capture error escape the event loop.
-    } finally {
-      _executing = false;
-      _executingBytes = 0;
+    // Drain multiple queued items per macrotask up to a short time budget so
+    // concurrent bursts don't backlog one-per-timer, while still yielding to the
+    // event loop and counting the executing item toward queue caps.
+    final budget = Stopwatch()..start();
+    while (_queue.isNotEmpty) {
+      final item = _queue.removeFirst();
+      final itemBytes = item.copiedBodyBytes;
+      _queuedBytes -= itemBytes;
+      _executing = true;
+      _executingBytes = itemBytes;
+      try {
+        _processItem(item);
+      } catch (_) {
+        // Never let a capture error escape the event loop.
+      } finally {
+        _executing = false;
+        _executingBytes = 0;
+      }
+      if (budget.elapsedMilliseconds >= 8) {
+        break;
+      }
     }
 
     if (_queue.isNotEmpty && !_scheduled) {
@@ -169,6 +178,8 @@ class PostHogNetworkCaptureQueue {
     final localHeaders = replayConfig?.captureNetworkHeaders ?? false;
     final localBodies = replayConfig?.captureNetworkBodies ?? false;
 
+    final callback = replayConfig?.maskCapturedNetworkRequest;
+
     // 1. Mandatory URL / scheme / own-ingestion filtering before callback.
     if (!isHttpOrHttpsUrl(item.url)) return;
     if (isOwnIngestionUrl(item.url, config?.host)) return;
@@ -179,6 +190,7 @@ class PostHogNetworkCaptureQueue {
       localTimingEnabled: localTiming,
       localHeadersEnabled: localHeaders,
       localBodiesEnabled: localBodies,
+      hasMaskCallback: callback != null,
     );
     if (!preGates.allowRecord) return;
 
@@ -205,8 +217,6 @@ class PostHogNetworkCaptureQueue {
     final ({String? text, bool isPlaceholder}) decodedRes = preGates.allowBodies
         ? _resolveBodyPayload(item.responseBody)
         : (text: null, isPlaceholder: false);
-
-    final callback = replayConfig?.maskCapturedNetworkRequest;
 
     String? finalReqBody = decodedReq.text;
     String? finalResBody = decodedRes.text;
@@ -267,6 +277,7 @@ class PostHogNetworkCaptureQueue {
       localTimingEnabled: postReplay?.captureNetworkTelemetry ?? true,
       localHeadersEnabled: postReplay?.captureNetworkHeaders ?? false,
       localBodiesEnabled: postReplay?.captureNetworkBodies ?? false,
+      hasMaskCallback: postReplay?.maskCapturedNetworkRequest != null,
     );
     if (!postGates.allowRecord) return;
 

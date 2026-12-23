@@ -888,32 +888,68 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   @override
   void writeAll(Iterable<Object?> objects, [String separator = '']) {
     _setTracingHeaders();
-    if (!_shouldAttemptRequestBodyCapture()) {
-      _inner.writeAll(objects, separator);
-      return;
-    }
-    final buffer = objects is List<Object?> ? objects : objects.toList();
-    _inner.writeAll(buffer, separator);
+    Encoding? enc;
     try {
-      final iterator = buffer.iterator;
-      if (!iterator.moveNext()) return;
-      final enc = _inner.encoding;
-      final sep = separator.isEmpty ? null : separator;
-      _captureEncodedPiece('${iterator.current}', enc);
-      while (iterator.moveNext()) {
-        if (_requestBodyPrecheckSkipped || _requestBodyOverflowed) break;
-        final collector = _requestBodyCollector;
-        if (collector != null &&
-            (collector.discarded || collector.overflowed || collector.failed)) {
-          break;
-        }
-        if (sep != null) {
-          _captureEncodedPiece(sep, enc);
-        }
-        _captureEncodedPiece('${iterator.current}', enc);
+      if (_shouldAttemptRequestBodyCapture() &&
+          _ensureRequestBodyCollector(_sample.session!)) {
+        enc = _inner.encoding;
       }
     } catch (_) {
       _discardRequestBody();
+    }
+    if (enc == null) {
+      _inner.writeAll(objects, separator);
+      return;
+    }
+    final sep = separator.isEmpty ? null : separator;
+    _inner.writeAll(_teeWriteAll(objects, enc, sep), separator);
+  }
+
+  Iterable<Object?> _teeWriteAll(
+    Iterable<Object?> objects,
+    Encoding enc,
+    String? sep,
+  ) sync* {
+    var capturing = true;
+    var first = true;
+    for (final item in objects) {
+      yield item;
+      if (!capturing) continue;
+      try {
+        if (!_shouldAttemptRequestBodyCapture() ||
+            _requestBodyPrecheckSkipped ||
+            _requestBodyOverflowed) {
+          capturing = false;
+          continue;
+        }
+        final collector = _requestBodyCollector;
+        if (collector == null ||
+            collector.discarded ||
+            collector.overflowed ||
+            collector.failed) {
+          capturing = false;
+          continue;
+        }
+        if (!first && sep != null) {
+          _captureEncodedPiece(sep, enc);
+        }
+        if (!_requestBodyOverflowed &&
+            !collector.discarded &&
+            !collector.overflowed &&
+            !collector.failed) {
+          _captureEncodedPiece('$item', enc);
+        }
+        if (_requestBodyOverflowed ||
+            collector.discarded ||
+            collector.overflowed ||
+            collector.failed) {
+          capturing = false;
+        }
+      } catch (_) {
+        capturing = false;
+        _discardRequestBody();
+      }
+      first = false;
     }
   }
 
@@ -1017,6 +1053,9 @@ class _RecordingHttpClientResponse extends Stream<List<int>>
     String? method,
     Uri? url,
     bool? followLoops,
-  ]) =>
-      _inner.redirect(method, url, followLoops);
+  ]) {
+    _collector.discard();
+    _onDone(false);
+    return _inner.redirect(method, url, followLoops);
+  }
 }

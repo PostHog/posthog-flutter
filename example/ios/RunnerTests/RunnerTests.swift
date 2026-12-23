@@ -402,6 +402,74 @@ class RunnerTests: XCTestCase {
         XCTAssertEqual(state["optedOut"] as? Bool, false)
     }
 
+    func testDetachFromEngineUnsubscribesReplayNetworkStateListener() throws {
+        let config = PostHogConfig(projectToken: "detach-replay-state-test", host: "http://127.0.0.1:1")
+        config.preloadFeatureFlags = false
+        config.captureApplicationLifecycleEvents = false
+        config.sessionReplay = true
+        config.setBeforeSend { _ in nil }
+        PostHogSDK.shared.close()
+        PostHogSDK.shared.setup(config)
+        defer { PostHogSDK.shared.close() }
+
+        let engine = FlutterEngine(name: "posthog-detach-test")
+        let registrar = try XCTUnwrap(engine.registrar(forPlugin: "PosthogFlutterPlugin"))
+        let messenger = SpyBinaryMessenger()
+        let plugin = PosthogFlutterPlugin()
+        plugin.channel = FlutterMethodChannel(name: "posthog_flutter", binaryMessenger: messenger)
+
+        let beforeDetach = expectation(description: "replay state pushed before detach")
+        beforeDetach.assertForOverFulfill = false
+        messenger.onMethodCall = { call in
+            if call.method == "onSessionReplayStateChanged" {
+                beforeDetach.fulfill()
+            }
+        }
+        PostHogSDK.shared.stopSessionRecording()
+        wait(for: [beforeDetach], timeout: 5)
+        let countBeforeDetach = messenger.recordedCalls.filter { $0.method == "onSessionReplayStateChanged" }.count
+        XCTAssertGreaterThan(countBeforeDetach, 0)
+
+        plugin.detachFromEngine(for: registrar)
+        PostHogSDK.shared.startSessionRecording(resumeCurrent: true)
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async {
+            drained.fulfill()
+        }
+        wait(for: [drained], timeout: 5)
+
+        let countAfterDetach = messenger.recordedCalls.filter { $0.method == "onSessionReplayStateChanged" }.count
+        XCTAssertEqual(countAfterDetach, countBeforeDetach)
+    }
+
+    private final class SpyBinaryMessenger: NSObject, FlutterBinaryMessenger {
+        var recordedCalls: [FlutterMethodCall] = []
+        var onMethodCall: ((FlutterMethodCall) -> Void)?
+
+        func send(onChannel _: String, message: Data?) {
+            record(message)
+        }
+
+        func send(onChannel _: String, message: Data?, binaryReply _: FlutterBinaryReply?) {
+            record(message)
+        }
+
+        func setMessageHandlerOnChannel(_: String, binaryMessageHandler _: FlutterBinaryMessageHandler?) -> FlutterBinaryMessengerConnection {
+            0
+        }
+
+        func cleanUpConnection(_: FlutterBinaryMessengerConnection) {}
+
+        private func record(_ message: Data?) {
+            guard let message else {
+                return
+            }
+            let call = FlutterStandardMethodCodec.sharedInstance().decodeMethodCall(message)
+            recordedCalls.append(call)
+            onMethodCall?(call)
+        }
+    }
+
     func testCaptureWrapperReplayNetworkRecordDropsWhenNotSetUpOrReplayInactive() {
         let request: [String: Any] = [
             "name": "https://x.test/a",

@@ -1,5 +1,9 @@
 import 'package:meta/meta.dart' show visibleForTesting;
 
+/// Marker interface implemented by platform backends (such as Desktop) that do
+/// not support mobile session replay network capture.
+abstract interface class UnsupportedNetworkReplayPlatform {}
+
 /// The three states of the managed-layer synchronous mirror of native session
 /// replay state.
 enum PostHogNetworkReplayMirrorState {
@@ -92,10 +96,15 @@ class PostHogNetworkCaptureState {
   bool _remoteNetworkHeaders = false;
   bool _remoteNetworkBodies = false;
 
-  /// While a managed `stopSessionRecording()` call is in flight to native,
-  /// ignore stale pre-stop native pushes that still carry an older
-  /// `stopGeneration` with `isActive: true`.
+  /// In-flight bridge holds preventing stale pre-lifecycle native pushes from
+  /// clobbering local `stopSessionRecording()`, `optOut()`, `reset()`, or
+  /// `close()` state before native settles and reconciles.
+  int _pendingStopOps = 0;
+  bool _pendingStopFromUnknown = false;
   int? _pendingNativeStopFloor;
+  int _pendingOptOutOps = 0;
+  int _pendingResetOps = 0;
+  bool _closedHold = false;
 
   PostHogNetworkReplayMirrorState get mirrorState => _mirrorState;
   bool get explicitlyStopped => _explicitlyStopped;
@@ -128,9 +137,120 @@ class PostHogNetworkCaptureState {
     );
   }
 
+  void applyNativeState({
+    required bool isActive,
+    bool? explicitlyStopped,
+    bool? optedOut,
+    int? replayActivationGeneration,
+    int? stopGeneration,
+    int? lifecycleGeneration,
+    bool? remoteNetworkTiming,
+    bool? remoteNetworkHeaders,
+    bool? remoteNetworkBodies,
+    bool fromReconcile = false,
+  }) {
+    if (!fromReconcile) {
+      // Ignore stale pushes while closed or while an explicit opt-out, reset,
+      // or stop-from-unknown call is still in flight across the bridge.
+      if (_closedHold || _pendingOptOutOps > 0 || _pendingResetOps > 0) {
+        return;
+      }
+      if (_pendingStopOps > 0) {
+        if (_pendingStopFromUnknown) {
+          return;
+        }
+        final stopFloor = _pendingNativeStopFloor;
+        if (stopFloor != null &&
+            (explicitlyStopped != true ||
+                stopGeneration == null ||
+                stopGeneration < stopFloor)) {
+          return;
+        }
+        _pendingNativeStopFloor = null;
+      }
+    }
+
+    // Never regress process-monotonic lifecycle generation on out-of-order
+    // pushes (or within the same lifecycle generation, stop/activation).
+    final incomingLifecycle = lifecycleGeneration;
+    if (incomingLifecycle != null) {
+      if (incomingLifecycle < _nativeLifecycleGeneration) {
+        return;
+      }
+      if (incomingLifecycle > _nativeLifecycleGeneration) {
+        _nativeLifecycleGeneration = incomingLifecycle;
+        // A newer lifecycle generation resets per-setup counters on native.
+        if (replayActivationGeneration != null) {
+          _replayActivationGeneration = replayActivationGeneration;
+        }
+        if (stopGeneration != null) {
+          _stopGeneration = stopGeneration;
+        }
+      } else {
+        if (!fromReconcile) {
+          if (stopGeneration != null && stopGeneration < _stopGeneration) {
+            return;
+          }
+          if (replayActivationGeneration != null &&
+              replayActivationGeneration < _replayActivationGeneration) {
+            return;
+          }
+        }
+        if (replayActivationGeneration != null) {
+          _replayActivationGeneration = replayActivationGeneration;
+        }
+        if (stopGeneration != null) {
+          _stopGeneration = stopGeneration;
+        }
+      }
+    } else {
+      if (!fromReconcile) {
+        if (stopGeneration != null && stopGeneration < _stopGeneration) {
+          return;
+        }
+        if (replayActivationGeneration != null &&
+            replayActivationGeneration < _replayActivationGeneration) {
+          return;
+        }
+      }
+      if (replayActivationGeneration != null) {
+        _replayActivationGeneration = replayActivationGeneration;
+      }
+      if (stopGeneration != null) {
+        _stopGeneration = stopGeneration;
+      }
+    }
+
+    if (remoteNetworkTiming != null) {
+      _remoteNetworkTiming = remoteNetworkTiming;
+    }
+    if (remoteNetworkHeaders != null) {
+      _remoteNetworkHeaders = remoteNetworkHeaders;
+    }
+    if (remoteNetworkBodies != null) {
+      _remoteNetworkBodies = remoteNetworkBodies;
+    }
+    if (optedOut != null) {
+      if (optedOut && !_optedOut) {
+        _dartLifecycleGeneration++;
+      }
+      _optedOut = optedOut;
+    }
+    if (explicitlyStopped != null) {
+      _explicitlyStopped = explicitlyStopped;
+    }
+
+    _mirrorState = isActive
+        ? PostHogNetworkReplayMirrorState.active
+        : PostHogNetworkReplayMirrorState.knownInactive;
+  }
+
   /// Decodes a native replay state map (from `getSessionReplayState` or
   /// `onSessionReplayStateChanged`) and applies it to the local mirror.
-  void applyNativeStateMap(Map<Object?, Object?> state) {
+  void applyNativeStateMap(
+    Map<Object?, Object?> state, {
+    bool fromReconcile = false,
+  }) {
     final isActive = state['isActive'] as bool? ?? false;
     final explicitlyStopped = state['explicitlyStopped'];
     final optedOut = state['optedOut'];
@@ -157,93 +277,19 @@ class PostHogNetworkCaptureState {
           remoteNetworkHeaders is bool ? remoteNetworkHeaders : null,
       remoteNetworkBodies:
           remoteNetworkBodies is bool ? remoteNetworkBodies : null,
+      fromReconcile: fromReconcile,
     );
-  }
-
-  /// Applies a state push or `getSessionReplayState` reply from native.
-  void applyNativeState({
-    required bool isActive,
-    bool? explicitlyStopped,
-    bool? optedOut,
-    int? replayActivationGeneration,
-    int? stopGeneration,
-    int? lifecycleGeneration,
-    bool? remoteNetworkTiming,
-    bool? remoteNetworkHeaders,
-    bool? remoteNetworkBodies,
-  }) {
-    if (remoteNetworkTiming != null) {
-      _remoteNetworkTiming = remoteNetworkTiming;
-    }
-    if (remoteNetworkHeaders != null) {
-      _remoteNetworkHeaders = remoteNetworkHeaders;
-    }
-    if (remoteNetworkBodies != null) {
-      _remoteNetworkBodies = remoteNetworkBodies;
-    }
-    if (optedOut != null) {
-      if (optedOut && !_optedOut) {
-        _dartLifecycleGeneration++;
-      }
-      _optedOut = optedOut;
-    }
-
-    // Drop stale pre-stop native pushes while a managed stop is still
-    // propagating across the MethodChannel.
-    final stopFloor = _pendingNativeStopFloor;
-    if (stopFloor != null) {
-      if (stopGeneration != null && stopGeneration >= stopFloor) {
-        _pendingNativeStopFloor = null;
-      } else if (explicitlyStopped == true || !isActive) {
-        if (stopGeneration != null && stopGeneration > _stopGeneration) {
-          _stopGeneration = stopGeneration;
-        }
-        _pendingNativeStopFloor = null;
-      } else {
-        // Stale pre-stop active push: keep local stopped state.
-        return;
-      }
-    }
-
-    // Never regress monotonic generation counters on out-of-order pushes
-    // within the same lifecycle generation.
-    final incomingLifecycle = lifecycleGeneration;
-    if (incomingLifecycle != null) {
-      if (incomingLifecycle < _nativeLifecycleGeneration) {
-        return;
-      }
-      if (incomingLifecycle > _nativeLifecycleGeneration) {
-        _nativeLifecycleGeneration = incomingLifecycle;
-      }
-    }
-
-    if (stopGeneration != null && stopGeneration < _stopGeneration) {
-      return;
-    }
-    if (replayActivationGeneration != null &&
-        replayActivationGeneration < _replayActivationGeneration) {
-      return;
-    }
-
-    if (replayActivationGeneration != null) {
-      _replayActivationGeneration = replayActivationGeneration;
-    }
-    if (stopGeneration != null) {
-      _stopGeneration = stopGeneration;
-    }
-    if (explicitlyStopped != null) {
-      _explicitlyStopped = explicitlyStopped;
-    }
-
-    _mirrorState = isActive
-        ? PostHogNetworkReplayMirrorState.active
-        : PostHogNetworkReplayMirrorState.knownInactive;
   }
 
   /// Called synchronously when `Posthog.setup(config)` starts.
   void onSetup({required bool optOut}) {
     _dartLifecycleGeneration++;
+    _pendingStopOps = 0;
+    _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
+    _pendingOptOutOps = 0;
+    _pendingResetOps = 0;
+    _closedHold = false;
     _mirrorState = PostHogNetworkReplayMirrorState.unknown;
     _explicitlyStopped = false;
     _optedOut = optOut;
@@ -257,30 +303,66 @@ class PostHogNetworkCaptureState {
   void onManagedStopSessionRecording() {
     if (_optedOut) return;
     _localStopGeneration++;
+    _pendingStopOps++;
+    if (_mirrorState == PostHogNetworkReplayMirrorState.unknown) {
+      _pendingStopFromUnknown = true;
+      _pendingNativeStopFloor = null;
+    } else if (!_pendingStopFromUnknown) {
+      _pendingNativeStopFloor = _stopGeneration + 1;
+    }
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
     _explicitlyStopped = true;
-    _pendingNativeStopFloor = _stopGeneration + 1;
   }
 
   /// Called once the native `stopSessionRecording` MethodChannel call settles.
-  void onManagedStopSessionRecordingSettled() {
-    // Allow subsequent native pushes once native has processed the stop.
-    _pendingNativeStopFloor = null;
+  void onManagedStopSessionRecordingSettled({
+    Map<Object?, Object?>? reconciledState,
+  }) {
+    if (_pendingStopOps > 0) {
+      _pendingStopOps--;
+    }
+    if (_pendingStopOps == 0) {
+      _pendingStopFromUnknown = false;
+      _pendingNativeStopFloor = null;
+    }
+    if (reconciledState != null) {
+      applyNativeStateMap(reconciledState, fromReconcile: true);
+    }
   }
 
   /// Called when `Posthog.startSessionRecording()` completes.
-  void onManagedStartSessionRecordingSettled() {
+  void onManagedStartSessionRecordingSettled({
+    Map<Object?, Object?>? reconciledState,
+  }) {
     if (_optedOut) return;
     _explicitlyStopped = false;
+    _pendingStopOps = 0;
+    _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
+    if (reconciledState != null) {
+      applyNativeStateMap(reconciledState, fromReconcile: true);
+    }
   }
 
   /// Called synchronously when `Posthog.optOut()` is invoked.
   void onOptOut() {
     _dartLifecycleGeneration++;
     _optedOut = true;
+    _pendingOptOutOps++;
+    _pendingStopOps = 0;
+    _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
+  }
+
+  /// Called once native `optOut()` (`disable`) settles.
+  void onOptOutSettled({Map<Object?, Object?>? reconciledState}) {
+    if (_pendingOptOutOps > 0) {
+      _pendingOptOutOps--;
+    }
+    if (reconciledState != null) {
+      applyNativeStateMap(reconciledState, fromReconcile: true);
+    }
   }
 
   /// Called synchronously when `Posthog.optIn()` is invoked.
@@ -289,6 +371,14 @@ class PostHogNetworkCaptureState {
       _dartLifecycleGeneration++;
     }
     _optedOut = false;
+    _pendingOptOutOps = 0;
+  }
+
+  /// Called once native `optIn()` (`enable`) settles.
+  void onOptInSettled({Map<Object?, Object?>? reconciledState}) {
+    if (reconciledState != null) {
+      applyNativeStateMap(reconciledState, fromReconcile: true);
+    }
   }
 
   /// Called synchronously when `Posthog.reset()` is invoked.
@@ -297,19 +387,37 @@ class PostHogNetworkCaptureState {
   /// survive `reset()`.
   void onReset() {
     _dartLifecycleGeneration++;
+    _pendingResetOps++;
+    _pendingStopOps = 0;
+    _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
   }
 
+  /// Called once native `reset()` settles.
+  void onResetSettled({Map<Object?, Object?>? reconciledState}) {
+    if (_pendingResetOps > 0) {
+      _pendingResetOps--;
+    }
+    if (reconciledState != null) {
+      applyNativeStateMap(reconciledState, fromReconcile: true);
+    }
+  }
+
   /// Called synchronously when `Posthog.close()` is invoked.
+  ///
+  /// Keeps `_nativeLifecycleGeneration` process-monotonic so stale pre-close
+  /// native pushes cannot re-activate the mirror.
   void onClose() {
     _dartLifecycleGeneration++;
+    _closedHold = true;
+    _pendingStopOps = 0;
+    _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
+    _pendingOptOutOps = 0;
+    _pendingResetOps = 0;
     _mirrorState = PostHogNetworkReplayMirrorState.unknown;
     _explicitlyStopped = false;
     _optedOut = false;
-    _replayActivationGeneration = 0;
-    _stopGeneration = 0;
-    _nativeLifecycleGeneration = 0;
     _remoteNetworkTiming = false;
     _remoteNetworkHeaders = false;
     _remoteNetworkBodies = false;
@@ -349,8 +457,11 @@ class PostHogNetworkCaptureState {
     required bool localTimingEnabled,
     required bool localHeadersEnabled,
     required bool localBodiesEnabled,
+    bool hasMaskCallback = false,
   }) {
-    if (!localTimingEnabled) return const NetworkGateEvaluation.drop();
+    if (!localTimingEnabled || _closedHold) {
+      return const NetworkGateEvaluation.drop();
+    }
     if (start.optedOut || _optedOut) return const NetworkGateEvaluation.drop();
     if (_dartLifecycleGeneration != start.dartLifecycleGeneration) {
       return const NetworkGateEvaluation.drop();
@@ -364,8 +475,11 @@ class PostHogNetworkCaptureState {
     }
 
     if (_mirrorState == PostHogNetworkReplayMirrorState.unknown) {
-      // Mirror still unknown: allow timing-only forwarding to native's
-      // synchronous gate check; omit all headers & bodies.
+      // Per sdk-specs, unknown mirror with a masking callback MUST drop
+      // locally without invoking the callback or forwarding to native.
+      if (hasMaskCallback) {
+        return const NetworkGateEvaluation.drop();
+      }
       return const NetworkGateEvaluation.allow(
         allowHeaders: false,
         allowBodies: false,
@@ -386,7 +500,7 @@ class PostHogNetworkCaptureState {
 
     switch (start.mirrorState) {
       case PostHogNetworkReplayMirrorState.unknown:
-        if (_stopGeneration > 0) {
+        if (_stopGeneration > 0 || _nativeLifecycleGeneration > 0) {
           return const NetworkGateEvaluation.drop();
         }
         return const NetworkGateEvaluation.allow(
@@ -427,6 +541,11 @@ class PostHogNetworkCaptureState {
     _remoteNetworkTiming = false;
     _remoteNetworkHeaders = false;
     _remoteNetworkBodies = false;
+    _pendingStopOps = 0;
+    _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
+    _pendingOptOutOps = 0;
+    _pendingResetOps = 0;
+    _closedHold = false;
   }
 }

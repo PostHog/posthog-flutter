@@ -11,6 +11,7 @@ import 'logs/posthog_log_record.dart';
 import 'logs/posthog_log_severity.dart';
 import 'logs/posthog_logger.dart';
 import 'posthog_config.dart';
+import 'posthog_flutter_io.dart';
 import 'posthog_flutter_platform_interface.dart';
 import 'posthog_internal_events.dart';
 import 'posthog_observer.dart';
@@ -36,6 +37,13 @@ class Posthog {
   /// it to re-arm Flutter capture for the recording native opt-in restarts,
   /// and a replay the caller already stopped is left stopped.
   bool _restartSessionReplayOnEnable = false;
+
+  /// `PosthogFlutterIO` owns mirror updates on mobile; `Posthog` only mirrors
+  /// lifecycle transitions for non-IO test fakes and never on Web/Desktop.
+  static bool get _shouldSyncMirrorInFacade =>
+      !kIsWeb &&
+      _posthog is! PosthogFlutterIO &&
+      _posthog is! UnsupportedNetworkReplayPlatform;
 
   /// Returns the singleton PostHog client instance.
   factory Posthog() {
@@ -104,8 +112,10 @@ class Posthog {
 
     _config = config; // Store the config
     _restartSessionReplayOnEnable = false;
-    PostHogNetworkCaptureState.instance.onSetup(optOut: config.optOut);
-    PostHogNetworkCaptureQueue.instance.resetCallbackErrorLog();
+    if (_shouldSyncMirrorInFacade) {
+      PostHogNetworkCaptureState.instance.onSetup(optOut: config.optOut);
+      PostHogNetworkCaptureQueue.instance.resetCallbackErrorLog();
+    }
 
     // The mask controller singleton may predate this setup() (or a previous
     // setup() built it with different masking flags); without a refresh the
@@ -523,9 +533,18 @@ class Posthog {
     // Bumped before the platform call because native rotates inside that round
     // trip.
     PostHogInternalEvents.requestReplaySessionReset();
-    PostHogNetworkCaptureState.instance.onReset();
+    final syncMirror = _shouldSyncMirrorInFacade;
+    if (syncMirror) {
+      PostHogNetworkCaptureState.instance.onReset();
+    }
     FeatureFlagsListeners.instance.clear();
-    await _posthog.reset();
+    try {
+      await _posthog.reset();
+    } finally {
+      if (syncMirror) {
+        PostHogNetworkCaptureState.instance.onResetSettled();
+      }
+    }
   }
 
   /// Opts the current user out of data collection.
@@ -534,7 +553,10 @@ class Posthog {
   ///
   /// Returns a [Future] that completes when the opt-out request has been queued.
   Future<void> optOut() async {
-    PostHogNetworkCaptureState.instance.onOptOut();
+    final syncMirror = _shouldSyncMirrorInFacade;
+    if (syncMirror) {
+      PostHogNetworkCaptureState.instance.onOptOut();
+    }
     // Uninstall Flutter-specific integrations when opting out
     _uninstallFlutterIntegrations();
     // Skipped on web: posthog-js drops replay while opted out, and restarting
@@ -547,7 +569,13 @@ class Posthog {
     // Native opt-out stops replay itself. A native stopSessionRecording() here
     // would record that the app stopped replay, so native opt-in would not
     // restart it.
-    await _posthog.optOut();
+    try {
+      await _posthog.optOut();
+    } finally {
+      if (syncMirror) {
+        PostHogNetworkCaptureState.instance.onOptOutSettled();
+      }
+    }
   }
 
   /// Opts the current user back in to data collection.
@@ -557,7 +585,9 @@ class Posthog {
   ///
   /// Returns a [Future] that completes when the opt-in request has been queued.
   Future<void> optIn() async {
-    PostHogNetworkCaptureState.instance.onOptIn();
+    if (_shouldSyncMirrorInFacade) {
+      PostHogNetworkCaptureState.instance.onOptIn();
+    }
     final config = _config;
     if (config != null) {
       _installFlutterIntegrations(config);
@@ -1316,8 +1346,10 @@ class Posthog {
     _currentScreen = null;
     _restartSessionReplayOnEnable = false;
     PostHogInternalEvents.sessionRecordingActive.value = false;
-    PostHogNetworkCaptureState.instance.onClose();
-    PostHogNetworkCaptureQueue.instance.clear();
+    if (_shouldSyncMirrorInFacade) {
+      PostHogNetworkCaptureState.instance.onClose();
+      PostHogNetworkCaptureQueue.instance.clear();
+    }
     // Forced rather than keyed on observing a new session id, because the
     // platforms disagree on whether close() rotates the session at all — the
     // recording that follows must start clean either way.
@@ -1402,7 +1434,10 @@ class Posthog {
       PostHogInternalEvents.requestReplaySessionReset();
     }
     await _posthog.startSessionRecording(resumeCurrent: resumeCurrent);
-    PostHogNetworkCaptureState.instance.onManagedStartSessionRecordingSettled();
+    if (_shouldSyncMirrorInFacade) {
+      PostHogNetworkCaptureState.instance
+          .onManagedStartSessionRecordingSettled();
+    }
     PostHogInternalEvents.sessionRecordingActive.value = true;
   }
 
@@ -1414,12 +1449,17 @@ class Posthog {
   ///
   /// **Windows/Linux:** not supported.
   Future<void> stopSessionRecording() async {
-    PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
+    final syncMirror = _shouldSyncMirrorInFacade;
+    if (syncMirror) {
+      PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
+    }
     try {
       await _posthog.stopSessionRecording();
     } finally {
-      PostHogNetworkCaptureState.instance
-          .onManagedStopSessionRecordingSettled();
+      if (syncMirror) {
+        PostHogNetworkCaptureState.instance
+            .onManagedStopSessionRecordingSettled();
+      }
     }
     PostHogInternalEvents.sessionRecordingActive.value = false;
   }

@@ -55,7 +55,7 @@ import kotlin.test.assertTrue
 internal class PosthogFlutterPluginTest {
     @BeforeTest
     fun resetSharedRoute() {
-        PostHog.setReplayNetworkMirrorStateListener(null)
+        PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
         PosthogFlutterPlugin.resetPushIdentityRouteForTesting()
         PosthogFlutterPlugin.resetNativeBeforeSendForTesting()
     }
@@ -409,6 +409,108 @@ internal class PosthogFlutterPluginTest {
             PostHog.startSessionReplay()
             val countAfterDetach = capturedMethodCalls(messenger).count { it.first.method == "onSessionReplayStateChanged" }
             assertEquals(countBeforeDetach, countAfterDetach)
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onSessionReplayStateChanged_fansOutAcrossEnginesAndUnregistersOnLastDetach() {
+        val primary = PosthogFlutterPlugin()
+        val primaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        val primaryBinding = attach(primary, primaryMessenger)
+
+        val secondary = PosthogFlutterPlugin()
+        val secondaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        var secondaryBinding: FlutterPlugin.FlutterPluginBinding? = null
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val activeState = PostHog.getReplayNetworkMirrorState()
+
+            secondaryBinding = attach(secondary, secondaryMessenger)
+            val secondaryInitialCalls =
+                capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            assertEquals(1, secondaryInitialCalls.size)
+            val secondaryInitial = secondaryInitialCalls.single().first.arguments as Map<*, *>
+            assertEquals(true, secondaryInitial["isActive"])
+            assertEquals(true, secondaryInitial["remoteNetworkTiming"])
+            assertEquals(true, secondaryInitial["remoteNetworkHeaders"])
+            assertEquals(false, secondaryInitial["remoteNetworkBodies"])
+            assertEquals(false, secondaryInitial["explicitlyStopped"])
+            assertEquals(activeState.replayActivationGeneration, secondaryInitial["replayActivationGeneration"])
+
+            PostHog.stopSessionReplay()
+            val primaryAfterStop = capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            val secondaryAfterStop = capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            assertEquals(false, (primaryAfterStop.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(true, (primaryAfterStop.last().first.arguments as Map<*, *>)["explicitlyStopped"])
+            assertEquals(false, (secondaryAfterStop.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(true, (secondaryAfterStop.last().first.arguments as Map<*, *>)["explicitlyStopped"])
+
+            // Detaching the secondary engine must not unregister the primary engine.
+            secondary.onDetachedFromEngine(secondaryBinding)
+            val secondaryCountAfterDetach =
+                capturedMethodCalls(secondaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
+            val primaryCountBeforeRestart =
+                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
+
+            PostHog.startSessionReplay()
+            val primaryAfterRestart = capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            val secondaryAfterRestart = capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            assertTrue(primaryAfterRestart.size > primaryCountBeforeRestart)
+            assertEquals(true, (primaryAfterRestart.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(false, (primaryAfterRestart.last().first.arguments as Map<*, *>)["explicitlyStopped"])
+            assertEquals(secondaryCountAfterDetach, secondaryAfterRestart.size)
+
+            // Detaching the last remaining engine unregisters the global listener.
+            primary.onDetachedFromEngine(primaryBinding)
+            val primaryCountAfterFinalDetach =
+                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
+            PostHog.stopSessionReplay()
+            assertEquals(
+                primaryCountAfterFinalDetach,
+                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" },
+            )
+            assertEquals(
+                secondaryCountAfterDetach,
+                capturedMethodCalls(secondaryMessenger).count { it.first.method == "onSessionReplayStateChanged" },
+            )
+        } finally {
+            secondaryBinding?.let { secondary.onDetachedFromEngine(it) }
+            primary.onDetachedFromEngine(primaryBinding)
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun setup_whenAlreadyInitialized_pushesCurrentSessionReplayState() {
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        val binding = attach(plugin, messenger)
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val mirror = PostHog.getReplayNetworkMirrorState()
+            val countBeforeSetup = capturedMethodCalls(messenger).count { it.first.method == "onSessionReplayStateChanged" }
+
+            val result = Mockito.mock(MethodChannel.Result::class.java)
+            plugin.onMethodCall(MethodCall("setup", mapOf("projectToken" to "test-token")), result)
+
+            Mockito.verify(result).success(null)
+            val stateCalls = capturedMethodCalls(messenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            assertEquals(countBeforeSetup + 1, stateCalls.size)
+            val pushed = stateCalls.last().first.arguments as Map<*, *>
+            assertEquals(true, pushed["isActive"])
+            assertEquals(true, pushed["remoteNetworkTiming"])
+            assertEquals(true, pushed["remoteNetworkHeaders"])
+            assertEquals(false, pushed["remoteNetworkBodies"])
+            assertEquals(false, pushed["explicitlyStopped"])
+            assertEquals(mirror.replayActivationGeneration, pushed["replayActivationGeneration"])
+            assertEquals(mirror.stopGeneration, pushed["stopGeneration"])
+            assertEquals(mirror.networkLifecycleGeneration, pushed["lifecycleGeneration"])
+            assertEquals(false, pushed["optedOut"])
         } finally {
             plugin.onDetachedFromEngine(binding)
             PostHog.close()
