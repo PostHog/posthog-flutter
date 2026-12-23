@@ -1,5 +1,24 @@
 ## Next
 
+## 6.7.0
+
+### Minor Changes
+
+- 2990c13: On Windows and Linux, `captureAi` learns the AI event cap of your project from PostHog and applies it, raising or lowering the old fixed 8 MiB limit. An AI event over the limit, or one PostHog refuses for its size, is sent once without its content (`$ai_input`, `$ai_output`, `$ai_output_choices`, `$ai_input_state`, `$ai_output_state`, `$ai_tools`) instead of being dropped. `captureAiMaxEventBytes` is the most serialized properties you want to send, which PostHog may lower. The learned cap is kept per project token between runs. `captureAiMaxEventBytes` now caps the serialized properties and the SDK allows 64 KiB more for the rest of the event, where it used to limit the whole event: a small value lets up to 64 KiB more through.
+
+## 6.6.2
+
+### Patch Changes
+
+- 411b011: Send requests without tracing headers when the user is opted out or the IDs aren't read within 100 ms, and stop sending each ID twice on web when posthog-js's `tracing_headers` option covers the host.
+
+## 6.6.1
+
+### Patch Changes
+
+- 5defd4c: On Android, iOS, and macOS, tracing headers now read the distinct ID and session ID in one native call instead of two.
+- 43eeb9f: Fix session replay leaving the overlay of an `OverlayPortal` unmasked when the portal itself sits off screen, such as in a list item just outside the visible part of a list or inside an `Offstage`.
+
 ## 6.6.0
 
 ### Minor Changes

@@ -244,6 +244,10 @@ Run the dependency report again, build your app, and check that events arrive in
 - Pins also block automatic native bug fixes. When you upgrade PostHog, choose compatible native versions together and test event capture before a new app store release.
 - Don't upgrade native dependencies in a Dart-only patch, and don't force a version below the minimum that `posthog_flutter` requires.
 
+### App store privacy forms
+
+Releasing on the App Store or Google Play? See [what the stores ask for](https://posthog.com/docs/session-replay/store-privacy-details), including which data types to declare for PostHog.
+
 ## Setup
 
 ### `Posthog.setup`
@@ -477,7 +481,11 @@ Future<Map<String, String>> getTracingHeaders(Uri url)
 ```
 
 Returns the PostHog tracing headers for a request to `url`, or an empty
-map when its host isn't in PostHogConfig.tracingHeaders.
+map when its host isn't in PostHogConfig.tracingHeaders, the user is
+opted out, or the IDs aren't read within 100 ms.
+
+On web, the map is also empty for hosts that posthog-js's own
+`tracing_headers` option covers, because posthog-js adds the headers.
 
 `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
 you. With any other HTTP client, call it for each request and set the
@@ -518,15 +526,19 @@ endpoint, which accepts much larger events than capture.
 Takes the same arguments as capture and goes through the same
 PostHogConfig.beforeSend callbacks. The event is queued separately from
 other events and sent unchanged: the SDK doesn't redact or truncate
-prompts, outputs or media. PostHog drops an event sent here whose name
-doesn't start with `$ai_`. capture never sends events here, even ones
-named `$ai_*`.
+prompts, outputs or media. On Windows and Linux, an event too large for
+PostHog is the exception: it is sent without its content. On iOS, macOS
+and Android the native SDK drops it instead (see
+PostHogConfig.captureAiMaxEventBytes). PostHog drops an event sent
+here whose name doesn't start with `$ai_`. capture never sends events
+here, even ones named `$ai_*`.
 
 Returns the event's UUID once the SDK has admitted it to the AI queue.
 `null` means the event was not admitted and will not be sent:
 
 - a PostHogConfig.beforeSend callback dropped it,
-- it is over PostHogConfig.captureAiMaxEventBytes,
+- it is over the size limit, and on Windows and Linux still over it
+  without its content (see PostHogConfig.captureAiMaxEventBytes),
 - the SDK is disabled, not set up or opted out, or
 - the platform is web (see below).
 
@@ -2157,16 +2169,39 @@ Defaults to `null`, which keeps the SDK default (gzip).
 int? captureAiMaxEventBytes
 ```
 
-Maximum size, in bytes, of a Posthog.captureAi event. The SDK drops a
-larger event and Posthog.captureAi returns `null`.
+The largest size, in bytes, of a Posthog.captureAi event that you
+want to send. How it applies depends on the platform.
 
-Use it to lower the limit. PostHog drops AI events whose properties are
-over 8 MiB, so a larger value, or a value of `0` or less, uses the
-default. By default the SDK drops a serialized event over 8 MiB plus
-64 KiB for the rest of the event, measured before compression. A set
-value limits the whole serialized event.
+**Windows and Linux.** The value limits the serialized `properties` of
+the event, and PostHog may lower it: the SDK learns your project's AI
+event cap from PostHog and never sends a larger event than that cap
+allows, however high this value is.
 
-Not applied on web, where Posthog.captureAi sends nothing.
+The SDK measures the whole serialized event, so it allows 64 KiB more
+than this value for the rest of the event. Before this version the
+value limited the whole event, so a small value now lets up to 64 KiB
+more through.
+
+An AI event over the limit is not lost: its content (`$ai_input`,
+`$ai_output`, `$ai_output_choices`, `$ai_input_state`,
+`$ai_output_state` and `$ai_tools`) is removed and the rest is sent,
+with `$ai_content_removal_reason` and `$ai_event_bytes_before_removal`
+set. An event with no such content, or still over the limit without
+it, is dropped, and Posthog.captureAi returns `null`.
+
+Until PostHog reports the cap, the limit is this value, or the default
+cap of 12,000,000 bytes when it is not set. Once it is reported, the
+limit is the smaller of this value and the cap. Values over 48,000,000
+use 48,000,000, and `0` or less uses the default. A cap from PostHog
+below 1,000,000 bytes is ignored.
+
+**iOS, macOS and Android.** The value is passed to the native SDK,
+which applies it as its installed version does. Current versions drop a
+serialized event over 8 MiB plus 64 KiB, or over this value when it is
+lower, and Posthog.captureAi returns `null`: they don't learn the cap
+or remove content.
+
+**Web.** Not applied: Posthog.captureAi sends nothing.
 
 Defaults to `null`, which keeps the SDK default.
 
@@ -2620,6 +2655,11 @@ when a session is active. Existing values are replaced.
 - Needs PostHog set up from Dart with Posthog.setup.
 - No headers are sent when the distinct ID has characters outside
   printable ASCII.
+- No headers are sent while the user is opted out.
+- If the IDs aren't read within 100 ms, the request is sent without
+  headers.
+- On web, hosts that posthog-js's own `tracing_headers` option covers are
+  left to posthog-js, and the limits above don't apply to them.
 - On web, the backend's CORS config must allow these headers, or the
   browser blocks cross-origin requests.
 

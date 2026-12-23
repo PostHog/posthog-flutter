@@ -723,6 +723,8 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             stopSessionRecording(result: result)
         case "getSessionId":
             getSessionId(result: result)
+        case "getTracingIds":
+            getTracingIds(result: result)
         case "openUrl":
             openUrl(call, result: result)
         case "surveyAction":
@@ -2194,6 +2196,17 @@ extension PosthogFlutterPlugin {
 
     private func getSessionId(result: @escaping FlutterResult) {
         result(PostHogSDK.shared.getSessionId())
+    }
+
+    private func getTracingIds(result: @escaping FlutterResult) {
+        var ids: [String: Any] = [
+            "distinctId": PostHogSDK.shared.getDistinctId(),
+            "optedOut": PostHogSDK.shared.isOptOut(),
+        ]
+        if let sessionId = PostHogSDK.shared.getSessionId() {
+            ids["sessionId"] = sessionId
+        }
+        result(ids)
     }
 
     // Return bad Arguments error

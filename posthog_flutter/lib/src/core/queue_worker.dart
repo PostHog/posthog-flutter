@@ -70,6 +70,10 @@ abstract class QueueWorker {
     int? maxBytes,
   });
 
+  /// The serialized size in bytes of the `properties` of [event], which is
+  /// what capture limits an AI event by.
+  Future<int> propertiesBytes(Map<String, Object?> event);
+
   /// Reads and decodes the events at [paths], in order.
   Future<List<QueueReadResult>> read(List<String> paths);
 
@@ -144,6 +148,15 @@ final class _Write extends _Job {
     }
     return (bytes: bytes, tooLarge: false, error: null);
   }
+}
+
+final class _PropertiesBytes extends _Job {
+  const _PropertiesBytes(this.event);
+
+  final Map<String, Object?> event;
+
+  @override
+  int run() => utf8.encode(jsonEncode(event['properties'])).length;
 }
 
 final class _Read extends _Job {
@@ -231,6 +244,10 @@ abstract class _JobRunner implements QueueWorker {
     int? maxBytes,
   }) =>
       _submit(_Write(path, event, maxBytes));
+
+  @override
+  Future<int> propertiesBytes(Map<String, Object?> event) =>
+      _submit(_PropertiesBytes(event));
 
   @override
   Future<List<QueueReadResult>> read(List<String> paths) =>

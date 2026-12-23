@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -42,19 +43,74 @@ class _PostHogAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    // Dio's header map ignores case, so this replaces stale tracing headers.
-    options.headers.addAll(await Posthog().getTracingHeaders(options.uri));
+    final requestOptions = _withTracingHeaders(
+      options,
+      await Posthog().getTracingHeaders(options.uri),
+    );
     final pending = _PendingRecord(options);
     _recordOnCancel(cancelFuture, pending);
     final ResponseBody response;
     try {
-      response = await _inner.fetch(options, requestStream, cancelFuture);
-    } catch (_) {
+      response =
+          await _inner.fetch(requestOptions, requestStream, cancelFuture);
+    } catch (error, stackTrace) {
       pending.record(null);
+      final restored = _restoreRequestOptions(error, requestOptions, options);
+      if (!identical(restored, error)) {
+        Error.throwWithStackTrace(restored, stackTrace);
+      }
       rethrow;
+    }
+    if (!identical(requestOptions, options)) {
+      // On Dio <5.4.1 (and third-party adapters that fail the body stream),
+      // stream errors carry the options passed to fetch.
+      response.stream = response.stream.transform(
+        StreamTransformer<Uint8List, Uint8List>.fromHandlers(
+          handleError: (error, stackTrace, sink) => sink.addError(
+            _restoreRequestOptions(error, requestOptions, options),
+            stackTrace,
+          ),
+        ),
+      );
     }
     pending.record(response);
     return response;
+  }
+
+  // Inner adapters attach the options they received to DioExceptions; swap back
+  // so retries don't inherit injected headers.
+  static Object _restoreRequestOptions(
+    Object error,
+    RequestOptions requestOptions,
+    RequestOptions options,
+  ) {
+    if (error is DioException &&
+        !identical(requestOptions, options) &&
+        identical(error.requestOptions, requestOptions)) {
+      return error.copyWith(requestOptions: options);
+    }
+    return error;
+  }
+
+  static RequestOptions _withTracingHeaders(
+    RequestOptions options,
+    Map<String, String> tracingHeaders,
+  ) {
+    if (tracingHeaders.isEmpty) return options;
+    try {
+      // copyWith wraps headers in a new case-insensitive map, so addAll
+      // replaces stale tracing headers regardless of casing without mutating
+      // options.headers.
+      final copy = options.copyWith(
+        headers: Map<String, Object?>.of(options.headers),
+        extra: options.extra,
+        queryParameters: options.queryParameters,
+      );
+      copy.headers.addAll(tracingHeaders);
+      return copy;
+    } catch (_) {
+      return options;
+    }
   }
 
   // On Dio 5.2.0 the inner fetch can stay pending after a cancel. The listener

@@ -45,6 +45,15 @@ class DecorationImageParser extends ElementParser {
     return node == null ? null : material;
   }
 
+  /// Whether [element] is an [Ink] that paints on one of [materials].
+  static bool isInkOnAnyOf(Set<RenderObject> materials, Element element) {
+    if (materials.isEmpty || element.widget is! Ink) return false;
+    return switch (Material.maybeOf(element)) {
+      final RenderBox box => materials.contains(box),
+      _ => false,
+    };
+  }
+
   static List<Decoration> _decorationsOf(Element element) {
     final widget = element.widget;
     // Ink paints on the nearest Material, at the bounds of its own box.

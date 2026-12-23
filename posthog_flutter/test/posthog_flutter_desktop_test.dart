@@ -110,6 +110,10 @@ void main() {
       expect(await platform.getDistinctId(), '');
     });
 
+    test('getTracingIds returns empty IDs', () async {
+      expect(await platform.getTracingIds(), (distinctId: '', sessionId: null));
+    });
+
     test('isFeatureEnabled returns false', () async {
       expect(await platform.isFeatureEnabled('flag'), isFalse);
     });
@@ -1891,7 +1895,8 @@ void main() {
       expect(server.aiEvents, hasLength(1));
     });
 
-    test('returns null when the event is over captureAiMaxEventBytes',
+    test(
+        'returns null when an event without content is over captureAiMaxEventBytes',
         () async {
       final server = await LocalPostHogServer.start();
       final platform =
@@ -1899,7 +1904,7 @@ void main() {
 
       final uuid = await platform.captureAi(
         eventName: r'$ai_generation',
-        properties: {r'$ai_input': 'x' * 5000},
+        properties: {'payload': 'x' * 70000},
       );
 
       expect(uuid, isNull);
@@ -1913,7 +1918,7 @@ void main() {
 
       final uuid = await platform.captureAi(
         eventName: r'$ai_generation',
-        properties: {r'$ai_input': 'x' * 5000},
+        properties: {'payload': 'x' * 70000},
         userProperties: {'email': 'user@example.com'},
       );
       await platform.capture(eventName: 'after drop');
@@ -2477,6 +2482,20 @@ void main() {
       await platform.close();
 
       expect(await platform.isOptOut(), isTrue);
+    });
+
+    test('getTracingIds returns the IDs only while opted in', () async {
+      final server = await LocalPostHogServer.start();
+      final platform = await setUpPlatform(configFor(server));
+
+      await platform.optOut();
+      expect(await platform.getTracingIds(), (distinctId: '', sessionId: null));
+
+      await platform.optIn();
+      expect(await platform.getTracingIds(), (
+        distinctId: await platform.getDistinctId(),
+        sessionId: await platform.getSessionId(),
+      ));
     });
 
     test('calls after close are ignored with a debug warning', () async {

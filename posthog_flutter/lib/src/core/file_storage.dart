@@ -366,6 +366,11 @@ class FileEventQueue {
   /// keeps, so they can still be sent by this client.
   final Map<String, Map<String, Object?>> _unwritten = {};
 
+  /// Events in [_unwritten] whose file still holds an earlier copy, after a
+  /// failed rewrite, or may get one from a rewrite in flight: the file is
+  /// deleted with the event.
+  final Set<String> _staleFiles = {};
+
   /// Events the worker is still measuring and writing. A peek leaves them
   /// for later: the worker can still drop one for its size.
   final Set<String> _writing = {};
@@ -441,8 +446,9 @@ class FileEventQueue {
   /// The number of queued events.
   int get length => _ids.length;
 
-  /// The number of queued events the worker has measured. The others come
-  /// after them, and can still be dropped for their size.
+  /// The number of queued events the worker has measured. The others can
+  /// still be dropped for their size. They usually come last, but one being
+  /// shrunk keeps its place among the measured ones.
   int get measuredLength => _ids.length - _writing.length;
 
   /// The serialized size of the measured events, in bytes.
@@ -470,28 +476,63 @@ class FileEventQueue {
   /// Adds [event] at the end of the queue, and completes with what the
   /// worker did with it, or [queueWriteEvicted] when it was removed before it
   /// reached the worker. With [maxBytes], an event
-  /// whose serialized size is over it is removed again and not written.
-  Future<QueueWriteResult> add(Map<String, Object?> event, {int? maxBytes}) {
+  /// whose serialized size is over it is removed again and not written,
+  /// unless [shrink] gives a smaller copy for its serialized size: that copy
+  /// is written instead, in the same place in the queue.
+  Future<QueueWriteResult> add(
+    Map<String, Object?> event, {
+    int? maxBytes,
+    Future<Map<String, Object?>?> Function(int? bytes)? shrink,
+  }) {
     // Loaded before the new file exists, which would otherwise be listed
     // on top of being added.
     final ids = _ids;
     final id = generateUuidV7();
     ids.add(id);
+    return _job(_writeAt(id, event, maxBytes, shrink));
+  }
+
+  Future<QueueWriteResult> _writeAt(
+    String id,
+    Map<String, Object?> event,
+    int? maxBytes,
+    Future<Map<String, Object?>?> Function(int? bytes)? shrink,
+  ) {
     _writing.add(id);
+    final keepTooLarge = shrink != null;
+    final Future<QueueWriteResult> written;
     if (_writesInFlight >= maxWritesInFlight) {
-      final unsent = _UnsentWrite(event, maxBytes);
+      final unsent = _UnsentWrite(event, maxBytes, keepTooLarge);
       _unsent[id] = unsent;
       _unsentBytes += unsent.estimatedBytes;
-      return _job(unsent.result.future);
+      written = unsent.result.future;
+    } else {
+      written = _write(id, event, maxBytes, keepTooLarge: keepTooLarge);
     }
-    return _job(_write(id, event, maxBytes));
+    if (shrink == null) return written;
+    return written.then((result) {
+      if (!result.tooLarge) return result;
+      if (!_ids.contains(id)) return queueWriteEvicted;
+      return shrink(result.bytes).then((smaller) {
+        if (!_ids.contains(id)) return queueWriteEvicted;
+        if (smaller != null) return _writeAt(id, smaller, maxBytes, null);
+        _ids.remove(id);
+        _writing.remove(id);
+        return result;
+      }, onError: (Object error, StackTrace stackTrace) {
+        _ids.remove(id);
+        _writing.remove(id);
+        Error.throwWithStackTrace(error, stackTrace);
+      });
+    });
   }
 
   Future<QueueWriteResult> _write(
     String id,
     Map<String, Object?> event,
-    int? maxBytes,
-  ) {
+    int? maxBytes, {
+    bool keepTooLarge = false,
+  }) {
     _writesInFlight++;
     final path = _directory.isEmpty ? null : _pathOf(id);
     QueueWriteResult done(QueueWriteResult result) {
@@ -499,7 +540,12 @@ class FileEventQueue {
       _writeNext();
       _writing.remove(id);
       if (result.tooLarge) {
-        _ids.remove(id);
+        // A copy that is shrunk next keeps the event's place in the queue.
+        if (keepTooLarge && _ids.contains(id)) {
+          _writing.add(id);
+        } else {
+          _ids.remove(id);
+        }
         return result;
       }
       // Removed while the worker wrote it: the deletion comes after.
@@ -529,7 +575,8 @@ class FileEventQueue {
       final id = _unsent.keys.first;
       final unsent = _unsent.remove(id)!;
       _unsentBytes -= unsent.estimatedBytes;
-      unsent.result.complete(_write(id, unsent.event, unsent.maxBytes));
+      unsent.result.complete(_write(id, unsent.event, unsent.maxBytes,
+          keepTooLarge: unsent.keepTooLarge));
     }
   }
 
@@ -633,6 +680,45 @@ class FileEventQueue {
     return events;
   }
 
+  /// The serialized size of the queued event [id], or null while it is
+  /// unmeasured or when it is not queued.
+  int? sizeOf(String id) => _sizes[id];
+
+  /// Replaces the queued event [id] with [event], keeping its place in the
+  /// queue, once it is written, and returns whether it did. An event that is
+  /// no longer queued, also once [event] is written, is left alone. With
+  /// [maxBytes], so is one whose replacement is over it or cannot be
+  /// measured.
+  Future<bool> replace(String id, Map<String, Object?> event, {int? maxBytes}) {
+    if (!_ids.contains(id)) return SynchronousFuture(false);
+    final path = _directory.isEmpty ? null : _pathOf(id);
+    // An event evicted while this write is in flight must have the new file
+    // deleted, which eviction skips for events kept in memory only.
+    if (path != null && _unwritten.containsKey(id)) _staleFiles.add(id);
+    bool done(QueueWriteResult result) {
+      // Removed while the worker wrote it: the deletion comes after.
+      if (!_ids.contains(id) || result.tooLarge) return false;
+      if (maxBytes != null && result.bytes == null) return false;
+      _untrack(id);
+      _track(id, result.bytes ?? 0);
+      if (path == null) {
+        _unwritten[id] = event;
+      } else if (result.error != null) {
+        if (!_unwritten.containsKey(id)) _staleFiles.add(id);
+        _unwritten[id] = event;
+      } else {
+        _unwritten.remove(id);
+        _staleFiles.remove(id);
+      }
+      return true;
+    }
+
+    return _job(_worker.write(path, event, maxBytes: maxBytes)).then(
+      done,
+      onError: (Object e) => done((bytes: null, tooLarge: false, error: '$e')),
+    );
+  }
+
   /// Removes the events with the given [ids]; unknown ids are ignored.
   void remove(Iterable<String> ids) {
     final removed = ids.toSet();
@@ -668,14 +754,33 @@ class FileEventQueue {
     return evicted.length;
   }
 
-  /// Removes the oldest events until the measured ones hold at most
-  /// [maxBytes], always keeping the newest measured event. Returns how many
+  /// Removes the oldest events until at most [maxCount] measured ones are
+  /// left, with the unmeasured events in front of them. Returns how many
   /// were removed.
+  int removeOldestMeasuredOver(int maxCount) {
+    var overflow = measuredLength - maxCount;
+    var count = 0;
+    while (overflow > 0 && count < _ids.length) {
+      if (!_writing.contains(_ids[count])) overflow--;
+      count++;
+    }
+    removeOldest(count);
+    return count;
+  }
+
+  /// Removes the oldest events until the measured ones hold at most
+  /// [maxBytes], with the unmeasured events in front of them, always keeping
+  /// the newest measured event. Returns how many were removed.
   int removeOldestOver(int maxBytes) {
     var total = byteCount;
+    var measuredLeft = measuredLength;
     var count = 0;
-    while (total > maxBytes && count < measuredLength - 1) {
-      total -= _sizes[_ids[count]] ?? 0;
+    while (total > maxBytes && measuredLeft > 1 && count < _ids.length) {
+      final id = _ids[count];
+      if (!_writing.contains(id)) {
+        total -= _sizes[id] ?? 0;
+        measuredLeft--;
+      }
       count++;
     }
     removeOldest(count);
@@ -690,8 +795,11 @@ class FileEventQueue {
       if (_unsent.remove(id) case final unsent?) {
         _unsentBytes -= unsent.estimatedBytes;
         unsent.result.complete(queueWriteEvicted);
-      } else if (_unwritten.remove(id) == null && _directory.isNotEmpty) {
-        paths.add(_pathOf(id));
+      } else {
+        final inMemoryOnly =
+            _unwritten.remove(id) != null && !_staleFiles.contains(id);
+        _staleFiles.remove(id);
+        if (!inMemoryOnly && _directory.isNotEmpty) paths.add(_pathOf(id));
       }
     }
     if (paths.isEmpty) return;
@@ -705,7 +813,7 @@ class FileEventQueue {
 }
 
 final class _UnsentWrite {
-  _UnsentWrite(this.event, this.maxBytes)
+  _UnsentWrite(this.event, this.maxBytes, this.keepTooLarge)
       : estimatedBytes = _estimateBytes(event);
 
   /// About what [value] takes as JSON, without encoding it: encoding is the
@@ -727,5 +835,6 @@ final class _UnsentWrite {
   final Map<String, Object?> event;
   final int estimatedBytes;
   final int? maxBytes;
+  final bool keepTooLarge;
   final result = Completer<QueueWriteResult>();
 }

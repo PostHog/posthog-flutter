@@ -479,6 +479,10 @@ class PosthogFlutterPlugin :
                 getSessionId(result)
             }
 
+            "getTracingIds" -> {
+                getTracingIds(result)
+            }
+
             "openUrl" -> {
                 openUrl(call, result)
             }
@@ -2305,6 +2309,20 @@ class PosthogFlutterPlugin :
         try {
             val sessionId = PostHog.getSessionId()
             result.success(sessionId?.toString())
+        } catch (e: Throwable) {
+            result.error("PosthogFlutterException", e.localizedMessage, null)
+        }
+    }
+
+    private fun getTracingIds(result: Result) {
+        try {
+            result.success(
+                mapOf(
+                    "distinctId" to PostHog.distinctId(),
+                    "sessionId" to PostHog.getSessionId()?.toString(),
+                    "optedOut" to PostHog.isOptOut(),
+                ),
+            )
         } catch (e: Throwable) {
             result.error("PosthogFlutterException", e.localizedMessage, null)
         }

@@ -305,14 +305,18 @@ class Posthog {
   /// Takes the same arguments as [capture] and goes through the same
   /// [PostHogConfig.beforeSend] callbacks. The event is queued separately from
   /// other events and sent unchanged: the SDK doesn't redact or truncate
-  /// prompts, outputs or media. PostHog drops an event sent here whose name
-  /// doesn't start with `$ai_`. [capture] never sends events here, even ones
-  /// named `$ai_*`.
+  /// prompts, outputs or media. On Windows and Linux, an event too large for
+  /// PostHog is the exception: it is sent without its content. On iOS, macOS
+  /// and Android the native SDK drops it instead (see
+  /// [PostHogConfig.captureAiMaxEventBytes]). PostHog drops an event sent
+  /// here whose name doesn't start with `$ai_`. [capture] never sends events
+  /// here, even ones named `$ai_*`.
   ///
   /// Returns the event's UUID once the SDK has admitted it to the AI queue.
   /// `null` means the event was not admitted and will not be sent:
   /// - a [PostHogConfig.beforeSend] callback dropped it,
-  /// - it is over [PostHogConfig.captureAiMaxEventBytes],
+  /// - it is over the size limit, and on Windows and Linux still over it
+  ///   without its content (see [PostHogConfig.captureAiMaxEventBytes]),
   /// - the SDK is disabled, not set up or opted out, or
   /// - the platform is web (see below).
   ///
@@ -1325,7 +1329,11 @@ class Posthog {
   Future<String?> getSessionId() => _posthog.getSessionId();
 
   /// Returns the PostHog tracing headers for a request to [url], or an empty
-  /// map when its host isn't in [PostHogConfig.tracingHeaders].
+  /// map when its host isn't in [PostHogConfig.tracingHeaders], the user is
+  /// opted out, or the IDs aren't read within 100 ms.
+  ///
+  /// On web, the map is also empty for hosts that posthog-js's own
+  /// `tracing_headers` option covers, because posthog-js adds the headers.
   ///
   /// `posthog_dio`, `posthog_http` and `PostHogHttpOverrides` call this for
   /// you. With any other HTTP client, call it for each request and set the
@@ -1338,8 +1346,9 @@ class Posthog {
           !hosts.any((entry) => entry.trim().toLowerCase() == host)) {
         return const {};
       }
-      final (distinctId, sessionId) =
-          await (getDistinctId(), getSessionId()).wait;
+      if (_posthog.sendsTracingHeaders(url)) return const {};
+      final (:distinctId, :sessionId) =
+          await _posthog.getTracingIds().timeout(_tracingIdsTimeout);
       // Sending the session ID alone would hide the person from the backend,
       // so send neither.
       if (!_isHeaderValue(distinctId)) return const {};
@@ -1355,6 +1364,9 @@ class Posthog {
       return const {};
     }
   }
+
+  // The app's request waits for the IDs, so a slow read must not hold it back.
+  static const _tracingIdsTimeout = Duration(milliseconds: 100);
 
   // dart:io throws on header values with control or non-ASCII characters.
   static bool _isHeaderValue(String value) =>

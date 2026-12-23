@@ -10,7 +10,8 @@ enum PostHogPersistedProperty {
   featureFlagDetails('feature_flag_details'),
   optedOut('opted_out'),
   personProperties('person_properties'),
-  groupProperties('group_properties');
+  groupProperties('group_properties'),
+  captureAiEventCaps('capture_ai_event_caps');
 
   final String key;
   const PostHogPersistedProperty(this.key);

@@ -1,5 +1,33 @@
 ## Next
 
+## 0.1.5
+
+### Patch Changes
+
+- Updated dependencies [2990c13]
+  - posthog_flutter@6.7.0
+
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [411b011]
+  - posthog_flutter@6.6.2
+
+## 0.1.3
+
+### Patch Changes
+
+- Updated dependencies [5defd4c]
+- Updated dependencies [43eeb9f]
+  - posthog_flutter@6.6.1
+
+## 0.1.2
+
+### Patch Changes
+
+- e0f8d5e: Fix tracing header injection mutating `RequestOptions.headers`, preventing stale PostHog headers from leaking into retried requests or staying on `Response.requestOptions` and `DioException.requestOptions`.
+
 ## 0.1.1
 
 ### Patch Changes

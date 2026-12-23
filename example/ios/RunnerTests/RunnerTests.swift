@@ -112,6 +112,28 @@ class RunnerTests: XCTestCase {
         XCTAssertFalse(PostHogSDK.shared.getDistinctId().isEmpty)
     }
 
+    func testGetTracingIdsAnswersDistinctIdAndSessionId() throws {
+        let config = PostHogConfig(projectToken: "tracing-ids-test", host: "http://127.0.0.1:1")
+        config.preloadFeatureFlags = false
+        config.captureApplicationLifecycleEvents = false
+        config.setBeforeSend { _ in nil }
+        PostHogSDK.shared.close()
+        PostHogSDK.shared.setup(config)
+        defer { PostHogSDK.shared.close() }
+        PostHogSDK.shared.identify("user-1")
+        let plugin = PosthogFlutterPlugin()
+
+        PostHogSDK.shared.startSession()
+        let sessionId = try XCTUnwrap(PostHogSDK.shared.getSessionId())
+        XCTAssertEqual(
+            tracingIds(plugin) as NSDictionary,
+            ["distinctId": "user-1", "sessionId": sessionId, "optedOut": false]
+        )
+
+        PostHogSDK.shared.endSession()
+        XCTAssertEqual(tracingIds(plugin) as NSDictionary, ["distinctId": "user-1", "optedOut": false])
+    }
+
     func testSetupWithReplayOffStartsOcclusionDetectorWhenCaptureNativeScreensIsTrue() {
         let plugin = PosthogFlutterPlugin()
         PostHogSDK.shared.close()
@@ -280,6 +302,42 @@ class RunnerTests: XCTestCase {
         PostHogSDK.shared.close()
 
         XCTAssertFalse(PosthogFlutterPlugin().networkCaptureGate())
+    }
+
+    func testGetTracingIdsReportsOptedOutBeforeSetupAndAfterClose() {
+        PostHogSDK.shared.close()
+        let plugin = PosthogFlutterPlugin()
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, true)
+
+        _ = startCapturingSnapshots()
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, false)
+
+        PostHogSDK.shared.close()
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, true)
+    }
+
+    func testGetTracingIdsFollowsOptOutAndOptIn() {
+        _ = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+        let plugin = PosthogFlutterPlugin()
+
+        let optedIn = tracingIds(plugin)
+        XCTAssertEqual(optedIn["optedOut"] as? Bool, false)
+        XCTAssertFalse((optedIn["distinctId"] as? String ?? "").isEmpty)
+
+        plugin.handle(FlutterMethodCall(methodName: "disable", arguments: nil)) { _ in }
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, true)
+
+        plugin.handle(FlutterMethodCall(methodName: "enable", arguments: nil)) { _ in }
+        XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, false)
+    }
+
+    private func tracingIds(_ plugin: PosthogFlutterPlugin) -> [String: Any] {
+        var ids: [String: Any] = [:]
+        plugin.handle(FlutterMethodCall(methodName: "getTracingIds", arguments: nil)) { value in
+            ids = value as? [String: Any] ?? [:]
+        }
+        return ids
     }
 
     private func drainMainQueue() {
