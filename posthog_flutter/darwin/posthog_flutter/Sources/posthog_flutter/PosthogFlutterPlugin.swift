@@ -157,6 +157,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             initPlugin()
         }
         registrar.addMethodCallDelegate(instance, channel: methodChannel)
+        registrar.publish(instance)
         #if os(iOS)
             if !PostHogSDK.shared.getDistinctId().isEmpty {
                 instance.pushReplayNetworkState(instance.sessionReplayNetworkCaptureStateProvider())
@@ -1081,6 +1082,18 @@ extension PosthogFlutterPlugin {
                 if PosthogFlutterPlugin.pushChannel === channel {
                     // Promote the most recent surviving provider-enabled engine (nil when none).
                     PosthogFlutterPlugin.pushChannel = PosthogFlutterPlugin.pushChannelCandidates.last
+                }
+            }
+        }
+        let detachingInstance = self
+        if Thread.isMainThread {
+            if PosthogFlutterPlugin.instance === detachingInstance {
+                PosthogFlutterPlugin.instance = nil
+            }
+        } else {
+            DispatchQueue.main.async {
+                if PosthogFlutterPlugin.instance === detachingInstance {
+                    PosthogFlutterPlugin.instance = nil
                 }
             }
         }

@@ -403,6 +403,7 @@ class RunnerTests: XCTestCase {
     }
 
     func testDetachFromEngineUnsubscribesReplayNetworkStateListener() throws {
+        let previousInstance = PosthogFlutterPlugin.instance
         let config = PostHogConfig(projectToken: "detach-replay-state-test", host: "http://127.0.0.1:1")
         config.preloadFeatureFlags = false
         config.captureApplicationLifecycleEvents = false
@@ -410,18 +411,26 @@ class RunnerTests: XCTestCase {
         config.setBeforeSend { _ in nil }
         PostHogSDK.shared.close()
         PostHogSDK.shared.setup(config)
-        defer { PostHogSDK.shared.close() }
+        defer {
+            PostHogSDK.shared.close()
+            PosthogFlutterPlugin.instance = previousInstance
+        }
 
         let engine = FlutterEngine(name: "posthog-detach-test")
-        let registrar = try XCTUnwrap(engine.registrar(forPlugin: "PosthogFlutterPlugin"))
+        let baseRegistrar = try XCTUnwrap(engine.registrar(forPlugin: "PosthogFlutterPlugin"))
         let messenger = SpyBinaryMessenger()
-        let plugin = PosthogFlutterPlugin()
-        plugin.channel = FlutterMethodChannel(name: "posthog_flutter", binaryMessenger: messenger)
+        let registrar = SpyPluginRegistrar(baseRegistrar: baseRegistrar, messenger: messenger)
+
+        PosthogFlutterPlugin.register(with: registrar)
+        let plugin = try XCTUnwrap(PosthogFlutterPlugin.instance)
+        XCTAssertTrue(registrar.publishedValue === plugin)
 
         let beforeDetach = expectation(description: "replay state pushed before detach")
         beforeDetach.assertForOverFulfill = false
         messenger.onMethodCall = { call in
-            if call.method == "onSessionReplayStateChanged" {
+            if call.method == "onSessionReplayStateChanged",
+               (call.arguments as? [String: Any])?["explicitlyStopped"] as? Bool == true
+            {
                 beforeDetach.fulfill()
             }
         }
@@ -431,6 +440,8 @@ class RunnerTests: XCTestCase {
         XCTAssertGreaterThan(countBeforeDetach, 0)
 
         plugin.detachFromEngine(for: registrar)
+        XCTAssertNil(PosthogFlutterPlugin.instance)
+
         PostHogSDK.shared.startSessionRecording(resumeCurrent: true)
         let drained = expectation(description: "main queue drained")
         DispatchQueue.main.async {
@@ -440,6 +451,275 @@ class RunnerTests: XCTestCase {
 
         let countAfterDetach = messenger.recordedCalls.filter { $0.method == "onSessionReplayStateChanged" }.count
         XCTAssertEqual(countAfterDetach, countBeforeDetach)
+    }
+
+    private final class SpyPluginRegistrar: NSObject, FlutterPluginRegistrar {
+        private let baseRegistrar: FlutterPluginRegistrar
+        private let spyMessenger: SpyBinaryMessenger
+        var publishedValue: NSObject?
+        var addedDelegate: FlutterPlugin?
+
+        init(baseRegistrar: FlutterPluginRegistrar, messenger: SpyBinaryMessenger) {
+            self.baseRegistrar = baseRegistrar
+            spyMessenger = messenger
+        }
+
+        var viewController: UIViewController? { nil }
+        var engineIdentifier: Int64 { 0 }
+
+        func messenger() -> FlutterBinaryMessenger {
+            spyMessenger
+        }
+
+        func textures() -> FlutterTextureRegistry {
+            baseRegistrar.textures()
+        }
+
+        func register(_: FlutterPlatformViewFactory, withId _: String) {}
+
+        func register(
+            _: FlutterPlatformViewFactory,
+            withId _: String,
+            gestureRecognizersBlockingPolicy _: FlutterPlatformViewGestureRecognizersBlockingPolicy
+        ) {}
+
+        func publish(_ value: NSObject) {
+            publishedValue = value
+        }
+
+        func addMethodCallDelegate(_ delegate: FlutterPlugin, channel _: FlutterMethodChannel) {
+            addedDelegate = delegate
+        }
+
+        func addApplicationDelegate(_: FlutterPlugin) {}
+
+        func addSceneDelegate(_: FlutterSceneLifeCycleDelegate) {}
+
+        func lookupKey(forAsset asset: String) -> String {
+            asset
+        }
+
+        func lookupKey(forAsset asset: String, fromPackage _: String) -> String {
+            asset
+        }
+
+        func valuePublished(byPlugin _: String) -> NSObject? {
+            publishedValue
+        }
+    }
+
+    func testSendNetworkEventProductionPathCapturesActiveAndDropsStaleGenerations() throws {
+        try StubRemoteConfigURLProtocol.setRemoteConfig([
+            "sessionRecording": [
+                "endpoint": "/s/",
+                "networkPayloadCapture": [
+                    "recordHeaders": true,
+                    "recordBody": true,
+                ],
+            ],
+            "capturePerformance": [
+                "network_timing": true,
+            ],
+        ])
+        defer { try? StubRemoteConfigURLProtocol.setRemoteConfig(nil) }
+
+        final class SynchronizedNetworkRequests {
+            private let lock = NSLock()
+            private var requests: [[String: Any]] = []
+            private var onRequest: (([String: Any]) -> Void)?
+
+            func setOnRequest(_ handler: (([String: Any]) -> Void)?) {
+                lock.withLock { onRequest = handler }
+            }
+
+            func record(event: PostHogEvent) {
+                guard event.event == "$snapshot",
+                      let snapshots = event.properties["$snapshot_data"] as? [[String: Any]]
+                else {
+                    return
+                }
+                for snapshot in snapshots {
+                    guard snapshot["type"] as? Int == 6,
+                          let data = snapshot["data"] as? [String: Any],
+                          data["plugin"] as? String == "rrweb/network@1",
+                          let payload = data["payload"] as? [String: Any],
+                          let batch = payload["requests"] as? [[String: Any]]
+                    else {
+                        continue
+                    }
+                    for req in batch {
+                        let handler = lock.withLock { () -> (([String: Any]) -> Void)? in
+                            requests.append(req)
+                            return onRequest
+                        }
+                        handler?(req)
+                    }
+                }
+            }
+
+            var all: [[String: Any]] {
+                lock.withLock { requests }
+            }
+        }
+
+        let captured = SynchronizedNetworkRequests()
+        let config = PostHogConfig(
+            projectToken: "e2e-wrapper-network-\(UUID().uuidString)",
+            host: "https://e2e-wrapper-network.posthog.test"
+        )
+        config.sessionReplay = true
+        config.sessionReplayConfig.captureNetworkTelemetry = false
+        config.preloadFeatureFlags = false
+        config.captureApplicationLifecycleEvents = false
+        config.captureScreenViews = false
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [StubRemoteConfigURLProtocol.self]
+        config.urlSessionConfiguration = sessionConfig
+        config.setBeforeSend { event in
+            captured.record(event: event)
+            return nil
+        }
+
+        PostHogSDK.shared.close()
+        let replayReady = expectation(description: "replay active with remote network payload config")
+        replayReady.assertForOverFulfill = false
+        let unsubscribe = PostHogSDK.shared.onSessionReplayNetworkCaptureStateChanged { state in
+            if state.replayActive,
+               state.remoteNetworkTimingEnabled,
+               state.remoteRecordHeaders,
+               state.remoteRecordBody
+            {
+                replayReady.fulfill()
+            }
+        }
+        defer {
+            unsubscribe()
+            PostHogSDK.shared.close()
+        }
+
+        PostHogSDK.shared.setup(config)
+        PostHogSDK.shared.startSession()
+        let immediateState = PostHogSDK.shared.sessionReplayNetworkCaptureState()
+        if immediateState.replayActive,
+           immediateState.remoteNetworkTimingEnabled,
+           immediateState.remoteRecordHeaders,
+           immediateState.remoteRecordBody
+        {
+            replayReady.fulfill()
+        }
+        wait(for: [replayReady], timeout: 5)
+
+        let activeState = PostHogSDK.shared.sessionReplayNetworkCaptureState()
+        XCTAssertTrue(activeState.replayActive)
+        XCTAssertTrue(activeState.remoteNetworkTimingEnabled)
+        XCTAssertTrue(activeState.remoteRecordHeaders)
+        XCTAssertTrue(activeState.remoteRecordBody)
+
+        // Production path: neither wrapperNetworkRecordCapturer nor networkCaptureGate is overridden.
+        let plugin = PosthogFlutterPlugin()
+        XCTAssertNil(plugin.wrapperNetworkRecordCapturer)
+
+        func sendProductionEvent(
+            url: String,
+            state: PostHogSessionReplayNetworkCaptureState
+        ) {
+            var arguments = networkArguments()
+            arguments["url"] = url
+            arguments["requestHeaders"] = ["x-req": "req-val"]
+            arguments["responseHeaders"] = ["x-res": "res-val"]
+            arguments["requestBody"] = #"{"hello":"world"}"#
+            arguments["responseBody"] = #"{"ok":true}"#
+            arguments["startMirrorState"] = "active"
+            arguments["replayActivationGeneration"] = state.replayActivationGeneration
+            arguments["stopGeneration"] = state.stopGeneration
+            arguments["lifecycleGeneration"] = state.lifecycleGeneration
+            var reply: Any?
+            plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: arguments)) { value in
+                reply = value
+            }
+            XCTAssertNil(reply)
+        }
+
+        let firstCaptured = expectation(description: "active record captured via production path")
+        captured.setOnRequest { req in
+            if req["name"] as? String == "https://x.test/e2e-active" {
+                firstCaptured.fulfill()
+            }
+        }
+        sendProductionEvent(url: "https://x.test/e2e-active", state: activeState)
+        plugin.drainDispatchQueueForTesting()
+        wait(for: [firstCaptured], timeout: 5)
+
+        let activeReq = try XCTUnwrap(captured.all.first)
+        XCTAssertEqual(activeReq["name"] as? String, "https://x.test/e2e-active")
+        XCTAssertEqual(activeReq["requestHeaders"] as? [String: String], ["x-req": "req-val"])
+        XCTAssertEqual(activeReq["responseHeaders"] as? [String: String], ["x-res": "res-val"])
+        XCTAssertEqual(activeReq["requestBody"] as? String, #"{"hello":"world"}"#)
+        XCTAssertEqual(activeReq["responseBody"] as? String, #"{"ok":true}"#)
+
+        // Rotate generations: stale-generation record must be dropped while fresh-generation record succeeds.
+        PostHogSDK.shared.stopSessionRecording()
+        PostHogSDK.shared.startSessionRecording(resumeCurrent: true)
+        let restartedState = PostHogSDK.shared.sessionReplayNetworkCaptureState()
+        XCTAssertTrue(restartedState.replayActive)
+        XCTAssertEqual(restartedState.stopGeneration, activeState.stopGeneration + 1)
+        XCTAssertEqual(restartedState.replayActivationGeneration, activeState.replayActivationGeneration + 1)
+
+        let freshCaptured = expectation(description: "fresh record captured after stale record dropped")
+        captured.setOnRequest { req in
+            if req["name"] as? String == "https://x.test/e2e-fresh" {
+                freshCaptured.fulfill()
+            }
+        }
+        sendProductionEvent(url: "https://x.test/e2e-stale", state: activeState)
+        sendProductionEvent(url: "https://x.test/e2e-fresh", state: restartedState)
+        plugin.drainDispatchQueueForTesting()
+        wait(for: [freshCaptured], timeout: 5)
+
+        XCTAssertEqual(
+            captured.all.compactMap { $0["name"] as? String },
+            ["https://x.test/e2e-active", "https://x.test/e2e-fresh"]
+        )
+    }
+
+    private final class StubRemoteConfigURLProtocol: URLProtocol {
+        private static let lock = NSLock()
+        private static var responseBody: Data?
+
+        static func setRemoteConfig(_ payload: [String: Any]?) throws {
+            let data = try payload.map { try JSONSerialization.data(withJSONObject: $0) }
+            lock.withLock {
+                responseBody = data
+            }
+        }
+
+        override class func canInit(with _: URLRequest) -> Bool {
+            true
+        }
+
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+            request
+        }
+
+        override func startLoading() {
+            let data = Self.lock.withLock { Self.responseBody } ?? Data("{}".utf8)
+            guard let url = request.url,
+                  let response = HTTPURLResponse(
+                      url: url,
+                      statusCode: 200,
+                      httpVersion: "HTTP/1.1",
+                      headerFields: ["Content-Type": "application/json"]
+                  )
+            else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
     }
 
     private final class SpyBinaryMessenger: NSObject, FlutterBinaryMessenger {

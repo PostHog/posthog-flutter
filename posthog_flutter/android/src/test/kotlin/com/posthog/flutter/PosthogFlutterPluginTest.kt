@@ -55,6 +55,8 @@ import kotlin.test.assertTrue
 internal class PosthogFlutterPluginTest {
     @BeforeTest
     fun resetSharedRoute() {
+        PostHog.close()
+        PostHog.resetSharedInstance()
         PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
         PosthogFlutterPlugin.resetPushIdentityRouteForTesting()
         PosthogFlutterPlugin.resetNativeBeforeSendForTesting()
@@ -340,6 +342,7 @@ internal class PosthogFlutterPluginTest {
         recordHeaders: Boolean,
         recordBody: Boolean,
         networkTimingEnabled: Boolean = true,
+        freshSharedInstance: Boolean = false,
     ): FakeReplayHandler {
         PostHog.close()
         val handler = FakeReplayHandler(active = true)
@@ -358,15 +361,19 @@ internal class PosthogFlutterPluginTest {
                     ),
                 )
             }
-        PostHog.setup(
+        val config =
             PostHogConfig("test-token", "http://127.0.0.1:1").apply {
                 preloadFeatureFlags = false
                 sendFeatureFlagEvent = false
                 cachePreferences = prefs
                 sessionReplay = true
                 addIntegration(handler)
-            },
-        )
+            }
+        if (freshSharedInstance) {
+            PostHog.overrideSharedInstance(PostHog.with(config))
+        } else {
+            PostHog.setup(config)
+        }
         return handler
     }
 
@@ -417,9 +424,16 @@ internal class PosthogFlutterPluginTest {
 
     @Test
     fun onSessionReplayStateChanged_fansOutAcrossEnginesAndUnregistersOnLastDetach() {
+        val listenerRegistrations = mutableListOf<Boolean>()
+        PosthogFlutterPlugin.setReplayMirrorStateListener = { listener ->
+            listenerRegistrations.add(listener != null)
+            PostHog.setReplayNetworkMirrorStateListener(listener)
+        }
+
         val primary = PosthogFlutterPlugin()
         val primaryMessenger = Mockito.mock(BinaryMessenger::class.java)
         val primaryBinding = attach(primary, primaryMessenger)
+        assertEquals(listOf(true), listenerRegistrations)
 
         val secondary = PosthogFlutterPlugin()
         val secondaryMessenger = Mockito.mock(BinaryMessenger::class.java)
@@ -430,6 +444,7 @@ internal class PosthogFlutterPluginTest {
             val activeState = PostHog.getReplayNetworkMirrorState()
 
             secondaryBinding = attach(secondary, secondaryMessenger)
+            assertEquals(listOf(true), listenerRegistrations)
             val secondaryInitialCalls =
                 capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
             assertEquals(1, secondaryInitialCalls.size)
@@ -449,8 +464,9 @@ internal class PosthogFlutterPluginTest {
             assertEquals(false, (secondaryAfterStop.last().first.arguments as Map<*, *>)["isActive"])
             assertEquals(true, (secondaryAfterStop.last().first.arguments as Map<*, *>)["explicitlyStopped"])
 
-            // Detaching the secondary engine must not unregister the primary engine.
+            // Detaching the secondary engine must not unregister the primary engine or clear the global listener.
             secondary.onDetachedFromEngine(secondaryBinding)
+            assertEquals(listOf(true), listenerRegistrations)
             val secondaryCountAfterDetach =
                 capturedMethodCalls(secondaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
             val primaryCountBeforeRestart =
@@ -464,8 +480,9 @@ internal class PosthogFlutterPluginTest {
             assertEquals(false, (primaryAfterRestart.last().first.arguments as Map<*, *>)["explicitlyStopped"])
             assertEquals(secondaryCountAfterDetach, secondaryAfterRestart.size)
 
-            // Detaching the last remaining engine unregisters the global listener.
+            // Detaching the last remaining engine unregisters the global listener with null.
             primary.onDetachedFromEngine(primaryBinding)
+            assertEquals(listOf(true, false), listenerRegistrations)
             val primaryCountAfterFinalDetach =
                 capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
             PostHog.stopSessionReplay()
@@ -480,6 +497,38 @@ internal class PosthogFlutterPluginTest {
         } finally {
             secondaryBinding?.let { secondary.onDetachedFromEngine(it) }
             primary.onDetachedFromEngine(primaryBinding)
+            PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onAttachedToEngine_whenSdkAlreadyInitialized_pushesCurrentSessionReplayState() {
+        PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        var binding: FlutterPlugin.FlutterPluginBinding? = null
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val mirror = PostHog.getReplayNetworkMirrorState()
+
+            binding = attach(plugin, messenger)
+
+            val stateCalls = capturedMethodCalls(messenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            assertTrue(stateCalls.isNotEmpty())
+            val pushed = stateCalls.last().first.arguments as Map<*, *>
+            assertEquals(true, pushed["isActive"])
+            assertEquals(true, pushed["remoteNetworkTiming"])
+            assertEquals(true, pushed["remoteNetworkHeaders"])
+            assertEquals(false, pushed["remoteNetworkBodies"])
+            assertEquals(false, pushed["explicitlyStopped"])
+            assertEquals(mirror.replayActivationGeneration, pushed["replayActivationGeneration"])
+            assertEquals(mirror.stopGeneration, pushed["stopGeneration"])
+            assertEquals(mirror.networkLifecycleGeneration, pushed["lifecycleGeneration"])
+            assertEquals(false, pushed["optedOut"])
+        } finally {
+            binding?.let { plugin.onDetachedFromEngine(it) }
             PostHog.close()
         }
     }
@@ -521,10 +570,11 @@ internal class PosthogFlutterPluginTest {
     fun sendNetworkEvent_nativeGate_enforcesGenerationsAndStripsDisallowedPayloads() {
         val plugin = PosthogFlutterPlugin()
         try {
-            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false, freshSharedInstance = true)
             val activeMirror = PostHog.getReplayNetworkMirrorState()
             assertTrue(activeMirror.replayActive)
             assertEquals(0L, activeMirror.stopGeneration)
+            assertEquals(0L, activeMirror.networkLifecycleGeneration)
 
             val now = System.currentTimeMillis()
 
@@ -632,6 +682,7 @@ internal class PosthogFlutterPluginTest {
             assertEquals("res-secret", fullReq["responseBody"])
         } finally {
             PostHog.close()
+            PostHog.resetSharedInstance()
         }
     }
 
@@ -1230,6 +1281,7 @@ internal class PosthogFlutterPluginTest {
 
         val state = reportedState(plugin)
 
+        assertEquals(true, state["isActive"])
         assertEquals(true, state["remoteNetworkTiming"])
         assertEquals(true, state["remoteNetworkHeaders"])
         assertEquals(false, state["remoteNetworkBodies"])
@@ -1237,7 +1289,7 @@ internal class PosthogFlutterPluginTest {
         assertEquals(4L, state["replayActivationGeneration"])
         assertEquals(2L, state["stopGeneration"])
         assertEquals(9L, state["lifecycleGeneration"])
-        assertEquals(PostHog.isOptOut(), state["optedOut"])
+        assertEquals(false, state["optedOut"])
     }
 
     @Test

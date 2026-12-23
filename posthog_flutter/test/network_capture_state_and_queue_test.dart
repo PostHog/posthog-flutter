@@ -7,6 +7,7 @@ import 'package:posthog_flutter/src/posthog_config.dart';
 import 'package:posthog_flutter/src/posthog_flutter_io.dart';
 import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_flutter/src/replay/network_capture_queue.dart';
+import 'package:posthog_flutter/src/replay/network_capture_session.dart';
 import 'package:posthog_flutter/src/replay/network_capture_state.dart';
 import 'package:posthog_flutter/src/replay/network_payload_cleaner.dart';
 import 'package:posthog_flutter/src/replay/posthog_captured_network_request.dart';
@@ -980,5 +981,64 @@ void main() {
       expect(callbackCalls, 0);
       expect(emitted, isEmpty);
     });
+
+    test(
+        'captureInMemoryRequestBody JSON-encodes List<int> and only treats Uint8List as raw bytes',
+        () async {
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      addTearDown(() async {
+        await Posthog().close();
+        PosthogFlutterPlatformInterface.instance = previousPlatform;
+      });
+      PosthogFlutterPlatformInterface.instance = _NoopReplayPlatform();
+      await Posthog().setup(makeConfig());
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final session = PostHogNetworkCaptureSession.start(
+        url: Uri.parse('https://example.com/items'),
+        method: 'POST',
+      );
+
+      final intListPayload = session.captureInMemoryRequestBody(
+        data: <int>[1, 2, 3],
+        requestHeaders: const {
+          'content-type': ['application/json']
+        },
+      );
+      expect(intListPayload?.text, '[1,2,3]');
+      expect(intListPayload?.bytes, isNull);
+
+      final asciiIntListPayload = session.captureInMemoryRequestBody(
+        data: <int>[65, 66, 67],
+        requestHeaders: const {
+          'content-type': ['application/json']
+        },
+      );
+      expect(asciiIntListPayload?.text, '[65,66,67]');
+
+      final largeIntListPayload = session.captureInMemoryRequestBody(
+        data: <int>[321, 322, 323],
+        requestHeaders: const {
+          'content-type': ['application/json']
+        },
+      );
+      expect(largeIntListPayload?.text, '[321,322,323]');
+
+      final rawBytesPayload = session.captureInMemoryRequestBody(
+        data: Uint8List.fromList([65, 66, 67]),
+        requestHeaders: const {
+          'content-type': ['text/plain']
+        },
+      );
+      expect(rawBytesPayload?.bytes, Uint8List.fromList([65, 66, 67]));
+      expect(rawBytesPayload?.text, isNull);
+    });
   });
+}
+
+class _NoopReplayPlatform extends PosthogFlutterPlatformInterface {
+  @override
+  Future<void> setup(PostHogConfig config) async {}
+
+  @override
+  Future<void> close() async {}
 }

@@ -202,8 +202,7 @@ class PostHogNetworkCaptureSession {
   }
 
   /// Helper to capture an already-in-memory request body (such as `String`,
-  /// `Uint8List`, `List<int>`, or JSON-serializable `Map`/`List`) under
-  /// Steps 1–4.
+  /// `Uint8List`, or JSON-serializable `Map`/`List`) under Steps 1–4.
   CapturedBodyPayload? captureInMemoryRequestBody({
     required Object? data,
     required Map<String, List<String>>? requestHeaders,
@@ -235,7 +234,7 @@ class PostHogNetworkCaptureSession {
   }) {
     try {
       if (data == null) return null;
-      if (data is List<int>) {
+      if (data is Uint8List) {
         if (data.isEmpty) return null;
         if (data.length > maxNetworkBodyBytes) {
           return const CapturedBodyPayload.placeholder(bodyTooLargeMarker);

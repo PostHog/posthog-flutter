@@ -1427,7 +1427,9 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     if (startSnapshot.optedOut ||
         (startSnapshot.mirrorState ==
                 PostHogNetworkReplayMirrorState.knownInactive &&
-            startSnapshot.explicitlyStopped)) {
+            startSnapshot.explicitlyStopped) ||
+        !PostHogNetworkCaptureState.instance
+            .isManualStartTimeAllowed(startTime)) {
       return;
     }
 

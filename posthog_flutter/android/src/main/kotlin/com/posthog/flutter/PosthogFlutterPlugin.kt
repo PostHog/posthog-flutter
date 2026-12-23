@@ -283,7 +283,7 @@ class PosthogFlutterPlugin :
             }
         val listenerAlreadyInstalled = registerReplayMirrorPlugin(this)
         initPlugin()
-        if (listenerAlreadyInstalled) {
+        if (listenerAlreadyInstalled || PostHog.distinctId().isNotEmpty()) {
             pushReplayNetworkState(replayNetworkMirrorState())
         }
 
@@ -572,7 +572,7 @@ class PosthogFlutterPlugin :
             "replayActivationGeneration" to mirror.replayActivationGeneration,
             "stopGeneration" to mirror.stopGeneration,
             "lifecycleGeneration" to mirror.networkLifecycleGeneration,
-            "optedOut" to PostHog.isOptOut(),
+            "optedOut" to mirror.optedOut,
         )
 
     private fun pushReplayNetworkState(mirrorState: PostHogReplayNetworkMirrorState) {
@@ -588,7 +588,6 @@ class PosthogFlutterPlugin :
     private fun getSessionReplayState(): Map<String, Any?> {
         val mirror = replayNetworkMirrorState()
         val state = replayNetworkStateToFlutterMap(mirror).toMutableMap()
-        state["isActive"] = isSessionReplayActive()
         state["sessionId"] = PostHogSessionManager.peekSessionId()?.toString()
         state["secure"] = isWindowSecure()
         resolvedMaskFlags()?.let { (maskAllTexts, maskAllImages) ->
@@ -2613,12 +2612,17 @@ class PosthogFlutterPlugin :
         private val replayMirrorLock = Any()
         private val replayMirrorPlugins = CopyOnWriteArraySet<PosthogFlutterPlugin>()
 
+        @VisibleForTesting
+        internal var setReplayMirrorStateListener: (((PostHogReplayNetworkMirrorState) -> Unit)?) -> Unit = { listener ->
+            PostHog.setReplayNetworkMirrorStateListener(listener)
+        }
+
         private fun registerReplayMirrorPlugin(plugin: PosthogFlutterPlugin): Boolean =
             synchronized(replayMirrorLock) {
                 val wasEmpty = replayMirrorPlugins.isEmpty()
                 replayMirrorPlugins.add(plugin)
                 if (wasEmpty) {
-                    PostHog.setReplayNetworkMirrorStateListener { mirrorState ->
+                    setReplayMirrorStateListener { mirrorState ->
                         replayMirrorPlugins.forEach { it.pushReplayNetworkState(mirrorState) }
                     }
                 }
@@ -2627,9 +2631,8 @@ class PosthogFlutterPlugin :
 
         private fun unregisterReplayMirrorPlugin(plugin: PosthogFlutterPlugin) {
             synchronized(replayMirrorLock) {
-                replayMirrorPlugins.remove(plugin)
-                if (replayMirrorPlugins.isEmpty()) {
-                    PostHog.setReplayNetworkMirrorStateListener(null)
+                if (replayMirrorPlugins.remove(plugin) && replayMirrorPlugins.isEmpty()) {
+                    setReplayMirrorStateListener(null)
                 }
             }
         }
@@ -2638,6 +2641,9 @@ class PosthogFlutterPlugin :
         internal fun clearReplayMirrorPluginsForTesting() {
             synchronized(replayMirrorLock) {
                 replayMirrorPlugins.clear()
+                setReplayMirrorStateListener = { listener ->
+                    PostHog.setReplayNetworkMirrorStateListener(listener)
+                }
                 PostHog.setReplayNetworkMirrorStateListener(null)
             }
         }

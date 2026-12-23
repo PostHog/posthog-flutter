@@ -3,6 +3,9 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
 import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 
+import 'wrapped_streamed_response_stub.dart'
+    if (dart.library.io) 'wrapped_streamed_response_io.dart';
+
 /// An [http.Client] that records each request into PostHog session replay.
 ///
 /// Wraps [inner], or a new [http.Client] when [inner] is null.
@@ -152,34 +155,37 @@ class PostHogHttpClient extends http.BaseClient {
         );
         final capturedSession = session;
         final charset = eligibility.charset;
+        var finished = false;
+        void finishOnce(bool completed) {
+          if (finished) return;
+          finished = true;
+          if (!completed) {
+            collector.discard();
+          }
+          _finishSafely(
+            capturedSession,
+            statusCode: statusCode,
+            transferSize: completed ? transferSize : null,
+            requestHeaders: reqHeaders,
+            responseHeaders: resHeaders,
+            requestBody: reqBody,
+            responseBody:
+                completed ? collector.toPayload(charset: charset) : null,
+          );
+        }
+
         // Capture scalars only so `request` (and its bodyBytes) can be GC'd
         // while the response stream is open.
         final teeStream = teeNetworkByteStream(
           response.stream,
           collector: collector,
           isCopyAllowed: capturedSession.isBodyCopyStillAllowed,
-          onDone: (completed) {
-            _finishSafely(
-              capturedSession,
-              statusCode: statusCode,
-              transferSize: completed ? transferSize : null,
-              requestHeaders: reqHeaders,
-              responseHeaders: resHeaders,
-              requestBody: reqBody,
-              responseBody:
-                  completed ? collector.toPayload(charset: charset) : null,
-            );
-          },
+          onDone: finishOnce,
         );
-        return http.StreamedResponse(
-          http.ByteStream(teeStream),
-          statusCode,
-          contentLength: response.contentLength,
-          request: response.request,
-          headers: response.headers,
-          isRedirect: response.isRedirect,
-          persistentConnection: response.persistentConnection,
-          reasonPhrase: response.reasonPhrase,
+        return wrapStreamedResponse(
+          response,
+          teeStream,
+          onDetach: () => finishOnce(false),
         );
     }
   }

@@ -583,11 +583,12 @@ void main() {
         PostHogNetworkReplayMirrorState.active,
       );
 
+      final afterStart = DateTime.now();
       io.captureNetworkRequest(
         url: Uri.parse('https://example.com/after-start'),
         method: 'POST',
         statusCode: 200,
-        startTime: start,
+        startTime: afterStart,
         duration: const Duration(milliseconds: 12),
         requestHeaders: {'Content-Type': 'application/json'},
         responseHeaders: {'X-Trace': 'trace-2'},
@@ -601,7 +602,7 @@ void main() {
         'url': 'https://example.com/after-start',
         'method': 'POST',
         'statusCode': 200,
-        'startTimestampMs': 1700000000000,
+        'startTimestampMs': afterStart.millisecondsSinceEpoch,
         'durationMs': 12,
         'requestHeaders': {'content-type': 'application/json'},
         'responseHeaders': {'x-trace': 'trace-2'},
@@ -612,6 +613,124 @@ void main() {
         'stopGeneration': 1,
         'lifecycleGeneration': 1,
       });
+    });
+
+    test(
+        'manual captureNetworkRequest drops requests started during optOut or stop even after reactivation',
+        () async {
+      final config = PostHogConfig('test_project_token')
+        ..sessionReplayConfig.captureNetworkHeaders = true
+        ..sessionReplayConfig.captureNetworkBodies = true;
+      await io.setup(config);
+
+      var nowMs = 1700000000000;
+      PostHogNetworkCaptureState.instance.clockForTesting = () => nowMs;
+
+      var nativeState = <String, Object?>{
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      };
+      onMethodCall = (call) async {
+        switch (call.method) {
+          case 'disable':
+            nativeState = {...nativeState, 'isActive': false, 'optedOut': true};
+            return null;
+          case 'enable':
+            nativeState = {
+              ...nativeState,
+              'isActive': true,
+              'optedOut': false,
+              'replayActivationGeneration':
+                  (nativeState['replayActivationGeneration'] as int) + 1,
+            };
+            return null;
+          case 'stopSessionRecording':
+            nativeState = {
+              ...nativeState,
+              'isActive': false,
+              'explicitlyStopped': true,
+              'stopGeneration': (nativeState['stopGeneration'] as int) + 1,
+            };
+            return null;
+          case 'startSessionRecording':
+            nativeState = {
+              ...nativeState,
+              'isActive': true,
+              'explicitlyStopped': false,
+              'replayActivationGeneration':
+                  (nativeState['replayActivationGeneration'] as int) + 1,
+            };
+            return null;
+          case 'getSessionReplayState':
+            return Map<String, Object?>.from(nativeState);
+          default:
+            return null;
+        }
+      };
+
+      await pushReplayState(nativeState);
+
+      // 1. Request started while opted out, reported after optIn.
+      nowMs = 1700000001000;
+      await io.optOut();
+      final startedWhileOptedOut =
+          DateTime.fromMillisecondsSinceEpoch(1700000001500);
+      nowMs = 1700000002000;
+      await io.optIn();
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/during-optout'),
+        method: 'POST',
+        statusCode: 200,
+        startTime: startedWhileOptedOut,
+        duration: const Duration(milliseconds: 600),
+        requestHeaders: {'Content-Type': 'application/json'},
+        requestBody: '{"secret":"drop"}',
+      );
+      await flush();
+      expect(networkCalls(), isEmpty);
+
+      // 2. Request started while stopped, reported after startSessionRecording.
+      nowMs = 1700000003000;
+      await io.stopSessionRecording();
+      final startedWhileStopped =
+          DateTime.fromMillisecondsSinceEpoch(1700000003500);
+      nowMs = 1700000004000;
+      await io.startSessionRecording();
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/during-stop'),
+        method: 'POST',
+        statusCode: 200,
+        startTime: startedWhileStopped,
+        duration: const Duration(milliseconds: 600),
+        requestHeaders: {'Content-Type': 'application/json'},
+        requestBody: '{"secret":"drop"}',
+      );
+      await flush();
+      expect(networkCalls(), isEmpty);
+
+      // 3. Request started after reactivation is recorded normally.
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/after-reactivation'),
+        method: 'POST',
+        statusCode: 200,
+        startTime: DateTime.fromMillisecondsSinceEpoch(1700000004001),
+        duration: const Duration(milliseconds: 50),
+        requestHeaders: {'Content-Type': 'application/json'},
+        requestBody: '{"ok":true}',
+      );
+      await flush();
+      expect(networkCalls(), hasLength(1));
+      expect(
+        (networkCalls().single.arguments as Map)['url'],
+        'https://example.com/after-reactivation',
+      );
     });
 
     test(

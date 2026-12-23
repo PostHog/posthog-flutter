@@ -173,7 +173,7 @@ class CapturedBodyPayload {
     final rawBytes = bytes;
     if (rawBytes != null) return rawBytes.length;
     final rawText = text;
-    if (rawText != null && !isPlaceholder) return rawText.length;
+    if (rawText != null && !isPlaceholder) return utf8ByteLength(rawText);
     return 0;
   }
 }
@@ -527,8 +527,7 @@ BodyEligibility evaluateBodyEligibility({
       allowGzipResponse &&
       !transparentlyDecompressed &&
       _hasGzipEncoding(contentEncoding);
-  if (!transparentlyDecompressed &&
-      !deferGzipToSniff &&
+  if (!deferGzipToSniff &&
       declaredContentLength != null &&
       declaredContentLength > maxNetworkBodyBytes) {
     return const BodyEligibility.placeholder(bodyTooLargeMarker);
@@ -813,10 +812,13 @@ bool _containsPaymentCard(String text) {
   return false;
 }
 
+const List<int> _cardCandidateLengths = <int>[13, 14, 15, 16, 19];
+
 bool _hasValidCardWindow(List<int> digits, int count) {
   for (var start = 0; start <= count - 13; start++) {
-    final maxSubLen = (count - start) < 16 ? (count - start) : 16;
-    for (var subLen = 13; subLen <= maxSubLen; subLen++) {
+    final remaining = count - start;
+    for (final subLen in _cardCandidateLengths) {
+      if (subLen > remaining) break;
       if (_matchesCardNetwork(digits, start, subLen) &&
           _passesLuhn(digits, start, subLen)) {
         return true;
@@ -832,8 +834,8 @@ bool _matchesCardNetwork(List<int> d, int start, int len) {
   final p2 = d0 * 10 + d1;
 
   if (d0 == 4) {
-    // Visa: 4[0-9]{12}(?:[0-9]{3})?
-    return len == 13 || len == 16;
+    // Visa: 4[0-9]{12}(?:[0-9]{3}){0,2}
+    return len == 13 || len == 16 || len == 19;
   }
   if (len == 16) {
     // Mastercard: 51-55 or 2221-2720

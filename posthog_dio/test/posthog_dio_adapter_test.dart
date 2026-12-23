@@ -103,6 +103,7 @@ class _FakeAdapter implements HttpClientAdapter {
   int fetches = 0;
   final List<Map<String, Object?>> headersSeen = [];
   final List<RequestOptions> optionsSeen = [];
+  final List<Uint8List> requestBodiesSeen = [];
   bool? closedWithForce;
 
   @override
@@ -119,6 +120,13 @@ class _FakeAdapter implements HttpClientAdapter {
     if (wait != null) await Future<void>.delayed(wait);
     final failure = error?.call(options);
     if (failure != null) throw failure;
+    if (requestStream != null) {
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in requestStream) {
+        builder.add(chunk);
+      }
+      requestBodiesSeen.add(builder.takeBytes());
+    }
     return bodyBuilder?.call(options) ??
         body ??
         ResponseBody.fromString(
@@ -1068,7 +1076,7 @@ void main() {
     });
 
     test(
-        'captures String, Map JSON, Uint8List, and fields-only FormData bodies',
+        'captures String, Map JSON, and Uint8List bodies and omits fields-only FormData',
         () async {
       await configureReplay();
       final dio = newDio(_FakeAdapter());
@@ -1088,8 +1096,90 @@ void main() {
 
       expect(
         platform.calls.map((c) => c.requestBody).toList(),
-        ['hello world', '{"ok":true}', 'raw bytes', 'a=1&b=two'],
+        ['hello world', '{"ok":true}', 'raw bytes', null],
       );
+    });
+
+    test('captures List<int> as JSON wire text and Uint8List as raw UTF-8 text',
+        () async {
+      await configureReplay();
+      final adapter = _FakeAdapter();
+      final dio = newDio(adapter);
+
+      await dio.post<Object?>(
+        'https://example.com/list-small',
+        data: [1, 2, 3],
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      await dio.post<Object?>(
+        'https://example.com/list-ascii',
+        data: [65, 66, 67],
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      await dio.post<Object?>(
+        'https://example.com/list-wide',
+        data: [321, 322, 323],
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      await dio.post<Object?>(
+        'https://example.com/uint8',
+        data: Uint8List.fromList(utf8.encode('raw utf8')),
+      );
+      await _drainMacrotasks();
+      await _drainMacrotasks();
+
+      expect(
+        adapter.requestBodiesSeen.map(utf8.decode).toList(),
+        ['[1,2,3]', '[65,66,67]', '[321,322,323]', 'raw utf8'],
+      );
+      expect(
+        platform.calls.map((c) => c.requestBody).toList(),
+        ['[1,2,3]', '[65,66,67]', '[321,322,323]', 'raw utf8'],
+      );
+    });
+
+    test(
+        'captures wire bytes from custom encrypting Transformer and requestEncoder',
+        () async {
+      await configureReplay();
+
+      final encryptAdapter = _FakeAdapter();
+      final encryptDio = newDio(encryptAdapter)
+        ..transformer = _EncryptingTransformer();
+      await encryptDio.post<Object?>(
+        'https://example.com/encrypted',
+        data: {'secret': 'plaintext'},
+      );
+
+      final encoderAdapter = _FakeAdapter();
+      final encoderDio = newDio(encoderAdapter);
+      await encoderDio.post<Object?>(
+        'https://example.com/encoded',
+        data: {'plain': true},
+        options: Options(
+          requestEncoder: (request, options) =>
+              utf8.encode('ENC:${base64Url.encode(utf8.encode(request))}'),
+        ),
+      );
+      await _drainMacrotasks();
+      await _drainMacrotasks();
+
+      expect(platform.calls, hasLength(2));
+      final expectedCipher =
+          'CIPHER:${base64Url.encode(utf8.encode('{"secret":"plaintext"}'))}';
+      expect(
+        utf8.decode(encryptAdapter.requestBodiesSeen.single),
+        expectedCipher,
+      );
+      expect(platform.calls[0].requestBody, expectedCipher);
+
+      final expectedEncoded =
+          'ENC:${base64Url.encode(utf8.encode('{"plain":true}'))}';
+      expect(
+        utf8.decode(encoderAdapter.requestBodiesSeen.single),
+        expectedEncoded,
+      );
+      expect(platform.calls[1].requestBody, expectedEncoded);
     });
 
     test('skips FormData with files, Stream, and gzip request bodies',
@@ -1553,7 +1643,8 @@ void main() {
         'captures URL-encoded Map body using form-urlencoded wire format, not JSON',
         () async {
       await configureReplay();
-      final dio = newDio(_FakeAdapter());
+      final adapter = _FakeAdapter();
+      final dio = newDio(adapter);
 
       await dio.post<Object?>(
         'https://example.com/form-map',
@@ -1562,6 +1653,10 @@ void main() {
       );
       await _drainMacrotasks();
 
+      expect(
+        utf8.decode(adapter.requestBodiesSeen.single),
+        'user=ada&greeting=hello+world',
+      );
       expect(platform.calls, hasLength(1));
       expect(
         platform.calls.single.requestBody,
@@ -1621,4 +1716,12 @@ void main() {
       expect(platform.calls, isEmpty);
     });
   });
+}
+
+class _EncryptingTransformer extends BackgroundTransformer {
+  @override
+  Future<String> transformRequest(RequestOptions options) async {
+    final plain = await super.transformRequest(options);
+    return 'CIPHER:${base64Url.encode(utf8.encode(plain))}';
+  }
 }

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:http/testing.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
@@ -929,6 +931,87 @@ void main() {
       await flushMacrotasks();
 
       expect(platform.calls, isEmpty);
+    });
+
+    test(
+        'preserves IOStreamedResponse and BaseResponseWithUrl across redirects when capturing bodies',
+        () async {
+      await enableReplayPayloads();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final finalUrl =
+          Uri.parse('http://${server.address.host}:${server.port}/final');
+      server.listen((request) async {
+        if (request.uri.path == '/start') {
+          request.response
+            ..statusCode = 302
+            ..headers.set('location', finalUrl.toString());
+        } else {
+          request.response
+            ..statusCode = 200
+            ..headers.set('content-type', 'text/plain')
+            ..write('redirected body');
+        }
+        await request.response.close();
+      });
+
+      final client = PostHogHttpClient(inner: IOClient());
+      addTearDown(client.close);
+
+      final startUrl =
+          Uri.parse('http://${server.address.host}:${server.port}/start');
+      final response = await client.send(http.Request('GET', startUrl));
+
+      expect(response, isA<IOStreamedResponse>());
+      expect(response, isA<http.BaseResponseWithUrl>());
+      expect((response as http.BaseResponseWithUrl).url, finalUrl);
+
+      final body = await response.stream.bytesToString();
+      await flushMacrotasks();
+
+      expect(body, 'redirected body');
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, 'redirected body');
+    });
+
+    test(
+        'detachSocket on wrapped IOStreamedResponse delegates and records once as incomplete',
+        () async {
+      await enableReplayPayloads();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      server.listen((request) async {
+        request.response
+          ..statusCode = 200
+          ..headers.set('content-type', 'text/plain')
+          ..contentLength = 12
+          ..write('socket-bytes');
+        await request.response.close();
+      });
+
+      final client = PostHogHttpClient(inner: IOClient());
+      addTearDown(client.close);
+
+      final url =
+          Uri.parse('http://${server.address.host}:${server.port}/detach');
+      final response = await client.send(http.Request('GET', url));
+      expect(response, isA<IOStreamedResponse>());
+
+      final socket = await (response as IOStreamedResponse).detachSocket();
+      socket.destroy();
+      // Even if a caller also cancels the stream after detaching, it must not
+      // double-record.
+      final sub = response.stream.listen((_) {}, onError: (Object _) {});
+      await sub.cancel();
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
+      expect(platform.calls.single.transferSize, isNull);
     });
   });
 }

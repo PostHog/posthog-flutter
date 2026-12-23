@@ -105,6 +105,14 @@ class PostHogNetworkCaptureState {
   int _pendingOptOutOps = 0;
   int _pendingResetOps = 0;
   bool _closedHold = false;
+  int? _lastInvalidatedAtMs;
+  int? _lastActivatedAtMs;
+  int Function() _nowMs = _defaultNowMs;
+
+  static int _defaultNowMs() => DateTime.now().millisecondsSinceEpoch;
+
+  @visibleForTesting
+  set clockForTesting(int Function() clock) => _nowMs = clock;
 
   PostHogNetworkReplayMirrorState get mirrorState => _mirrorState;
   bool get explicitlyStopped => _explicitlyStopped;
@@ -169,6 +177,11 @@ class PostHogNetworkCaptureState {
         _pendingNativeStopFloor = null;
       }
     }
+
+    final prevMirrorState = _mirrorState;
+    final prevActivationGen = _replayActivationGeneration;
+    final prevStopGen = _stopGeneration;
+    final prevNativeLifecycleGen = _nativeLifecycleGeneration;
 
     // Never regress process-monotonic lifecycle generation on out-of-order
     // pushes (or within the same lifecycle generation, stop/activation).
@@ -243,6 +256,19 @@ class PostHogNetworkCaptureState {
     _mirrorState = isActive
         ? PostHogNetworkReplayMirrorState.active
         : PostHogNetworkReplayMirrorState.knownInactive;
+
+    final now = _nowMs();
+    if (!isActive || _optedOut || _explicitlyStopped) {
+      _lastInvalidatedAtMs = now;
+    } else if (_lastInvalidatedAtMs != null &&
+        (prevMirrorState != PostHogNetworkReplayMirrorState.active ||
+            _replayActivationGeneration != prevActivationGen ||
+            _stopGeneration != prevStopGen ||
+            _nativeLifecycleGeneration != prevNativeLifecycleGen ||
+            _lastActivatedAtMs == null ||
+            _lastActivatedAtMs! < _lastInvalidatedAtMs!)) {
+      _lastActivatedAtMs = now;
+    }
   }
 
   /// Decodes a native replay state map (from `getSessionReplayState` or
@@ -296,6 +322,8 @@ class PostHogNetworkCaptureState {
     _remoteNetworkTiming = false;
     _remoteNetworkHeaders = false;
     _remoteNetworkBodies = false;
+    _lastInvalidatedAtMs = optOut ? _nowMs() : null;
+    _lastActivatedAtMs = null;
   }
 
   /// Called synchronously when `Posthog.stopSessionRecording()` is invoked
@@ -312,6 +340,7 @@ class PostHogNetworkCaptureState {
     }
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
     _explicitlyStopped = true;
+    _lastInvalidatedAtMs = _nowMs();
   }
 
   /// Called once the native `stopSessionRecording` MethodChannel call settles.
@@ -353,6 +382,7 @@ class PostHogNetworkCaptureState {
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
+    _lastInvalidatedAtMs = _nowMs();
   }
 
   /// Called once native `optOut()` (`disable`) settles.
@@ -391,6 +421,7 @@ class PostHogNetworkCaptureState {
     _pendingStopOps = 0;
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
+    _lastInvalidatedAtMs = _nowMs();
   }
 
   /// Called once native `reset()` settles.
@@ -421,6 +452,24 @@ class PostHogNetworkCaptureState {
     _remoteNetworkTiming = false;
     _remoteNetworkHeaders = false;
     _remoteNetworkBodies = false;
+    _lastInvalidatedAtMs = _nowMs();
+    _lastActivatedAtMs = null;
+  }
+
+  /// Returns whether a manual `captureNetworkRequest(startTime: ...)` call
+  /// could have started while session replay was continuously active.
+  ///
+  /// Drops requests whose [startTime] precedes the most recent invalidation
+  /// (`optOut`, `stopSessionRecording`, `reset`, `close`, or inactive replay)
+  /// or subsequent reactivation.
+  bool isManualStartTimeAllowed(DateTime startTime) {
+    final invalidatedAt = _lastInvalidatedAtMs;
+    if (invalidatedAt == null) return true;
+    final activatedAt = _lastActivatedAtMs;
+    if (activatedAt == null || activatedAt < invalidatedAt) {
+      return false;
+    }
+    return startTime.millisecondsSinceEpoch >= activatedAt;
   }
 
   /// Evaluates whether a request started with [start] is still allowed to copy
@@ -547,5 +596,8 @@ class PostHogNetworkCaptureState {
     _pendingOptOutOps = 0;
     _pendingResetOps = 0;
     _closedHold = false;
+    _lastInvalidatedAtMs = null;
+    _lastActivatedAtMs = null;
+    _nowMs = _defaultNowMs;
   }
 }

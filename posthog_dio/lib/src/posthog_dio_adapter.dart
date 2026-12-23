@@ -60,21 +60,31 @@ class _PostHogAdapter implements HttpClientAdapter {
       method: options.method,
       requestHeaders: reqHeaders,
     );
-    final reqBody = session.shouldCaptureBodies
-        ? _captureRequestBody(session, options, reqHeaders, sentLength)
-        : null;
     final pending = _PendingRecord(
       sentLength: sentLength,
       method: options.method,
       requestHeaders: reqHeaders,
-      requestBody: reqBody,
+      requestBody: null,
       session: session,
     );
+    final effectiveRequestStream = session.shouldCaptureBodies
+        ? _prepareRequestBodyCapture(
+            session: session,
+            pending: pending,
+            options: options,
+            requestHeaders: reqHeaders,
+            declaredContentLength: sentLength,
+            requestStream: requestStream,
+          )
+        : requestStream;
     _recordOnCancel(cancelFuture, pending);
     final ResponseBody response;
     try {
-      response =
-          await _inner.fetch(requestOptions, requestStream, cancelFuture);
+      response = await _inner.fetch(
+        requestOptions,
+        effectiveRequestStream,
+        cancelFuture,
+      );
     } catch (error, stackTrace) {
       pending.recordError();
       final restored = _restoreRequestOptions(error, requestOptions, options);
@@ -109,7 +119,71 @@ class _PostHogAdapter implements HttpClientAdapter {
     }
   }
 
-  static CapturedBodyPayload? _captureRequestBody(
+  static Stream<Uint8List>? _prepareRequestBodyCapture({
+    required PostHogNetworkCaptureSession session,
+    required _PendingRecord pending,
+    required RequestOptions options,
+    required Map<String, List<String>> requestHeaders,
+    required int? declaredContentLength,
+    required Stream<Uint8List>? requestStream,
+  }) {
+    try {
+      final data = options.data;
+      // Streamed requests and FormData (which Dio sends as multipart/form-data)
+      // are excluded in Step 1 without wrapping or touching the stream.
+      if (data is Stream<Object?> || data is FormData) {
+        return requestStream;
+      }
+      if (requestStream != null) {
+        final effectiveHeaders =
+            _headersWithOptionContentType(requestHeaders, options.contentType);
+        final eligibility = session.evaluateRequestBody(
+          hasBody: true,
+          requestHeaders: effectiveHeaders,
+          declaredContentLength: declaredContentLength,
+        );
+        switch (eligibility.kind) {
+          case BodyEligibilityKind.omit:
+            return requestStream;
+          case BodyEligibilityKind.placeholder:
+            pending.setRequestBody(
+              CapturedBodyPayload.placeholder(eligibility.placeholder!),
+            );
+            return requestStream;
+          case BodyEligibilityKind.capture:
+            final collector = BoundedByteCollector();
+            final charset = eligibility.charset;
+            return teeNetworkUint8ListStream(
+              requestStream,
+              collector: collector,
+              isCopyAllowed: session.isBodyCopyStillAllowed,
+              onDone: (completed) {
+                if (completed && session.isBodyCopyStillAllowed()) {
+                  pending.setRequestBody(
+                    collector.toPayload(charset: charset),
+                  );
+                }
+              },
+            );
+        }
+      }
+      if (data != null && options.requestEncoder == null) {
+        pending.setRequestBody(
+          _captureInMemoryRequestBody(
+            session,
+            options,
+            requestHeaders,
+            declaredContentLength,
+          ),
+        );
+      }
+      return requestStream;
+    } catch (_) {
+      return requestStream;
+    }
+  }
+
+  static CapturedBodyPayload? _captureInMemoryRequestBody(
     PostHogNetworkCaptureSession session,
     RequestOptions options,
     Map<String, List<String>> requestHeaders,
@@ -118,37 +192,10 @@ class _PostHogAdapter implements HttpClientAdapter {
     try {
       final data = options.data;
       if (data == null) return null;
-      final isStreamed = data is Stream<Object?> ||
-          (data is FormData && data.files.isNotEmpty);
-      if (isStreamed) {
-        return session.captureInMemoryRequestBody(
-          data: null,
-          requestHeaders: requestHeaders,
-          isStreamed: true,
-        );
-      }
-      if (data is FormData) {
-        // Avoid joining fields unless Steps 1-3 actually allow capturing.
-        final eligibility = session.evaluateRequestBody(
-          hasBody: true,
-          requestHeaders: requestHeaders,
-          declaredContentLength: declaredContentLength,
-        );
-        return switch (eligibility.kind) {
-          BodyEligibilityKind.omit => null,
-          BodyEligibilityKind.placeholder =>
-            CapturedBodyPayload.placeholder(eligibility.placeholder!),
-          BodyEligibilityKind.capture => session.captureInMemoryRequestBody(
-              data: data.fields.map((e) => '${e.key}=${e.value}').join('&'),
-              requestHeaders: requestHeaders,
-              declaredContentLength: declaredContentLength,
-            ),
-        };
-      }
+      final effectiveHeaders =
+          _headersWithOptionContentType(requestHeaders, options.contentType);
       if (data is Map<String, Object?> &&
           _isFormUrlEncoded(requestHeaders, options.contentType)) {
-        final effectiveHeaders =
-            _headersWithOptionContentType(requestHeaders, options.contentType);
         // Avoid URL-encoding unless Steps 1-3 actually allow capturing.
         final eligibility = session.evaluateRequestBody(
           hasBody: true,
@@ -168,7 +215,7 @@ class _PostHogAdapter implements HttpClientAdapter {
       }
       return session.captureInMemoryRequestBody(
         data: data,
-        requestHeaders: requestHeaders,
+        requestHeaders: effectiveHeaders,
         declaredContentLength: declaredContentLength,
       );
     } catch (_) {
@@ -280,6 +327,11 @@ class _PendingRecord {
   final PostHogNetworkCaptureSession _session;
   bool _done = false;
   bool _awaitingStream = false;
+
+  void setRequestBody(CapturedBodyPayload? body) {
+    if (_done) return;
+    _requestBody = body;
+  }
 
   void recordCancel() {
     if (_done || _awaitingStream) return;

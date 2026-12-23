@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
@@ -1514,6 +1515,58 @@ void main() {
     });
 
     test(
+        'transparently decompressed gzip with Content-Length > 1MB emits size marker even when cancelled after chunk 1',
+        () async {
+      await enableReplayPayloads();
+      const alphabet =
+          'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+      final rng = Random(42);
+      final randomChars = List<int>.generate(
+        1450000,
+        (_) => alphabet.codeUnitAt(rng.nextInt(alphabet.length)),
+      );
+      final payloadBytes = <int>[
+        ...utf8.encode('{"data":"'),
+        ...randomChars,
+        ...utf8.encode('"}'),
+      ];
+      final compressed = gzip.encode(payloadBytes);
+      expect(compressed.length, greaterThan(maxNetworkBodyBytes));
+
+      handler = (request) async {
+        request.response.headers
+          ..set('content-type', 'application/json')
+          ..set('content-encoding', 'gzip');
+        request.response.contentLength = compressed.length;
+        request.response.add(compressed);
+        await request.response.close();
+      };
+
+      late HttpClientResponseCompressionState compressionState;
+      await withHook(() async {
+        final client = HttpClient()..autoUncompress = true;
+        final request = await client.getUrl(url('/gzip-big'));
+        final response = await request.close();
+        compressionState = response.compressionState;
+        final firstChunk = Completer<void>();
+        final sub = response.listen((_) {
+          if (!firstChunk.isCompleted) firstChunk.complete();
+        });
+        await firstChunk.future;
+        await sub.cancel();
+        client.close(force: true);
+      });
+      await flushMacrotasks();
+
+      expect(
+        compressionState,
+        HttpClientResponseCompressionState.decompressed,
+      );
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.responseBody, bodyTooLargeMarker);
+    });
+
+    test(
         'undecoded compressed response (autoUncompress=false) is omitted in Step 1',
         () async {
       await enableReplayPayloads();
@@ -1891,6 +1944,77 @@ void main() {
         items.sublist(1001).every((item) => item.toStringCalls == 1),
         isTrue,
       );
+    });
+
+    test(
+        'writeAll records Step 2 deny-list and Step 3 oversized placeholders without buffering',
+        () async {
+      await enableReplayPayloads(captureBodies: true);
+
+      // (a) Deny-listed host with non-empty writeAll emits host deny-list marker.
+      final denyDelivered = <Object?>[];
+      final denyReq = _WriteAllCaptureRequest(
+        Uri.parse('https://api.segment.io/v1/t'),
+        onWriteAll: (objects, _) => denyDelivered.addAll(objects),
+      );
+      await withHook(
+        () async {
+          final req = await HttpClient().postUrl(denyReq.uri);
+          req.headers.set('content-type', 'text/plain');
+          req.writeAll(['hello', 'world'], ',');
+          final res = await req.close();
+          await readBody(res);
+        },
+        previous: _ClientOverrides(
+          _FakeClient((_) => Future<HttpClientRequest>.value(denyReq)),
+        ),
+      );
+
+      // (b) Declared Content-Length > 1MB with non-empty writeAll emits bodyTooLargeMarker.
+      final bigDelivered = <Object?>[];
+      final bigReq = _WriteAllCaptureRequest(
+        Uri.parse('https://example.com/big-write-all-declared'),
+        onWriteAll: (objects, _) => bigDelivered.addAll(objects),
+      );
+      await withHook(
+        () async {
+          final req = await HttpClient().postUrl(bigReq.uri);
+          req.headers.set('content-type', 'text/plain');
+          req.contentLength = maxNetworkBodyBytes + 1;
+          req.writeAll(['', ''], ',');
+          final res = await req.close();
+          await readBody(res);
+        },
+        previous: _ClientOverrides(
+          _FakeClient((_) => Future<HttpClientRequest>.value(bigReq)),
+        ),
+      );
+
+      // (c) Empty writeAll to a deny-listed host still omits requestBody (hasBody = false).
+      final emptyDenyReq = _WriteAllCaptureRequest(
+        Uri.parse('https://api.segment.io/v1/empty'),
+        onWriteAll: (objects, _) => objects.toList(),
+      );
+      await withHook(
+        () async {
+          final req = await HttpClient().postUrl(emptyDenyReq.uri);
+          req.headers.set('content-type', 'text/plain');
+          req.writeAll(const <Object?>[], ',');
+          final res = await req.close();
+          await readBody(res);
+        },
+        previous: _ClientOverrides(
+          _FakeClient((_) => Future<HttpClientRequest>.value(emptyDenyReq)),
+        ),
+      );
+      await flushMacrotasks();
+
+      expect(denyDelivered, ['hello', 'world']);
+      expect(bigDelivered, ['', '']);
+      expect(platform.calls, hasLength(3));
+      expect(platform.calls[0].requestBody, 'api.segment.io is in deny list');
+      expect(platform.calls[1].requestBody, bodyTooLargeMarker);
+      expect(platform.calls[2].requestBody, isNull);
     });
 
     test(

@@ -620,9 +620,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
       final compressedNotDecompressed =
           compressionState == HttpClientResponseCompressionState.compressed;
       final declaredContentLength =
-          (!transparentlyDecompressed && response.contentLength >= 0)
-              ? response.contentLength
-              : null;
+          response.contentLength >= 0 ? response.contentLength : null;
       eligibility = session.evaluateResponseBody(
         urlOverride: reqSnapshot.url,
         statusCode: response.statusCode,
@@ -889,20 +887,51 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   void writeAll(Iterable<Object?> objects, [String separator = '']) {
     _setTracingHeaders();
     Encoding? enc;
+    var trackNonEmptyOnly = false;
     try {
-      if (_shouldAttemptRequestBodyCapture() &&
-          _ensureRequestBodyCollector(_sample.session!)) {
-        enc = _inner.encoding;
+      if (_shouldAttemptRequestBodyCapture()) {
+        if (_ensureRequestBodyCollector(_sample.session!)) {
+          enc = _inner.encoding;
+        } else if (_requestBodyPrecheckSkipped &&
+            !_requestBodyStreamed &&
+            !_sawRequestBodyBytes) {
+          trackNonEmptyOnly = true;
+        }
       }
     } catch (_) {
       _discardRequestBody();
     }
-    if (enc == null) {
-      _inner.writeAll(objects, separator);
+    if (enc != null) {
+      final sep = separator.isEmpty ? null : separator;
+      _inner.writeAll(_teeWriteAll(objects, enc, sep), separator);
       return;
     }
-    final sep = separator.isEmpty ? null : separator;
-    _inner.writeAll(_teeWriteAll(objects, enc, sep), separator);
+    if (trackNonEmptyOnly) {
+      _inner.writeAll(
+        _trackNonEmptyWriteAll(objects, separator.isNotEmpty),
+        separator,
+      );
+      return;
+    }
+    _inner.writeAll(objects, separator);
+  }
+
+  Iterable<Object?> _trackNonEmptyWriteAll(
+    Iterable<Object?> objects,
+    bool hasSeparator,
+  ) sync* {
+    var first = true;
+    for (final item in objects) {
+      yield item;
+      if (!_sawRequestBodyBytes) {
+        try {
+          if ((!first && hasSeparator) || '$item'.isNotEmpty) {
+            _sawRequestBodyBytes = true;
+          }
+        } catch (_) {}
+      }
+      first = false;
+    }
   }
 
   Iterable<Object?> _teeWriteAll(
