@@ -14,7 +14,6 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "FlutterFramework", path: "../FlutterFramework"),
-        // TODO(replay-network-headers-bodies): verify published version before merge
         .package(url: "https://github.com/PostHog/posthog-ios", "4.8.0" ..< "5.0.0"),
     ],
     targets: [
