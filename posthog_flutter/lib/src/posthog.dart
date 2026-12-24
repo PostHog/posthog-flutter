@@ -534,15 +534,14 @@ class Posthog {
     // trip.
     PostHogInternalEvents.requestReplaySessionReset();
     final syncMirror = _shouldSyncMirrorInFacade;
-    if (syncMirror) {
-      PostHogNetworkCaptureState.instance.onReset();
-    }
+    final opSeq =
+        syncMirror ? PostHogNetworkCaptureState.instance.onReset() : null;
     FeatureFlagsListeners.instance.clear();
     try {
       await _posthog.reset();
     } finally {
-      if (syncMirror) {
-        PostHogNetworkCaptureState.instance.onResetSettled();
+      if (syncMirror && opSeq != null) {
+        PostHogNetworkCaptureState.instance.onResetSettled(opSeq: opSeq);
       }
     }
   }
@@ -554,9 +553,8 @@ class Posthog {
   /// Returns a [Future] that completes when the opt-out request has been queued.
   Future<void> optOut() async {
     final syncMirror = _shouldSyncMirrorInFacade;
-    if (syncMirror) {
-      PostHogNetworkCaptureState.instance.onOptOut();
-    }
+    final opSeq =
+        syncMirror ? PostHogNetworkCaptureState.instance.onOptOut() : null;
     // Uninstall Flutter-specific integrations when opting out
     _uninstallFlutterIntegrations();
     // Skipped on web: posthog-js drops replay while opted out, and restarting
@@ -572,8 +570,8 @@ class Posthog {
     try {
       await _posthog.optOut();
     } finally {
-      if (syncMirror) {
-        PostHogNetworkCaptureState.instance.onOptOutSettled();
+      if (syncMirror && opSeq != null) {
+        PostHogNetworkCaptureState.instance.onOptOutSettled(opSeq: opSeq);
       }
     }
   }
@@ -1433,10 +1431,14 @@ class Posthog {
       // previous session's latch, even where the platform keeps the same id.
       PostHogInternalEvents.requestReplaySessionReset();
     }
+    final syncMirror = _shouldSyncMirrorInFacade;
+    final opSeq = syncMirror
+        ? PostHogNetworkCaptureState.instance.onManagedStartSessionRecording()
+        : null;
     await _posthog.startSessionRecording(resumeCurrent: resumeCurrent);
-    if (_shouldSyncMirrorInFacade) {
+    if (syncMirror) {
       PostHogNetworkCaptureState.instance
-          .onManagedStartSessionRecordingSettled();
+          .onManagedStartSessionRecordingSettled(opSeq: opSeq);
     }
     PostHogInternalEvents.sessionRecordingActive.value = true;
   }
@@ -1450,15 +1452,15 @@ class Posthog {
   /// **Windows/Linux:** not supported.
   Future<void> stopSessionRecording() async {
     final syncMirror = _shouldSyncMirrorInFacade;
-    if (syncMirror) {
-      PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
-    }
+    final opSeq = syncMirror
+        ? PostHogNetworkCaptureState.instance.onManagedStopSessionRecording()
+        : null;
     try {
       await _posthog.stopSessionRecording();
     } finally {
       if (syncMirror) {
         PostHogNetworkCaptureState.instance
-            .onManagedStopSessionRecordingSettled();
+            .onManagedStopSessionRecordingSettled(opSeq: opSeq);
       }
     }
     PostHogInternalEvents.sessionRecordingActive.value = false;

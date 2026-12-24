@@ -99,11 +99,12 @@ class PostHogNetworkCaptureState {
   /// In-flight bridge holds preventing stale pre-lifecycle native pushes from
   /// clobbering local `stopSessionRecording()`, `optOut()`, `reset()`, or
   /// `close()` state before native settles and reconciles.
-  int _pendingStopOps = 0;
+  final Set<int> _pendingStopOpSeqs = <int>{};
   bool _pendingStopFromUnknown = false;
   int? _pendingNativeStopFloor;
-  int _pendingOptOutOps = 0;
-  int _pendingResetOps = 0;
+  final Set<int> _pendingOptOutOpSeqs = <int>{};
+  final Set<int> _pendingResetOpSeqs = <int>{};
+  int _lifecycleOpSeq = 0;
   bool _closedHold = false;
   int? _lastInvalidatedAtMs;
   int? _lastActivatedAtMs;
@@ -157,13 +158,17 @@ class PostHogNetworkCaptureState {
     bool? remoteNetworkBodies,
     bool fromReconcile = false,
   }) {
+    // Never let any push (including settlement reconciliation) bypass close().
+    if (_closedHold) {
+      return;
+    }
     if (!fromReconcile) {
-      // Ignore stale pushes while closed or while an explicit opt-out, reset,
-      // or stop-from-unknown call is still in flight across the bridge.
-      if (_closedHold || _pendingOptOutOps > 0 || _pendingResetOps > 0) {
+      // Ignore stale pushes while an explicit opt-out, reset, or
+      // stop-from-unknown call is still in flight across the bridge.
+      if (_pendingOptOutOpSeqs.isNotEmpty || _pendingResetOpSeqs.isNotEmpty) {
         return;
       }
-      if (_pendingStopOps > 0) {
+      if (_pendingStopOpSeqs.isNotEmpty) {
         if (_pendingStopFromUnknown) {
           return;
         }
@@ -308,13 +313,13 @@ class PostHogNetworkCaptureState {
   }
 
   /// Called synchronously when `Posthog.setup(config)` starts.
-  void onSetup({required bool optOut}) {
+  int onSetup({required bool optOut}) {
     _dartLifecycleGeneration++;
-    _pendingStopOps = 0;
+    _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
-    _pendingOptOutOps = 0;
-    _pendingResetOps = 0;
+    _pendingOptOutOpSeqs.clear();
+    _pendingResetOpSeqs.clear();
     _closedHold = false;
     _mirrorState = PostHogNetworkReplayMirrorState.unknown;
     _explicitlyStopped = false;
@@ -324,48 +329,68 @@ class PostHogNetworkCaptureState {
     _remoteNetworkBodies = false;
     _lastInvalidatedAtMs = optOut ? _nowMs() : null;
     _lastActivatedAtMs = null;
+    return ++_lifecycleOpSeq;
   }
 
   /// Called synchronously when `Posthog.stopSessionRecording()` is invoked
   /// (before the asynchronous MethodChannel call completes).
-  void onManagedStopSessionRecording() {
-    if (_optedOut) return;
+  ///
+  /// Returns `null` when already opted out so the no-op stop does not bump
+  /// `_lifecycleOpSeq` or invalidate an in-flight `optOut()`.
+  int? onManagedStopSessionRecording() {
+    if (_optedOut) return null;
     _localStopGeneration++;
-    _pendingStopOps++;
+    final opSeq = ++_lifecycleOpSeq;
+    _pendingStopOpSeqs.add(opSeq);
     if (_mirrorState == PostHogNetworkReplayMirrorState.unknown) {
       _pendingStopFromUnknown = true;
       _pendingNativeStopFloor = null;
     } else if (!_pendingStopFromUnknown) {
-      _pendingNativeStopFloor = _stopGeneration + 1;
+      final baseline = _pendingNativeStopFloor ?? _stopGeneration;
+      _pendingNativeStopFloor =
+          (baseline > _stopGeneration ? baseline : _stopGeneration) + 1;
     }
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
     _explicitlyStopped = true;
     _lastInvalidatedAtMs = _nowMs();
+    return opSeq;
   }
 
   /// Called once the native `stopSessionRecording` MethodChannel call settles.
   void onManagedStopSessionRecordingSettled({
+    int? opSeq,
     Map<Object?, Object?>? reconciledState,
   }) {
-    if (_pendingStopOps > 0) {
-      _pendingStopOps--;
-    }
-    if (_pendingStopOps == 0) {
+    if (opSeq == null) return;
+    final removed = _pendingStopOpSeqs.remove(opSeq);
+    if (removed && _pendingStopOpSeqs.isEmpty) {
       _pendingStopFromUnknown = false;
       _pendingNativeStopFloor = null;
     }
-    if (reconciledState != null) {
+    if (reconciledState != null && opSeq == _lifecycleOpSeq && !_closedHold) {
       applyNativeStateMap(reconciledState, fromReconcile: true);
     }
   }
 
+  /// Called synchronously when `Posthog.startSessionRecording()` is invoked.
+  ///
+  /// Returns `null` when already opted out so the no-op start does not bump
+  /// `_lifecycleOpSeq` or invalidate an in-flight `optOut()`.
+  int? onManagedStartSessionRecording() {
+    if (_optedOut) return null;
+    return ++_lifecycleOpSeq;
+  }
+
   /// Called when `Posthog.startSessionRecording()` completes.
   void onManagedStartSessionRecordingSettled({
+    int? opSeq,
     Map<Object?, Object?>? reconciledState,
   }) {
-    if (_optedOut) return;
+    if (opSeq == null || opSeq != _lifecycleOpSeq || _optedOut || _closedHold) {
+      return;
+    }
     _explicitlyStopped = false;
-    _pendingStopOps = 0;
+    _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
     if (reconciledState != null) {
@@ -374,39 +399,43 @@ class PostHogNetworkCaptureState {
   }
 
   /// Called synchronously when `Posthog.optOut()` is invoked.
-  void onOptOut() {
+  int onOptOut() {
     _dartLifecycleGeneration++;
     _optedOut = true;
-    _pendingOptOutOps++;
-    _pendingStopOps = 0;
-    _pendingStopFromUnknown = false;
-    _pendingNativeStopFloor = null;
+    final opSeq = ++_lifecycleOpSeq;
+    _pendingOptOutOpSeqs.add(opSeq);
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
     _lastInvalidatedAtMs = _nowMs();
+    return opSeq;
   }
 
   /// Called once native `optOut()` (`disable`) settles.
-  void onOptOutSettled({Map<Object?, Object?>? reconciledState}) {
-    if (_pendingOptOutOps > 0) {
-      _pendingOptOutOps--;
-    }
-    if (reconciledState != null) {
+  void onOptOutSettled({
+    required int opSeq,
+    Map<Object?, Object?>? reconciledState,
+  }) {
+    _pendingOptOutOpSeqs.remove(opSeq);
+    if (reconciledState != null && opSeq == _lifecycleOpSeq && !_closedHold) {
       applyNativeStateMap(reconciledState, fromReconcile: true);
     }
   }
 
   /// Called synchronously when `Posthog.optIn()` is invoked.
-  void onOptIn() {
+  int onOptIn() {
     if (_optedOut) {
       _dartLifecycleGeneration++;
     }
     _optedOut = false;
-    _pendingOptOutOps = 0;
+    _pendingOptOutOpSeqs.clear();
+    return ++_lifecycleOpSeq;
   }
 
   /// Called once native `optIn()` (`enable`) settles.
-  void onOptInSettled({Map<Object?, Object?>? reconciledState}) {
-    if (reconciledState != null) {
+  void onOptInSettled({
+    required int opSeq,
+    Map<Object?, Object?>? reconciledState,
+  }) {
+    if (reconciledState != null && opSeq == _lifecycleOpSeq && !_closedHold) {
       applyNativeStateMap(reconciledState, fromReconcile: true);
     }
   }
@@ -415,21 +444,24 @@ class PostHogNetworkCaptureState {
   ///
   /// Remote payload and timing settings are project-scoped config and MUST
   /// survive `reset()`.
-  void onReset() {
+  int onReset() {
     _dartLifecycleGeneration++;
-    _pendingResetOps++;
-    _pendingStopOps = 0;
+    final opSeq = ++_lifecycleOpSeq;
+    _pendingResetOpSeqs.add(opSeq);
+    _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
     _lastInvalidatedAtMs = _nowMs();
+    return opSeq;
   }
 
   /// Called once native `reset()` settles.
-  void onResetSettled({Map<Object?, Object?>? reconciledState}) {
-    if (_pendingResetOps > 0) {
-      _pendingResetOps--;
-    }
-    if (reconciledState != null) {
+  void onResetSettled({
+    required int opSeq,
+    Map<Object?, Object?>? reconciledState,
+  }) {
+    _pendingResetOpSeqs.remove(opSeq);
+    if (reconciledState != null && opSeq == _lifecycleOpSeq && !_closedHold) {
       applyNativeStateMap(reconciledState, fromReconcile: true);
     }
   }
@@ -438,14 +470,14 @@ class PostHogNetworkCaptureState {
   ///
   /// Keeps `_nativeLifecycleGeneration` process-monotonic so stale pre-close
   /// native pushes cannot re-activate the mirror.
-  void onClose() {
+  int onClose() {
     _dartLifecycleGeneration++;
     _closedHold = true;
-    _pendingStopOps = 0;
+    _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
-    _pendingOptOutOps = 0;
-    _pendingResetOps = 0;
+    _pendingOptOutOpSeqs.clear();
+    _pendingResetOpSeqs.clear();
     _mirrorState = PostHogNetworkReplayMirrorState.unknown;
     _explicitlyStopped = false;
     _optedOut = false;
@@ -454,6 +486,7 @@ class PostHogNetworkCaptureState {
     _remoteNetworkBodies = false;
     _lastInvalidatedAtMs = _nowMs();
     _lastActivatedAtMs = null;
+    return ++_lifecycleOpSeq;
   }
 
   /// Returns whether a manual `captureNetworkRequest(startTime: ...)` call
@@ -479,7 +512,9 @@ class PostHogNetworkCaptureState {
     required bool localTimingEnabled,
     required bool localBodiesEnabled,
   }) {
-    if (!localTimingEnabled || !localBodiesEnabled) return false;
+    if (!localTimingEnabled || !localBodiesEnabled || _closedHold) {
+      return false;
+    }
     if (start.mirrorState != PostHogNetworkReplayMirrorState.active) {
       return false;
     }
@@ -590,11 +625,12 @@ class PostHogNetworkCaptureState {
     _remoteNetworkTiming = false;
     _remoteNetworkHeaders = false;
     _remoteNetworkBodies = false;
-    _pendingStopOps = 0;
+    _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
-    _pendingOptOutOps = 0;
-    _pendingResetOps = 0;
+    _pendingOptOutOpSeqs.clear();
+    _pendingResetOpSeqs.clear();
+    _lifecycleOpSeq = 0;
     _closedHold = false;
     _lastInvalidatedAtMs = null;
     _lastActivatedAtMs = null;

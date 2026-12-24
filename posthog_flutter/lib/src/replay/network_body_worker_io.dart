@@ -17,6 +17,11 @@ typedef NetworkBodyWorkResult = ({
 
 const String _workerShutdownToken = '_posthog_network_body_worker_shutdown';
 
+class _WorkerUnexpectedExitError extends StateError {
+  _WorkerUnexpectedExitError()
+      : super('NetworkBodyWorker isolate exited unexpectedly');
+}
+
 typedef _WorkerInitArgs = ({
   SendPort replyPort,
   int idleTimeoutMicros,
@@ -71,6 +76,7 @@ class NetworkBodyWorker {
 
   int _nextRequestId = 0;
   int _epoch = 0;
+  int _disposeEpoch = 0;
   final Map<int, Completer<NetworkBodyWorkResult>> _inFlight = {};
 
   /// Whether background isolate offloading is supported on this platform.
@@ -90,10 +96,48 @@ class NetworkBodyWorker {
     _isolate?.kill(priority: Isolate.immediate);
   }
 
+  /// Invoked when starting a new worker isolate, before spawning.
+  @visibleForTesting
+  void Function()? onSpawnForTesting;
+
+  /// Simulates an unexpected worker isolate exit via the real teardown path.
+  @visibleForTesting
+  void triggerUnexpectedExitForTesting() {
+    if (_isolate == null && _spawnFuture == null) return;
+    _teardown(_WorkerUnexpectedExitError());
+  }
+
   /// Decodes [requestBody] and [responseBody] strictly and, when [scrub] is
   /// `true`, applies [scrubBodyContent] to non-placeholder bodies on the worker
   /// isolate.
+  ///
+  /// Retries once on a fresh worker if an unexpected exit fails the request
+  /// and neither [dispose] nor queue clear ran in the meantime.
   Future<NetworkBodyWorkResult> process({
+    required CapturedBodyPayload? requestBody,
+    required CapturedBodyPayload? responseBody,
+    required bool scrub,
+  }) async {
+    final startDisposeEpoch = _disposeEpoch;
+    try {
+      return await _processOnce(
+        requestBody: requestBody,
+        responseBody: responseBody,
+        scrub: scrub,
+      );
+    } on _WorkerUnexpectedExitError {
+      if (_disposeEpoch != startDisposeEpoch) {
+        rethrow;
+      }
+      return _processOnce(
+        requestBody: requestBody,
+        responseBody: responseBody,
+        scrub: scrub,
+      );
+    }
+  }
+
+  Future<NetworkBodyWorkResult> _processOnce({
     required CapturedBodyPayload? requestBody,
     required CapturedBodyPayload? responseBody,
     required bool scrub,
@@ -137,6 +181,7 @@ class NetworkBodyWorker {
   /// Cancels any idle timer, fails in-flight work, and terminates the worker
   /// isolate if running. Subsequent [process] calls spawn a fresh isolate.
   void dispose() {
+    _disposeEpoch++;
     if (_isolate == null &&
         _spawnFuture == null &&
         _idleTimer == null &&
@@ -207,14 +252,23 @@ class NetworkBodyWorker {
 
     exitPort.listen((Object? _) {
       if (epoch != _epoch) return;
-      _teardown(StateError('NetworkBodyWorker isolate exited unexpectedly'));
+      _teardown(_WorkerUnexpectedExitError());
     });
+
+    onSpawnForTesting?.call();
+    if (epoch != _epoch) {
+      return spawnCompleter.future;
+    }
+
+    // Give the worker's fallback watchdog a clear grace margin beyond the
+    // parent's idle timeout so a slow UI frame cannot close commandPort first.
+    final workerWatchdogTimeout = _idleTimeout * 2 + const Duration(seconds: 5);
 
     Isolate.spawn<_WorkerInitArgs>(
       _networkBodyWorkerMain,
       (
         replyPort: receivePort.sendPort,
-        idleTimeoutMicros: _idleTimeout.inMicroseconds,
+        idleTimeoutMicros: workerWatchdogTimeout.inMicroseconds,
       ),
       onError: errorPort.sendPort,
       onExit: exitPort.sendPort,
@@ -348,8 +402,9 @@ void _networkBodyWorkerMain(_WorkerInitArgs args) {
     });
   }
 
-  // Arm immediately so the worker still exits if the parent dies before the
-  // startup handshake completes and registers the parent exit listener.
+  // Fallback watchdog with a grace margin beyond the parent's idle timeout
+  // so the worker still exits if the parent dies before the startup handshake
+  // completes and registers the parent exit listener.
   armIdleTimer();
   args.replyPort.send(commandPort.sendPort);
 

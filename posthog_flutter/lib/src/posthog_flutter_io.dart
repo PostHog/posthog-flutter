@@ -785,9 +785,9 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   @override
   Future<void> reset() async {
-    PostHogNetworkCaptureState.instance.onReset();
+    final opSeq = PostHogNetworkCaptureState.instance.onReset();
     if (!isSupportedPlatform()) {
-      PostHogNetworkCaptureState.instance.onResetSettled();
+      PostHogNetworkCaptureState.instance.onResetSettled(opSeq: opSeq);
       return;
     }
 
@@ -798,15 +798,15 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     } finally {
       final reconciled = await _fetchNativeReplayState();
       PostHogNetworkCaptureState.instance
-          .onResetSettled(reconciledState: reconciled);
+          .onResetSettled(opSeq: opSeq, reconciledState: reconciled);
     }
   }
 
   @override
   Future<void> optOut() async {
-    PostHogNetworkCaptureState.instance.onOptOut();
+    final opSeq = PostHogNetworkCaptureState.instance.onOptOut();
     if (!isSupportedPlatform()) {
-      PostHogNetworkCaptureState.instance.onOptOutSettled();
+      PostHogNetworkCaptureState.instance.onOptOutSettled(opSeq: opSeq);
       return;
     }
 
@@ -817,13 +817,13 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     } finally {
       final reconciled = await _fetchNativeReplayState();
       PostHogNetworkCaptureState.instance
-          .onOptOutSettled(reconciledState: reconciled);
+          .onOptOutSettled(opSeq: opSeq, reconciledState: reconciled);
     }
   }
 
   @override
   Future<void> optIn() async {
-    PostHogNetworkCaptureState.instance.onOptIn();
+    final opSeq = PostHogNetworkCaptureState.instance.onOptIn();
     if (!isSupportedPlatform()) {
       return;
     }
@@ -835,7 +835,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     } finally {
       final reconciled = await _fetchNativeReplayState();
       PostHogNetworkCaptureState.instance
-          .onOptInSettled(reconciledState: reconciled);
+          .onOptInSettled(opSeq: opSeq, reconciledState: reconciled);
     }
   }
 
@@ -1225,6 +1225,7 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   @override
   Future<void> close() async {
+    _config = null;
     PostHogNetworkCaptureState.instance.onClose();
     PostHogNetworkCaptureQueue.instance.clear();
     if (!isSupportedPlatform()) {
@@ -1363,6 +1364,8 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
     if (!supportsMobileNetworkReplay) {
       return;
     }
+    final opSeq =
+        PostHogNetworkCaptureState.instance.onManagedStartSessionRecording();
 
     try {
       await _invoke('startSessionRecording', resumeCurrent);
@@ -1370,17 +1373,20 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       printIfDebug('Exception on startSessionRecording: $exception');
     } finally {
       final reconciled = await _fetchNativeReplayState();
-      PostHogNetworkCaptureState.instance
-          .onManagedStartSessionRecordingSettled(reconciledState: reconciled);
+      PostHogNetworkCaptureState.instance.onManagedStartSessionRecordingSettled(
+        opSeq: opSeq,
+        reconciledState: reconciled,
+      );
     }
   }
 
   @override
   Future<void> stopSessionRecording() async {
-    PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
+    final opSeq =
+        PostHogNetworkCaptureState.instance.onManagedStopSessionRecording();
     if (!supportsMobileNetworkReplay) {
       PostHogNetworkCaptureState.instance
-          .onManagedStopSessionRecordingSettled();
+          .onManagedStopSessionRecordingSettled(opSeq: opSeq);
       return;
     }
 
@@ -1390,8 +1396,10 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       printIfDebug('Exception on stopSessionRecording: $exception');
     } finally {
       final reconciled = await _fetchNativeReplayState();
-      PostHogNetworkCaptureState.instance
-          .onManagedStopSessionRecordingSettled(reconciledState: reconciled);
+      PostHogNetworkCaptureState.instance.onManagedStopSessionRecordingSettled(
+        opSeq: opSeq,
+        reconciledState: reconciled,
+      );
     }
   }
 

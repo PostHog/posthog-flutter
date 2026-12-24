@@ -944,6 +944,130 @@ void main() {
     });
 
     test(
+        'overlapping startSessionRecording then stopSessionRecording stays stopped when start settles last',
+        () async {
+      await pushReplayState({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+
+      final startStateCompleter = Completer<Object?>();
+      var stateReads = 0;
+      onMethodCall = (call) async {
+        if (call.method == 'getSessionReplayState') {
+          stateReads++;
+          if (stateReads == 1) {
+            return startStateCompleter.future;
+          }
+          return {
+            'isActive': false,
+            'explicitlyStopped': true,
+            'optedOut': false,
+            'replayActivationGeneration': 1,
+            'stopGeneration': 1,
+            'lifecycleGeneration': 1,
+            'remoteNetworkTiming': true,
+            'remoteNetworkHeaders': true,
+            'remoteNetworkBodies': true,
+          };
+        }
+        return null;
+      };
+
+      final startFuture = io.startSessionRecording();
+      await io.stopSessionRecording();
+      startStateCompleter.complete({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 2,
+        'stopGeneration': 1,
+        'lifecycleGeneration': 1,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+      await startFuture;
+
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.knownInactive,
+      );
+      expect(PostHogNetworkCaptureState.instance.explicitlyStopped, isTrue);
+    });
+
+    test(
+        'overlapping optIn then close ignores late optIn state and clears config',
+        () async {
+      var callbackCalls = 0;
+      final config = PostHogConfig('test_project_token')
+        ..disableGeoIp = true
+        ..sessionReplayConfig.captureNetworkHeaders = true
+        ..sessionReplayConfig.captureNetworkBodies = true
+        ..sessionReplayConfig.maskCapturedNetworkRequest = (request) {
+          callbackCalls++;
+          return request;
+        };
+      await io.setup(config);
+
+      final enableStateCompleter = Completer<Object?>();
+      onMethodCall = (call) async {
+        if (call.method == 'getSessionReplayState') {
+          return enableStateCompleter.future;
+        }
+        return null;
+      };
+
+      final optInFuture = io.optIn();
+      await io.close();
+      enableStateCompleter.complete({
+        'isActive': true,
+        'explicitlyStopped': false,
+        'optedOut': false,
+        'replayActivationGeneration': 2,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 2,
+        'remoteNetworkTiming': true,
+        'remoteNetworkHeaders': true,
+        'remoteNetworkBodies': true,
+      });
+      await optInFuture;
+
+      expect(
+        PostHogNetworkCaptureState.instance.mirrorState,
+        PostHogNetworkReplayMirrorState.unknown,
+      );
+
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/after-close'),
+        method: 'GET',
+        statusCode: 200,
+        startTime: DateTime.now(),
+        duration: const Duration(milliseconds: 5),
+      );
+      await flush();
+
+      expect(callbackCalls, 0);
+      expect(networkCalls(), isEmpty);
+
+      // Verify _config itself was cleared independently of _closedHold.
+      await io.capture(
+        eventName: 'after-close',
+        properties: {'k': 'v'},
+      );
+      final captureCall = calls.singleWhere((c) => c.method == 'capture');
+      final captureProps = (captureCall.arguments as Map)['properties'] as Map;
+      expect(captureProps.containsKey(r'$geoip_disable'), isFalse);
+    });
+
+    test(
         'mirror unknown with maskCapturedNetworkRequest drops locally without invoking callback or sending',
         () async {
       var callbackCalls = 0;

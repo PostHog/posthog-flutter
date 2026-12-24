@@ -281,10 +281,11 @@ void main() {
         'onManagedStopSessionRecordingSettled reconciles state when native stop did not take effect',
         () {
       activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
-      state.onManagedStopSessionRecording();
+      final stopSeq = state.onManagedStopSessionRecording();
       expect(state.explicitlyStopped, isTrue);
 
       state.onManagedStopSessionRecordingSettled(
+        opSeq: stopSeq,
         reconciledState: {
           'isActive': true,
           'explicitlyStopped': false,
@@ -299,6 +300,322 @@ void main() {
       );
       expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
       expect(state.explicitlyStopped, isFalse);
+    });
+
+    test(
+        'stale startSessionRecording settlement after stopSessionRecording keeps replay stopped',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final startSeq = state.onManagedStartSessionRecording();
+      final stopSeq = state.onManagedStopSessionRecording();
+
+      state.onManagedStopSessionRecordingSettled(
+        opSeq: stopSeq,
+        reconciledState: {
+          'isActive': false,
+          'explicitlyStopped': true,
+          'optedOut': false,
+          'replayActivationGeneration': 1,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      state.onManagedStartSessionRecordingSettled(
+        opSeq: startSeq,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+      final eval = state.evaluateGates(
+        start: state.snapshotAtStart(),
+        localTimingEnabled: true,
+        localHeadersEnabled: true,
+        localBodiesEnabled: true,
+      );
+      expect(eval.allowRecord, isFalse);
+    });
+
+    test(
+        'stale stopSessionRecording settlement after optOut keeps optedOut and decrements pending stop counters',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final stopSeq = state.onManagedStopSessionRecording();
+      final optOutSeq = state.onOptOut();
+
+      // Stale stop settles with optedOut: false after optOut started.
+      state.onManagedStopSessionRecordingSettled(
+        opSeq: stopSeq,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 1,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.optedOut, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      // No-op stop/start while opted out must not invalidate optOut's opSeq.
+      expect(state.onManagedStopSessionRecording(), isNull);
+      expect(state.onManagedStartSessionRecording(), isNull);
+      state.onManagedStopSessionRecordingSettled(
+        opSeq: null,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 1,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+        },
+      );
+
+      state.onOptOutSettled(
+        opSeq: optOutSeq,
+        reconciledState: {
+          'isActive': false,
+          'explicitlyStopped': false,
+          'optedOut': true,
+          'replayActivationGeneration': 1,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.optedOut, isTrue);
+
+      // Subsequent optIn and push must not be stalled by pending counters.
+      final optInSeq = state.onOptIn();
+      state.onOptInSettled(
+        opSeq: optInSeq,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.optedOut, isFalse);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+    });
+
+    test(
+        'startSessionRecording settling before stale stop keeps active state and drains pending stop ops',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final stopSeq = state.onManagedStopSessionRecording();
+      final startSeq = state.onManagedStartSessionRecording();
+
+      state.onManagedStartSessionRecordingSettled(
+        opSeq: startSeq,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+      expect(state.explicitlyStopped, isFalse);
+
+      // Stale stop settles second: must not overwrite active state.
+      state.onManagedStopSessionRecordingSettled(
+        opSeq: stopSeq,
+        reconciledState: {
+          'isActive': false,
+          'explicitlyStopped': true,
+          'optedOut': false,
+          'replayActivationGeneration': 1,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+      expect(state.explicitlyStopped, isFalse);
+
+      // Overlapping stops: stale stop1 must not leak _pendingStopOps or block
+      // pushes after stop2 settles.
+      final stop1 = state.onManagedStopSessionRecording();
+      final stop2 = state.onManagedStopSessionRecording();
+      state.onManagedStopSessionRecordingSettled(
+        opSeq: stop1,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 1,
+          'lifecycleGeneration': 1,
+        },
+      );
+      expect(state.explicitlyStopped, isTrue);
+      state.onManagedStopSessionRecordingSettled(opSeq: stop2);
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 3,
+        stopGeneration: 2,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+      expect(state.explicitlyStopped, isFalse);
+    });
+
+    test(
+        'close blocks fromReconcile pushes, stale optIn settlement, and isBodyCopyStillAllowed',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final activeSnapshot = state.snapshotAtStart();
+      expect(
+        state.isBodyCopyStillAllowed(
+          start: activeSnapshot,
+          localTimingEnabled: true,
+          localBodiesEnabled: true,
+        ),
+        isTrue,
+      );
+
+      final optInSeq = state.onOptIn();
+      state.onClose();
+
+      // Stale optIn settlement must not resurrect the mirror.
+      state.onOptInSettled(
+        opSeq: optInSeq,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 0,
+          'lifecycleGeneration': 2,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
+
+      // Direct fromReconcile push must also be blocked unconditionally.
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 0,
+        lifecycleGeneration: 2,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+        fromReconcile: true,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
+      expect(
+        state.isBodyCopyStillAllowed(
+          start: activeSnapshot,
+          localTimingEnabled: true,
+          localBodiesEnabled: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test(
+        'stale reset settlement after optOut and stale optIn settlement after setup are ignored',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final resetSeq = state.onReset();
+      state.onOptOut();
+
+      state.onResetSettled(
+        opSeq: resetSeq,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 0,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.optedOut, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      final staleOptOutSeq = state.onOptOut();
+      final optInSeq = state.onOptIn();
+      state.onOptOutSettled(
+        opSeq: staleOptOutSeq,
+        reconciledState: {
+          'isActive': false,
+          'explicitlyStopped': false,
+          'optedOut': true,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 0,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.optedOut, isFalse);
+
+      state.onSetup(optOut: true);
+      state.onOptInSettled(
+        opSeq: optInSeq,
+        reconciledState: {
+          'isActive': true,
+          'explicitlyStopped': false,
+          'optedOut': false,
+          'replayActivationGeneration': 3,
+          'stopGeneration': 0,
+          'lifecycleGeneration': 2,
+          'remoteNetworkTiming': true,
+          'remoteNetworkHeaders': true,
+          'remoteNetworkBodies': true,
+        },
+      );
+      expect(state.optedOut, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
     });
 
     test(
@@ -391,6 +708,304 @@ void main() {
         messenger.setMockMethodCallHandler(channel, null);
         PosthogFlutterPlatformInterface.instance = previousPlatform;
       }
+    });
+
+    test(
+        'M1-P1: stale optOut settlement after optIn and new optOut preserves pending hold',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final optOut1 = state.onOptOut();
+      state.onOptIn();
+      final optOut2 = state.onOptOut();
+
+      // Superseded optOut1 settles while optOut2 is still in flight.
+      state.onOptOutSettled(opSeq: optOut1);
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+      );
+      expect(state.optedOut, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onOptOutSettled(opSeq: optOut2);
+      state.onOptIn();
+      activateMirror(state, activationGen: 2, stopGen: 0, lifecycleGen: 1);
+      expect(state.optedOut, isFalse);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+    });
+
+    test(
+        'M1-P2: stale stop settlement after intervening lifecycle preserves pending stop hold and floor',
+        () {
+      // Floor case: stop1 -> optOut -> optIn -> stop2 -> stop1 settles.
+      activateMirror(state, activationGen: 1, stopGen: 2, lifecycleGen: 1);
+      final stop1 = state.onManagedStopSessionRecording();
+      state.onOptOut();
+      state.onOptIn();
+      final stop2 = state.onManagedStopSessionRecording();
+
+      state.onManagedStopSessionRecordingSettled(opSeq: stop1);
+
+      // Push at current stopGeneration (2) must be ignored.
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 2,
+        lifecycleGeneration: 1,
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      // Push at floor stopGeneration (3) without explicitlyStopped=true must
+      // also be ignored, proving _pendingNativeStopFloor was preserved.
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 3,
+        lifecycleGeneration: 1,
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onManagedStopSessionRecordingSettled(opSeq: stop2);
+      activateMirror(state, activationGen: 2, stopGen: 3, lifecycleGen: 1);
+      expect(state.explicitlyStopped, isFalse);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+
+      // Unknown case: stop1 -> close -> setup -> stop2 (from unknown) -> stop1
+      // settles preserves _pendingStopFromUnknown.
+      state.resetForTesting();
+      final unknownStop1 = state.onManagedStopSessionRecording();
+      state.onClose();
+      state.onSetup(optOut: false);
+      final unknownStop2 = state.onManagedStopSessionRecording();
+
+      state.onManagedStopSessionRecordingSettled(opSeq: unknownStop1);
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: true,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onManagedStopSessionRecordingSettled(opSeq: unknownStop2);
+      activateMirror(state, activationGen: 1, stopGen: 1, lifecycleGen: 1);
+      expect(state.explicitlyStopped, isFalse);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+    });
+
+    test(
+        'M1-P3: stale optOut settlement after close, setup, and new optOut preserves pending hold',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final optOut1 = state.onOptOut();
+      state.onClose();
+      state.onSetup(optOut: false);
+      final optOut2 = state.onOptOut();
+
+      state.onOptOutSettled(opSeq: optOut1);
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 2,
+      );
+      expect(state.optedOut, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onOptOutSettled(opSeq: optOut2);
+      state.onOptIn();
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 2);
+      expect(state.optedOut, isFalse);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+    });
+
+    test(
+        'M1-P4: stale reset settlement after close, setup, and new reset preserves pending hold',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final reset1 = state.onReset();
+      state.onClose();
+      state.onSetup(optOut: false);
+      final reset2 = state.onReset();
+
+      state.onResetSettled(opSeq: reset1);
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 2,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.unknown);
+
+      state.onResetSettled(opSeq: reset2);
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 2);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+    });
+
+    test(
+        'start settlement clears superseded stop hold without letting late stop1 break stop2',
+        () {
+      // stop1 -> start1 (settles) -> immediate native push accepted ->
+      // stop2 -> stop1 settles -> stop2 hold stays intact.
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final stop1 = state.onManagedStopSessionRecording();
+      final start1 = state.onManagedStartSessionRecording();
+      state.onManagedStartSessionRecordingSettled(opSeq: start1);
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+      );
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+      expect(state.explicitlyStopped, isFalse);
+
+      final stop2 = state.onManagedStopSessionRecording();
+      state.onManagedStopSessionRecordingSettled(opSeq: stop1);
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 3,
+        stopGeneration: 2,
+        lifecycleGeneration: 1,
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onManagedStopSessionRecordingSettled(opSeq: stop2);
+      activateMirror(state, activationGen: 3, stopGen: 2, lifecycleGen: 1);
+      expect(state.explicitlyStopped, isFalse);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+
+      // stop3 -> start2 -> stop4: stale start2 settling must not clear stop4.
+      state.onManagedStopSessionRecording();
+      final start2 = state.onManagedStartSessionRecording();
+      final stop4 = state.onManagedStopSessionRecording();
+      state.onManagedStartSessionRecordingSettled(opSeq: start2);
+
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 4,
+        stopGeneration: 3,
+        lifecycleGeneration: 1,
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onManagedStopSessionRecordingSettled(opSeq: stop4);
+    });
+
+    test(
+        'overlapping stop -> start -> stop advances pending stop floor past stop1',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final stop1 = state.onManagedStopSessionRecording();
+      final start1 = state.onManagedStartSessionRecording();
+      final stop2 = state.onManagedStopSessionRecording();
+
+      // FIFO native push for stop1 (stopGeneration 1) must not clear the
+      // pending floor while stop2 (expected stopGeneration 2) is in flight.
+      state.applyNativeState(
+        isActive: false,
+        explicitlyStopped: true,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+      );
+      // FIFO native push for start1 immediately after stop1 must be ignored.
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 2,
+        stopGeneration: 1,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onManagedStopSessionRecordingSettled(opSeq: stop1);
+      state.onManagedStartSessionRecordingSettled(opSeq: start1);
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      // Once stop2 settles with reconciled state, mirror stays stopped cleanly.
+      state.onManagedStopSessionRecordingSettled(
+        opSeq: stop2,
+        reconciledState: {
+          'isActive': false,
+          'explicitlyStopped': true,
+          'optedOut': false,
+          'replayActivationGeneration': 2,
+          'stopGeneration': 2,
+          'lifecycleGeneration': 1,
+        },
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+    });
+
+    test(
+        'stop -> optOut -> optIn keeps in-flight stop hold against queued pre-stop active push',
+        () {
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final stop1 = state.onManagedStopSessionRecording();
+      final optOut1 = state.onOptOut();
+      state.onOptIn();
+
+      // Pre-stop active push arriving before stop1 executes on native must be
+      // ignored even after optOut -> optIn.
+      state.applyNativeState(
+        isActive: true,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 1,
+        stopGeneration: 0,
+        lifecycleGeneration: 1,
+        remoteNetworkTiming: true,
+        remoteNetworkHeaders: true,
+        remoteNetworkBodies: true,
+      );
+      expect(state.explicitlyStopped, isTrue);
+      expect(state.mirrorState, PostHogNetworkReplayMirrorState.knownInactive);
+
+      state.onOptOutSettled(opSeq: optOut1);
+      state.onManagedStopSessionRecordingSettled(opSeq: stop1);
     });
   });
 
@@ -953,9 +1568,10 @@ void main() {
           emitter: (r, _) => emitted.add(r),
         ),
       );
-      state.onManagedStopSessionRecording();
-      state.onManagedStopSessionRecordingSettled();
-      state.onManagedStartSessionRecordingSettled();
+      final stopSeq1 = state.onManagedStopSessionRecording();
+      state.onManagedStopSessionRecordingSettled(opSeq: stopSeq1);
+      final startSeq1 = state.onManagedStartSessionRecording();
+      state.onManagedStartSessionRecordingSettled(opSeq: startSeq1);
       activateMirror(state, activationGen: 2, stopGen: 1, lifecycleGen: 1);
       await Future<void>.delayed(Duration.zero);
 
@@ -968,9 +1584,10 @@ void main() {
       final config2 = makeConfig(
         maskCallback: (request) {
           duringCallbackRan = true;
-          state.onManagedStopSessionRecording();
-          state.onManagedStopSessionRecordingSettled();
-          state.onManagedStartSessionRecordingSettled();
+          final stopSeq2 = state.onManagedStopSessionRecording();
+          state.onManagedStopSessionRecordingSettled(opSeq: stopSeq2);
+          final startSeq2 = state.onManagedStartSessionRecording();
+          state.onManagedStartSessionRecordingSettled(opSeq: startSeq2);
           activateMirror(state, activationGen: 3, stopGen: 2, lifecycleGen: 1);
           return request;
         },
@@ -1811,6 +2428,136 @@ void main() {
       expect(secondResult.responseText, utf8.decode(secondBytes));
     });
 
+    test('NetworkBodyWorker keeps running across a slow frame past idleTimeout',
+        () async {
+      final worker = NetworkBodyWorker(
+        idleTimeout: const Duration(milliseconds: 50),
+      );
+      addTearDown(worker.dispose);
+
+      final firstBytes = Uint8List.fromList(
+        utf8.encode('first ${'a' * defaultWorkerOffloadThresholdBytes}'),
+      );
+      final firstResult = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(firstBytes),
+        scrub: true,
+      );
+      expect(firstResult.responseText, utf8.decode(firstBytes));
+      final firstIsolate = worker.isolateForTesting;
+      expect(firstIsolate, isNotNull);
+
+      // Simulate a slow UI frame blocking the parent event loop past 50ms.
+      final stopwatch = Stopwatch()..start();
+      while (stopwatch.elapsedMilliseconds < 65) {
+        // Busy-wait intentionally to block Dart timers on this isolate.
+      }
+
+      final secondBytes = Uint8List.fromList(
+        utf8.encode('second ${'b' * defaultWorkerOffloadThresholdBytes}'),
+      );
+      final secondResult = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(secondBytes),
+        scrub: true,
+      );
+      expect(secondResult.scrubbed, isTrue);
+      expect(secondResult.responseText, utf8.decode(secondBytes));
+      expect(worker.isolateForTesting, same(firstIsolate));
+    });
+
+    test(
+        'NetworkBodyWorker retries once on unexpected exit before returning body',
+        () async {
+      final worker = NetworkBodyWorker();
+      addTearDown(worker.dispose);
+
+      var attempts = 0;
+      worker.onSpawnForTesting = () {
+        attempts++;
+        if (attempts == 1) {
+          worker.triggerUnexpectedExitForTesting();
+        }
+      };
+
+      final bytes = Uint8List.fromList(
+        utf8.encode('retried ${'r' * defaultWorkerOffloadThresholdBytes}'),
+      );
+      final result = await worker.process(
+        requestBody: null,
+        responseBody: CapturedBodyPayload.bytes(bytes),
+        scrub: true,
+      );
+      expect(attempts, 2);
+      expect(result.scrubbed, isTrue);
+      expect(result.responseText, utf8.decode(bytes));
+    });
+
+    test('NetworkBodyWorker stops after one retry when unexpected exit repeats',
+        () async {
+      final worker = NetworkBodyWorker();
+      addTearDown(worker.dispose);
+
+      var attempts = 0;
+      worker.onSpawnForTesting = () {
+        attempts++;
+        worker.triggerUnexpectedExitForTesting();
+      };
+
+      final bytes = Uint8List.fromList(
+        utf8.encode('repeat ${'x' * defaultWorkerOffloadThresholdBytes}'),
+      );
+      await expectLater(
+        worker.process(
+          requestBody: null,
+          responseBody: CapturedBodyPayload.bytes(bytes),
+          scrub: true,
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'NetworkBodyWorker isolate exited unexpectedly',
+          ),
+        ),
+      );
+      expect(attempts, 2);
+      expect(worker.isActiveForTesting, isFalse);
+    });
+
+    test('NetworkBodyWorker does not retry unexpected exit after dispose',
+        () async {
+      final worker = NetworkBodyWorker();
+      addTearDown(worker.dispose);
+
+      var attempts = 0;
+      worker.onSpawnForTesting = () {
+        attempts++;
+        worker.triggerUnexpectedExitForTesting();
+        worker.dispose();
+      };
+
+      final bytes = Uint8List.fromList(
+        utf8.encode('disposed ${'d' * defaultWorkerOffloadThresholdBytes}'),
+      );
+      await expectLater(
+        worker.process(
+          requestBody: null,
+          responseBody: CapturedBodyPayload.bytes(bytes),
+          scrub: true,
+        ),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'NetworkBodyWorker isolate exited unexpectedly',
+          ),
+        ),
+      );
+      expect(attempts, 1);
+      expect(worker.isActiveForTesting, isFalse);
+    });
+
     test(
         'NetworkBodyWorker terminates immediately when parent isolate exits cleanly',
         () async {
@@ -1910,6 +2657,12 @@ class _FakeNetworkBodyWorker implements NetworkBodyWorker {
 
   @override
   void killIsolateForTesting() {}
+
+  @override
+  void Function()? onSpawnForTesting;
+
+  @override
+  void triggerUnexpectedExitForTesting() {}
 
   @override
   Future<NetworkBodyWorkResult> process({

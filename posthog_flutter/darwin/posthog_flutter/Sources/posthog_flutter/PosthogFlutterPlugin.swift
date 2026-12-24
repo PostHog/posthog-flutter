@@ -214,7 +214,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
                 "replayActivationGeneration": captureState.replayActivationGeneration,
                 "stopGeneration": captureState.stopGeneration,
                 "lifecycleGeneration": captureState.lifecycleGeneration,
-                "optedOut": PostHogSDK.shared.isOptOut(),
+                "optedOut": captureState.optedOut,
             ]
         }
 

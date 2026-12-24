@@ -35,6 +35,14 @@ class NetworkBodyWorker {
   @visibleForTesting
   void killIsolateForTesting() {}
 
+  /// No-op on platforms without `dart:isolate`.
+  @visibleForTesting
+  void Function()? onSpawnForTesting;
+
+  /// No-op on platforms without `dart:isolate`.
+  @visibleForTesting
+  void triggerUnexpectedExitForTesting() {}
+
   /// Unsupported on platforms without `dart:isolate`.
   Future<NetworkBodyWorkResult> process({
     required CapturedBodyPayload? requestBody,

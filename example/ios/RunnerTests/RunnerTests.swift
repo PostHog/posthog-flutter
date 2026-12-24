@@ -358,12 +358,17 @@ class RunnerTests: XCTestCase {
 
     func testGetSessionReplayStateIncludesNetworkCaptureStateAndOptedOut() {
         _ = startCapturingSnapshots()
-        defer { PostHogSDK.shared.close() }
+        defer {
+            PostHogSDK.shared.optIn()
+            PostHogSDK.shared.close()
+        }
 
         let plugin = PosthogFlutterPlugin()
+        var stubbedOptedOut = true
         plugin.sessionReplayNetworkCaptureStateProvider = {
             PostHogSessionReplayNetworkCaptureState(
                 replayActive: true,
+                optedOut: stubbedOptedOut,
                 explicitlyStopped: true,
                 replayActivationGeneration: 3,
                 stopGeneration: 2,
@@ -374,11 +379,8 @@ class RunnerTests: XCTestCase {
             )
         }
 
-        var state: [String: Any] = [:]
-        plugin.handle(FlutterMethodCall(methodName: "getSessionReplayState", arguments: nil)) { value in
-            state = value as? [String: Any] ?? [:]
-        }
-
+        XCTAssertFalse(PostHogSDK.shared.isOptOut())
+        var state = sessionReplayState(plugin)
         XCTAssertEqual(state["isActive"] as? Bool, true)
         XCTAssertEqual(state["remoteNetworkTiming"] as? Bool, true)
         XCTAssertEqual(state["remoteNetworkHeaders"] as? Bool, true)
@@ -387,19 +389,35 @@ class RunnerTests: XCTestCase {
         XCTAssertEqual(state["replayActivationGeneration"] as? Int, 3)
         XCTAssertEqual(state["stopGeneration"] as? Int, 2)
         XCTAssertEqual(state["lifecycleGeneration"] as? Int, 5)
-        XCTAssertEqual(state["optedOut"] as? Bool, false)
-
-        plugin.handle(FlutterMethodCall(methodName: "disable", arguments: nil)) { _ in }
-        plugin.handle(FlutterMethodCall(methodName: "getSessionReplayState", arguments: nil)) { value in
-            state = value as? [String: Any] ?? [:]
-        }
         XCTAssertEqual(state["optedOut"] as? Bool, true)
 
-        plugin.handle(FlutterMethodCall(methodName: "enable", arguments: nil)) { _ in }
-        plugin.handle(FlutterMethodCall(methodName: "getSessionReplayState", arguments: nil)) { value in
-            state = value as? [String: Any] ?? [:]
-        }
+        PostHogSDK.shared.optOut()
+        XCTAssertTrue(PostHogSDK.shared.isOptOut())
+        stubbedOptedOut = false
+        state = sessionReplayState(plugin)
         XCTAssertEqual(state["optedOut"] as? Bool, false)
+    }
+
+    func testGetSessionReplayStateFollowsDisableAndEnableWithoutStubbedProvider() {
+        PostHogSDK.shared.close()
+        let plugin = PosthogFlutterPlugin()
+        XCTAssertEqual(sessionReplayState(plugin)["optedOut"] as? Bool, true)
+
+        _ = startCapturingSnapshots()
+        defer {
+            PostHogSDK.shared.optIn()
+            PostHogSDK.shared.close()
+        }
+        XCTAssertEqual(sessionReplayState(plugin)["optedOut"] as? Bool, false)
+
+        plugin.handle(FlutterMethodCall(methodName: "disable", arguments: nil)) { _ in }
+        XCTAssertEqual(sessionReplayState(plugin)["optedOut"] as? Bool, true)
+
+        plugin.handle(FlutterMethodCall(methodName: "enable", arguments: nil)) { _ in }
+        XCTAssertEqual(sessionReplayState(plugin)["optedOut"] as? Bool, false)
+
+        PostHogSDK.shared.close()
+        XCTAssertEqual(sessionReplayState(plugin)["optedOut"] as? Bool, true)
     }
 
     func testDetachFromEngineUnsubscribesReplayNetworkStateListener() throws {
@@ -811,6 +829,14 @@ class RunnerTests: XCTestCase {
 
         plugin.handle(FlutterMethodCall(methodName: "enable", arguments: nil)) { _ in }
         XCTAssertEqual(tracingIds(plugin)["optedOut"] as? Bool, false)
+    }
+
+    private func sessionReplayState(_ plugin: PosthogFlutterPlugin) -> [String: Any] {
+        var state: [String: Any] = [:]
+        plugin.handle(FlutterMethodCall(methodName: "getSessionReplayState", arguments: nil)) { value in
+            state = value as? [String: Any] ?? [:]
+        }
+        return state
     }
 
     private func tracingIds(_ plugin: PosthogFlutterPlugin) -> [String: Any] {

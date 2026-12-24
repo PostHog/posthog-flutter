@@ -281,9 +281,9 @@ class PosthogFlutterPlugin :
                     loaded.toFlutterMap() + ("generation" to flagsGeneration),
                 )
             }
-        val listenerAlreadyInstalled = registerReplayMirrorPlugin(this)
         initPlugin()
-        if (listenerAlreadyInstalled || PostHog.distinctId().isNotEmpty()) {
+        registerReplayMirrorPlugin(this)
+        if (PostHog.distinctId().isNotEmpty()) {
             pushReplayNetworkState(replayNetworkMirrorState())
         }
 
@@ -2617,17 +2617,18 @@ class PosthogFlutterPlugin :
             PostHog.setReplayNetworkMirrorStateListener(listener)
         }
 
-        private fun registerReplayMirrorPlugin(plugin: PosthogFlutterPlugin): Boolean =
+        private fun registerReplayMirrorPlugin(plugin: PosthogFlutterPlugin) {
             synchronized(replayMirrorLock) {
-                val wasEmpty = replayMirrorPlugins.isEmpty()
-                replayMirrorPlugins.add(plugin)
-                if (wasEmpty) {
+                if (replayMirrorPlugins.isEmpty()) {
+                    // Install before adding `plugin` so the synchronous registration callback
+                    // neither pushes pre-setup state nor double-pushes on attach.
                     setReplayMirrorStateListener { mirrorState ->
                         replayMirrorPlugins.forEach { it.pushReplayNetworkState(mirrorState) }
                     }
                 }
-                !wasEmpty
+                replayMirrorPlugins.add(plugin)
             }
+        }
 
         private fun unregisterReplayMirrorPlugin(plugin: PosthogFlutterPlugin) {
             synchronized(replayMirrorLock) {
