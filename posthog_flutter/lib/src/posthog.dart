@@ -1478,15 +1478,27 @@ class Posthog {
   ///
   /// Call it from a network adapter or around your own HTTP client. Pass a null
   /// [statusCode] when there was no response, and a null [transferSize] when
-  /// the size is unknown. Dropped when [PostHogSessionReplayConfig.captureNetworkTelemetry]
-  /// or the project's "Capture network requests" replay setting is off, or when
-  /// session replay is not active. Never throws and does not block the caller.
+  /// the size is unknown. Never throws and does not block the caller.
+  ///
+  /// The call is dropped when:
+  /// - [PostHogSessionReplayConfig.captureNetworkTelemetry] is off.
+  /// - The project's "Capture network requests" replay setting is off, or has
+  ///   not loaded yet on a first launch.
+  /// - Session replay is not active.
+  /// - The URL is not `http` or `https`, or is one of PostHog's own ingestion
+  ///   endpoints on [PostHogConfig.host].
+  /// - The request started before a replay stop, [reset], [optOut] or [close],
+  ///   or before replay or the SDK started again after it.
+  ///
+  /// A request that started before replay first became active is recorded
+  /// without headers and bodies.
   ///
   /// Optional [requestHeaders], [responseHeaders], [requestBody], and
   /// [responseBody] are recorded only when the matching local option
   /// ([PostHogSessionReplayConfig.captureNetworkHeaders] /
-  /// [PostHogSessionReplayConfig.captureNetworkBodies]) and remote project
-  /// setting are both enabled and session replay is continuously active.
+  /// [PostHogSessionReplayConfig.captureNetworkBodies]) is enabled, and the
+  /// remote project setting and session replay have both been on since
+  /// [startTime].
   ///
   /// Credentials (`user:password@`, `user@`) and `#fragment` are removed from
   /// the URL. The rest is recorded as given, query string included, so strip

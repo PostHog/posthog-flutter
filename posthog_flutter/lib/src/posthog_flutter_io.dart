@@ -46,6 +46,12 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   /// The method channel used to interact with the native platform.
   final _methodChannel = const MethodChannel('posthog_flutter');
 
+  /// Native replay state pushes. Flutter buffers one message per channel until
+  /// a handler is installed, so on [_methodChannel] a push would evict a
+  /// waiting flags load.
+  final _replayStateChannel =
+      const MethodChannel('posthog_flutter/replay_state');
+
   bool _handlerInstalled = false;
   Timer? _handlerRetry;
 
@@ -78,13 +84,15 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
         message: 'Skipped $method: the Flutter binding is not initialized.',
       );
 
-  /// Returns whether the channel is ready. Without a binding it isn't, and the
-  /// timer covers apps whose native SDK auto-inits and that make no later call.
-  /// Native loads sent in the meantime wait in the channel's buffer.
+  /// Returns whether the channels are ready. Without a binding they aren't, and
+  /// the timer covers apps whose native SDK auto-inits and that make no later
+  /// call. The latest native message sent on each channel in the meantime waits
+  /// in that channel's buffer.
   bool _installMethodCallHandler() {
     if (_handlerInstalled) return true;
     try {
       _methodChannel.setMethodCallHandler(_handleMethodCall);
+      _replayStateChannel.setMethodCallHandler(_handleReplayStateCall);
       _handlerInstalled = true;
       _handlerRetry?.cancel();
     } catch (_) {
@@ -284,18 +292,20 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
             arguments['bridgeFailed'] == true;
         PostHogInternalEvents.nativeOcclusionEvent.value++;
         break;
-      case 'onSessionReplayStateChanged':
-        final arguments = call.arguments;
-        if (arguments is Map) {
-          PostHogNetworkCaptureState.instance.applyNativeStateMap(arguments);
-        }
-        break;
       default:
         printIfDebug(
           '[PostHog] ${call.method} not implemented in PosthogFlutterPlatformInterface',
         );
         return null;
     }
+  }
+
+  Future<Object?> _handleReplayStateCall(MethodCall call) async {
+    final arguments = call.arguments;
+    if (call.method == 'onSessionReplayStateChanged' && arguments is Map) {
+      PostHogNetworkCaptureState.instance.applyNativeStateMap(arguments);
+    }
+    return null;
   }
 
   @override
@@ -386,7 +396,10 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   Future<void> setup(PostHogConfig config) async {
     // Store config for later use in exception processing
     _config = config;
-    PostHogNetworkCaptureState.instance.onSetup(optOut: config.optOut);
+    final opSeq = PostHogNetworkCaptureState.instance.onSetup(
+      optOut: config.optOut,
+      holdAfterClose: supportsMobileNetworkReplay,
+    );
     PostHogNetworkCaptureQueue.instance.resetCallbackErrorLog();
 
     if (!isSupportedPlatform()) {
@@ -404,6 +417,14 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       });
     } on PlatformException catch (exception) {
       printIfDebug('Exeption on setup: $exception');
+    } finally {
+      // Awaited so requests that start after setup() see a known state.
+      final reconciled =
+          PostHogNetworkCaptureState.instance.needsSetupReconcile(opSeq)
+              ? await _fetchNativeReplayState(inOrder: false)
+              : null;
+      PostHogNetworkCaptureState.instance
+          .onSetupSettled(opSeq: opSeq, reconciledState: reconciled);
     }
   }
 
@@ -772,10 +793,16 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   @internal
   bool get supportsMobileNetworkReplay => isSupportedPlatform() && !isMacOS();
 
-  Future<Map<Object?, Object?>?> _fetchNativeReplayState() async {
+  /// With [inOrder] false the read doesn't wait for events captured earlier.
+  Future<Map<Object?, Object?>?> _fetchNativeReplayState({
+    bool inOrder = true,
+  }) async {
     if (!supportsMobileNetworkReplay) return null;
     try {
-      final state = await _invoke('getSessionReplayState');
+      const method = 'getSessionReplayState';
+      final Object? state = inOrder
+          ? await _invoke(method)
+          : await _methodChannel.invokeMethod<Object?>(method);
       return state is Map ? state : null;
     } catch (e) {
       printIfDebug('Exception on getSessionReplayState: $e');
@@ -1448,10 +1475,14 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
             startSnapshot.remoteNetworkTiming;
     final allowHeadersAtStart = allowPayloadsAtStart &&
         (replayConfig?.captureNetworkHeaders ?? false) &&
-        startSnapshot.remoteNetworkHeaders;
+        startSnapshot.remoteNetworkHeaders &&
+        PostHogNetworkCaptureState.instance
+            .isManualHeaderCaptureAllowed(startTime);
     final allowBodiesAtStart = allowPayloadsAtStart &&
         (replayConfig?.captureNetworkBodies ?? false) &&
-        startSnapshot.remoteNetworkBodies;
+        startSnapshot.remoteNetworkBodies &&
+        PostHogNetworkCaptureState.instance
+            .isManualBodyCaptureAllowed(startTime);
     final hasCallback = replayConfig?.maskCapturedNetworkRequest != null;
 
     // Plain timing-only calls (no headers, no bodies, no callback) bypass the
@@ -1554,6 +1585,11 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
         'stopGeneration': startSnapshot.stopGeneration,
       if (startSnapshot.nativeLifecycleGeneration != null)
         'lifecycleGeneration': startSnapshot.nativeLifecycleGeneration,
+      if (startSnapshot.nativeHeadersDisableGeneration != null)
+        'headersDisableGeneration':
+            startSnapshot.nativeHeadersDisableGeneration,
+      if (startSnapshot.nativeBodyDisableGeneration != null)
+        'bodyDisableGeneration': startSnapshot.nativeBodyDisableGeneration,
     }).catchError((Object e) {
       printIfDebug('Exception on captureNetworkRequest: $e');
     });
@@ -1575,7 +1611,6 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       isResponse: isResponse,
       statusCode: statusCode,
       contentType: firstSingleHeaderValue(headers, 'content-type'),
-      contentEncoding: firstSingleHeaderValue(headers, 'content-encoding'),
     );
     if (cleaned.value == null) return null;
     return cleaned.isPlaceholder

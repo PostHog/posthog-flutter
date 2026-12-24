@@ -220,7 +220,8 @@ bool isOwnIngestionUrl(
   if (hostUri == null || hostUri.host.isEmpty) return false;
 
   if (url.scheme.toLowerCase() != hostUri.scheme.toLowerCase()) return false;
-  if (url.host.toLowerCase() != hostUri.host.toLowerCase()) return false;
+  final host = _normalizeHost(url.host);
+  if (host.isEmpty || host != _normalizeHost(hostUri.host)) return false;
   if (_effectivePort(url) != _effectivePort(hostUri)) return false;
 
   final hostPrefix = _trimTrailingSlash(hostUri.path);
@@ -246,6 +247,15 @@ bool isOwnIngestionUrl(
     }
   }
   return false;
+}
+
+/// A fully qualified `host.example.` names the same host as `host.example`.
+String _normalizeHost(String host) {
+  var result = host.trim().toLowerCase();
+  while (result.endsWith('.')) {
+    result = result.substring(0, result.length - 1);
+  }
+  return result;
 }
 
 int _effectivePort(Uri uri) {
@@ -376,6 +386,17 @@ String? firstHeaderValue(
   return values.isEmpty ? null : values.first;
 }
 
+/// The [length] of a body as the app reads it, or null behind a content
+/// encoding, where the length counts compressed bytes.
+int? unencodedContentLength(Map<String, List<String>>? headers, int? length) =>
+    headerValues(headers, 'content-encoding').any(isUndecodedContentEncoding)
+        ? null
+        : length;
+
+/// Follows redirect [locations], which can be relative, from [url].
+Uri resolveRedirects(Uri url, Iterable<Uri> locations) =>
+    locations.fold(url, (current, location) => current.resolveUri(location));
+
 /// Defensively parses a `Content-Length` header value list.
 ///
 /// Returns `null` when empty, negative, non-numeric, or containing conflicting
@@ -449,7 +470,7 @@ bool isUndecodedContentEncoding(
 /// Returns `'<lowercaseHostname> is in deny list'` if [url]'s host matches the
 /// 16-entry host deny list, or `null` otherwise.
 String? hostDenyListMarker(Uri url) {
-  final host = url.host.trim().toLowerCase();
+  final host = _normalizeHost(url.host);
   if (host.isEmpty) return null;
   for (final suffix in _payloadHostDenyList) {
     if (host.endsWith(suffix)) {
@@ -471,13 +492,15 @@ String? extractCharset(String? contentType) {
 /// Evaluates Steps 1–3 of body capture eligibility in exact spec precedence:
 /// 1. Absent, bodyless, binary/protobuf/gRPC, SSE (response), streamed request,
 ///    or undecoded `Content-Encoding` -> [BodyEligibility.omit].
-/// 2. Host deny list -> [BodyEligibility.placeholder].
+/// 2. Host deny list, on `finalUrl` (after redirects) then `url` ->
+///    [BodyEligibility.placeholder].
 /// 3. Valid uncompressed `Content-Length > 1,000,000` -> [BodyEligibility.placeholder].
 /// 4. Otherwise -> [BodyEligibility.capture].
 BodyEligibility evaluateBodyEligibility({
   required Uri url,
   required String method,
   required bool isResponse,
+  Uri? finalUrl,
   int? statusCode,
   bool hasBody = true,
   bool isStreamedRequest = false,
@@ -514,7 +537,8 @@ BodyEligibility evaluateBodyEligibility({
   }
 
   // Step 2: host deny list.
-  final denyMarker = hostDenyListMarker(url);
+  final denyMarker = (finalUrl == null ? null : hostDenyListMarker(finalUrl)) ??
+      hostDenyListMarker(url);
   if (denyMarker != null) {
     return BodyEligibility.placeholder(denyMarker);
   }
@@ -610,6 +634,9 @@ bool containsDisallowedControlChars(String text) {
 
 /// Validates and size-caps a direct text body string (used for direct
 /// `Posthog.captureNetworkRequest` calls or pre-encoded request bodies).
+///
+/// Takes no `Content-Encoding`: a string is already decoded, even when the
+/// headers still name the encoding it had on the wire.
 ({String? value, bool isPlaceholder}) cleanDirectTextBody({
   required String? body,
   required Uri url,
@@ -617,7 +644,6 @@ bool containsDisallowedControlChars(String text) {
   required bool isResponse,
   int? statusCode,
   String? contentType,
-  String? contentEncoding,
 }) {
   if (body == null || body.isEmpty) {
     return (value: null, isPlaceholder: false);
@@ -629,7 +655,6 @@ bool containsDisallowedControlChars(String text) {
     statusCode: statusCode,
     hasBody: true,
     contentType: contentType,
-    contentEncoding: contentEncoding,
   );
   switch (eligibility.kind) {
     case BodyEligibilityKind.omit:
@@ -688,7 +713,7 @@ int utf8ByteLength(String text, {int? limit}) {
 String scrubBodyContent(String body, {required bool isRequest}) {
   final direction = isRequest ? 'Request' : 'Response';
 
-  if (_containsPaymentCard(body) || _containsUsSsn(body)) {
+  if (_containsCardOrSsnAtAnyEncoding(body)) {
     return '[SessionRecording] $direction body redacted';
   }
 
@@ -699,6 +724,77 @@ String scrubBodyContent(String body, {required bool isRequest}) {
 
   return body;
 }
+
+/// Nested forms, redirect URLs and JSON strings are encoded more than once. The
+/// cap bounds the work on inputs like `%252525...`.
+const int _maxDecodePasses = 3;
+
+/// Form, percent and JSON escapes hide separators, so scan each decoded text
+/// too. Form escapes are also decoded on their own, because a decoded JSON
+/// escape can put a letter against a number that was delimited before.
+bool _containsCardOrSsnAtAnyEncoding(String body) {
+  if (_containsCardOrSsn(body)) return true;
+  // Without a backslash at any level, the JSON passes repeat the form passes.
+  var sawBackslash = body.contains(r'\');
+  final foundInForm = _containsCardOrSsnWhenDecoded(body, (text) {
+    final decoded = _decodeFormEscapes(text);
+    sawBackslash = sawBackslash || decoded.contains(r'\');
+    return decoded;
+  });
+  return foundInForm ||
+      sawBackslash &&
+          _containsCardOrSsnWhenDecoded(body, _decodeJsonAndFormEscapes);
+}
+
+bool _containsCardOrSsnWhenDecoded(
+  String body,
+  String Function(String) decode,
+) {
+  var text = body;
+  for (var pass = 0; pass < _maxDecodePasses; pass++) {
+    if (!(text.contains('+') || text.contains('%') || text.contains(r'\'))) {
+      return false;
+    }
+    final decoded = decode(text);
+    if (decoded == text) return false;
+    if (_containsCardOrSsn(decoded)) return true;
+    text = decoded;
+  }
+  return false;
+}
+
+bool _containsCardOrSsn(String text) =>
+    _containsPaymentCard(text) || _containsUsSsn(text);
+
+final RegExp _percentEscape = RegExp('%([0-9A-Fa-f]{2})');
+
+// Unlike Uri.decodeQueryComponent, never throws: a malformed escape is kept as
+// written. Non-ASCII bytes need no UTF-8 decoding, as they only act as
+// boundaries for the scans.
+String _decodeFormEscapes(String text) =>
+    text.replaceAll('+', ' ').replaceAllMapped(
+          _percentEscape,
+          (match) => String.fromCharCode(int.parse(match[1]!, radix: 16)),
+        );
+
+// Matching `\\` as a pair keeps the `n` of `\\n` from reading as a newline.
+final RegExp _jsonEscape = RegExp(r'\\(?:u([0-9A-Fa-f]{4})|([nrtbf/"\\]))');
+
+const Map<String, String> _jsonControlEscapes = {
+  'n': '\n',
+  'r': '\r',
+  't': '\t',
+  'b': '\b',
+  'f': '\f',
+};
+
+String _decodeJsonAndFormEscapes(String text) =>
+    _decodeFormEscapes(text.replaceAllMapped(_jsonEscape, (match) {
+      final hex = match[1];
+      if (hex != null) return String.fromCharCode(int.parse(hex, radix: 16));
+      final escaped = match[2]!;
+      return _jsonControlEscapes[escaped] ?? escaped;
+    }));
 
 /// Zero-allocation linear ASCII case-insensitive keyword scan preserving the
 /// exact precedence order of [_scrubberKeywords].

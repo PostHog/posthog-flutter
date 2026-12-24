@@ -3,8 +3,8 @@ import 'dart:typed_data';
 
 import 'network_payload_cleaner.dart';
 
-/// Accumulates up to [maxBytes] of raw body bytes without ever retaining more
-/// than [maxBytes] in memory.
+/// Accumulates up to [maxBytes] of raw body bytes in one growing buffer, so
+/// retained memory follows the bytes captured and not the number of chunks.
 ///
 /// As soon as the running total passes [maxBytes], the buffer is cleared
 /// immediately and [overflowed] becomes `true`.
@@ -17,8 +17,8 @@ class BoundedByteCollector {
   final int maxBytes;
   final bool sniffUndecodedGzip;
 
-  final List<Uint8List> _chunks = <Uint8List>[];
-  int _bufferedBytes = 0;
+  // Copying builder: callers may reuse their chunk buffer after [add].
+  final BytesBuilder _buffer = BytesBuilder();
   int _totalBytes = 0;
   int _sniffCount = 0;
   int _firstByte = -1;
@@ -30,7 +30,7 @@ class BoundedByteCollector {
   int get totalBytes => _totalBytes;
 
   /// Currently retained bytes in memory (always `<= maxBytes`).
-  int get bufferedBytes => _bufferedBytes;
+  int get bufferedBytes => _buffer.length;
 
   /// Whether the stream exceeded [maxBytes].
   bool get overflowed => _overflowed;
@@ -43,16 +43,6 @@ class BoundedByteCollector {
 
   void add(List<int> chunk) {
     if (chunk.isEmpty) return;
-    _appendBytes(chunk, copy: true);
-  }
-
-  /// Appends freshly allocated bytes owned by the caller without copying again.
-  void addOwnedBytes(Uint8List bytes) {
-    if (bytes.isEmpty) return;
-    _appendBytes(bytes, copy: false);
-  }
-
-  void _appendBytes(List<int> chunk, {required bool copy}) {
     _totalBytes += chunk.length;
     if (_overflowed || _discarded || _failed) return;
 
@@ -71,57 +61,44 @@ class BoundedByteCollector {
       }
     }
 
-    if (_bufferedBytes + chunk.length > maxBytes) {
+    if (_buffer.length + chunk.length > maxBytes) {
       markOverflowed();
       return;
     }
 
-    _chunks.add(copy ? Uint8List.fromList(chunk) : chunk as Uint8List);
-    _bufferedBytes += chunk.length;
+    _buffer.add(chunk);
   }
 
   void markOverflowed() {
-    _chunks.clear();
-    _bufferedBytes = 0;
+    _buffer.clear();
     _overflowed = true;
   }
 
   /// Immediately drops any retained bytes and stops future copying.
   void discard() {
-    _chunks.clear();
-    _bufferedBytes = 0;
+    _buffer.clear();
     _discarded = true;
   }
 
   /// Marks an internal copy error, drops retained bytes, and stops copying.
   void markFailed() {
-    _chunks.clear();
-    _bufferedBytes = 0;
+    _buffer.clear();
     _failed = true;
   }
 
-  /// Concatenates retained chunks into a single [Uint8List] and releases the
-  /// internal chunk list.
+  /// Returns the retained bytes as an exactly sized [Uint8List] and releases
+  /// the internal buffer.
   Uint8List takeBytes() {
-    if (_overflowed || _discarded || _failed || _bufferedBytes == 0) {
-      _chunks.clear();
-      _bufferedBytes = 0;
+    if (_overflowed || _discarded || _failed) {
+      _buffer.clear();
       return Uint8List(0);
     }
-    if (_chunks.length == 1) {
-      final single = _chunks.removeLast();
-      _bufferedBytes = 0;
-      return single;
-    }
-    final result = Uint8List(_bufferedBytes);
-    var offset = 0;
-    for (final chunk in _chunks) {
-      result.setRange(offset, offset + chunk.length, chunk);
-      offset += chunk.length;
-    }
-    _chunks.clear();
-    _bufferedBytes = 0;
-    return result;
+    final bytes = _buffer.takeBytes();
+    // The builder returns a view of a larger buffer; copy so that the spare
+    // capacity is not retained while the body waits in the queue.
+    return bytes.lengthInBytes == bytes.buffer.lengthInBytes
+        ? bytes
+        : Uint8List.fromList(bytes);
   }
 
   /// Builds a [CapturedBodyPayload] from the collected bytes at normal EOF.
@@ -129,8 +106,7 @@ class BoundedByteCollector {
   /// Returns `null` when discarded, failed, or empty.
   CapturedBodyPayload? toPayload({String? charset}) {
     if (_discarded || _failed) {
-      _chunks.clear();
-      _bufferedBytes = 0;
+      _buffer.clear();
       return null;
     }
     if (_overflowed) {
@@ -145,13 +121,15 @@ class BoundedByteCollector {
 /// Tees a single-subscription `Stream<List<int>>` passively into [collector]
 /// without reading ahead, delaying chunks, or swallowing transport errors.
 ///
-/// Calls [onDone] at most once with `completed: true` on normal EOF, or
-/// `completed: false` on stream error or early cancel.
+/// Calls [onDone] at most once: with `completed: true` on EOF, or once exactly
+/// [expectedBytes] (the declared length of what [source] delivers) arrived;
+/// with `completed: false` on an earlier stream error or cancel.
 Stream<List<int>> teeNetworkByteStream(
   Stream<List<int>> source, {
   required BoundedByteCollector collector,
   required bool Function() isCopyAllowed,
   required void Function(bool completed) onDone,
+  int? expectedBytes,
   void Function(List<int> chunk)? copyHook,
 }) {
   return _teeStream<List<int>>(
@@ -159,6 +137,7 @@ Stream<List<int>> teeNetworkByteStream(
     collector: collector,
     isCopyAllowed: isCopyAllowed,
     onDone: onDone,
+    expectedBytes: expectedBytes,
     copyHook: copyHook,
   );
 }
@@ -185,10 +164,12 @@ Stream<T> _teeStream<T extends List<int>>(
   required BoundedByteCollector collector,
   required bool Function() isCopyAllowed,
   required void Function(bool completed) onDone,
+  int? expectedBytes,
   void Function(List<int> chunk)? copyHook,
 }) {
   StreamSubscription<T>? subscription;
   var finished = false;
+  var deliveredBytes = 0;
 
   void finish(bool completed) {
     if (finished) return;
@@ -208,7 +189,7 @@ Stream<T> _teeStream<T extends List<int>>(
       subscription = source.listen(
         (chunk) {
           // Copy errors must never reach the app or affect chunk delivery.
-          if (!collector.discarded && !collector.failed) {
+          if (!finished && !collector.discarded && !collector.failed) {
             try {
               if (!isCopyAllowed()) {
                 collector.discard();
@@ -221,6 +202,11 @@ Stream<T> _teeStream<T extends List<int>>(
             } catch (_) {
               collector.markFailed();
             }
+          }
+          deliveredBytes += chunk.length;
+          // Before the add: the app can cancel inside it, as Stream.first does.
+          if (deliveredBytes > 0 && deliveredBytes == expectedBytes) {
+            finish(true);
           }
           controller.add(chunk);
         },

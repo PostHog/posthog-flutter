@@ -79,6 +79,10 @@ class PosthogFlutterPlugin :
     // / when the Flutter Engine is detached from the Activity
     private lateinit var channel: MethodChannel
 
+    // Flutter buffers one message per channel until Dart installs a handler, so
+    // on `channel` a replay state push would evict a waiting flags load.
+    private lateinit var replayStateChannel: MethodChannel
+
     private lateinit var applicationContext: Context
     private var activity: Activity? = null
     private var activityBinding: ActivityPluginBinding? = null
@@ -269,6 +273,7 @@ class PosthogFlutterPlugin :
             snapshotSendExecutor = Executors.newSingleThreadExecutor()
         }
         channel = MethodChannel(flutterPluginBinding.binaryMessenger, "posthog_flutter")
+        replayStateChannel = MethodChannel(flutterPluginBinding.binaryMessenger, "posthog_flutter/replay_state")
 
         this.applicationContext = flutterPluginBinding.applicationContext
         // Before initPlugin, so this also catches the first load of a native auto-init.
@@ -576,10 +581,8 @@ class PosthogFlutterPlugin :
         )
 
     private fun pushReplayNetworkState(mirrorState: PostHogReplayNetworkMirrorState) {
-        invokeFlutterMethod(
-            "onSessionReplayStateChanged",
-            replayNetworkStateToFlutterMap(mirrorState),
-        )
+        val arguments = replayNetworkStateToFlutterMap(mirrorState)
+        runOnMainThread { replayStateChannel.invokeMethod("onSessionReplayStateChanged", arguments) }
     }
 
     // peekSessionId(), not getSessionId(): the expiring accessor would rotate the

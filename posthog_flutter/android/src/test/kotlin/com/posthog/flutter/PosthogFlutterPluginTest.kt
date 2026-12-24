@@ -398,7 +398,7 @@ internal class PosthogFlutterPluginTest {
 
             PostHog.stopSessionReplay()
 
-            val stateCalls = capturedMethodCalls(messenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            val stateCalls = replayStateCalls(messenger)
             assertTrue(stateCalls.size >= 2)
             val latest = stateCalls.last().first.arguments as Map<*, *>
             assertEquals(false, latest["isActive"])
@@ -414,8 +414,34 @@ internal class PosthogFlutterPluginTest {
             val countBeforeDetach = stateCalls.size
             plugin.onDetachedFromEngine(binding)
             PostHog.startSessionReplay()
-            val countAfterDetach = capturedMethodCalls(messenger).count { it.first.method == "onSessionReplayStateChanged" }
+            val countAfterDetach = replayStateCalls(messenger).size
             assertEquals(countBeforeDetach, countAfterDetach)
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onSessionReplayStateChanged_afterFlagsLoad_staysOffTheFlagsChannel() {
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        val flagsSent = CountDownLatch(1)
+        val binding = attach(plugin, messenger)
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            // Runs after the plugin's own subscription, which was added on attach.
+            PostHog.onFeatureFlags { flagsSent.countDown() }
+            PostHog.reloadFeatureFlags()
+            assertTrue(flagsSent.await(5, TimeUnit.SECONDS))
+            val countBeforeStop = replayStateCalls(messenger).size
+
+            PostHog.stopSessionReplay()
+
+            assertEquals(countBeforeStop + 1, replayStateCalls(messenger).size)
+            assertEquals(true, (replayStateCalls(messenger).last().first.arguments as Map<*, *>)["explicitlyStopped"])
+            assertEquals(listOf("onFeatureFlagsCallback"), capturedMethodCalls(messenger).map { it.first.method }.distinct())
         } finally {
             plugin.onDetachedFromEngine(binding)
             PostHog.close()
@@ -446,7 +472,7 @@ internal class PosthogFlutterPluginTest {
             secondaryBinding = attach(secondary, secondaryMessenger)
             assertEquals(listOf(true), listenerRegistrations)
             val secondaryInitialCalls =
-                capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(secondaryMessenger)
             assertEquals(1, secondaryInitialCalls.size)
             val secondaryInitial = secondaryInitialCalls.single().first.arguments as Map<*, *>
             assertEquals(true, secondaryInitial["isActive"])
@@ -457,8 +483,8 @@ internal class PosthogFlutterPluginTest {
             assertEquals(activeState.replayActivationGeneration, secondaryInitial["replayActivationGeneration"])
 
             PostHog.stopSessionReplay()
-            val primaryAfterStop = capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
-            val secondaryAfterStop = capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            val primaryAfterStop = replayStateCalls(primaryMessenger)
+            val secondaryAfterStop = replayStateCalls(secondaryMessenger)
             assertEquals(false, (primaryAfterStop.last().first.arguments as Map<*, *>)["isActive"])
             assertEquals(true, (primaryAfterStop.last().first.arguments as Map<*, *>)["explicitlyStopped"])
             assertEquals(false, (secondaryAfterStop.last().first.arguments as Map<*, *>)["isActive"])
@@ -468,13 +494,13 @@ internal class PosthogFlutterPluginTest {
             secondary.onDetachedFromEngine(secondaryBinding)
             assertEquals(listOf(true), listenerRegistrations)
             val secondaryCountAfterDetach =
-                capturedMethodCalls(secondaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(secondaryMessenger).size
             val primaryCountBeforeRestart =
-                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(primaryMessenger).size
 
             PostHog.startSessionReplay()
-            val primaryAfterRestart = capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
-            val secondaryAfterRestart = capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            val primaryAfterRestart = replayStateCalls(primaryMessenger)
+            val secondaryAfterRestart = replayStateCalls(secondaryMessenger)
             assertTrue(primaryAfterRestart.size > primaryCountBeforeRestart)
             assertEquals(true, (primaryAfterRestart.last().first.arguments as Map<*, *>)["isActive"])
             assertEquals(false, (primaryAfterRestart.last().first.arguments as Map<*, *>)["explicitlyStopped"])
@@ -484,15 +510,15 @@ internal class PosthogFlutterPluginTest {
             primary.onDetachedFromEngine(primaryBinding)
             assertEquals(listOf(true, false), listenerRegistrations)
             val primaryCountAfterFinalDetach =
-                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(primaryMessenger).size
             PostHog.stopSessionReplay()
             assertEquals(
                 primaryCountAfterFinalDetach,
-                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" },
+                replayStateCalls(primaryMessenger).size,
             )
             assertEquals(
                 secondaryCountAfterDetach,
-                capturedMethodCalls(secondaryMessenger).count { it.first.method == "onSessionReplayStateChanged" },
+                replayStateCalls(secondaryMessenger).size,
             )
         } finally {
             secondaryBinding?.let { secondary.onDetachedFromEngine(it) }
@@ -515,7 +541,7 @@ internal class PosthogFlutterPluginTest {
 
             binding = attach(plugin, messenger)
 
-            val stateCalls = capturedMethodCalls(messenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            val stateCalls = replayStateCalls(messenger)
             assertTrue(stateCalls.isNotEmpty())
             val pushed = stateCalls.last().first.arguments as Map<*, *>
             assertEquals(true, pushed["isActive"])
@@ -556,14 +582,14 @@ internal class PosthogFlutterPluginTest {
         val binding = attach(plugin, messenger)
         try {
             val preSetupCalls =
-                capturedMethodCalls(messenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(messenger)
             assertEquals(0, preSetupCalls.size)
 
             val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
             assertTrue(handler.isActive())
 
             val postSetupCalls =
-                capturedMethodCalls(messenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(messenger)
             assertTrue(postSetupCalls.isNotEmpty())
             val latest = postSetupCalls.last().first.arguments as Map<*, *>
             assertEquals(true, latest["isActive"])
@@ -587,25 +613,23 @@ internal class PosthogFlutterPluginTest {
         try {
             assertEquals(
                 0,
-                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" },
+                replayStateCalls(primaryMessenger).size,
             )
             assertEquals(
                 0,
-                capturedMethodCalls(secondaryMessenger).count { it.first.method == "onSessionReplayStateChanged" },
+                replayStateCalls(secondaryMessenger).size,
             )
 
             val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
             assertTrue(handler.isActive())
 
             val primaryLatest =
-                capturedMethodCalls(primaryMessenger)
-                    .filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(primaryMessenger)
                     .last()
                     .first
                     .arguments as Map<*, *>
             val secondaryLatest =
-                capturedMethodCalls(secondaryMessenger)
-                    .filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(secondaryMessenger)
                     .last()
                     .first
                     .arguments as Map<*, *>
@@ -635,7 +659,7 @@ internal class PosthogFlutterPluginTest {
 
             primaryBinding = attach(primary, primaryMessenger)
             val primaryAfterAttach =
-                capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(primaryMessenger)
             assertEquals(1, primaryAfterAttach.size)
             val primaryInitial = primaryAfterAttach.single().first.arguments as Map<*, *>
             assertEquals(true, primaryInitial["isActive"])
@@ -644,11 +668,11 @@ internal class PosthogFlutterPluginTest {
 
             secondaryBinding = attach(secondary, secondaryMessenger)
             val secondaryAfterAttach =
-                capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(secondaryMessenger)
             assertEquals(1, secondaryAfterAttach.size)
             assertEquals(
                 1,
-                capturedMethodCalls(primaryMessenger).count { it.first.method == "onSessionReplayStateChanged" },
+                replayStateCalls(primaryMessenger).size,
             )
             val secondaryInitial = secondaryAfterAttach.single().first.arguments as Map<*, *>
             assertEquals(true, secondaryInitial["isActive"])
@@ -656,9 +680,9 @@ internal class PosthogFlutterPluginTest {
 
             primary.onMethodCall(MethodCall("disable", null), Mockito.mock(MethodChannel.Result::class.java))
             val primaryAfterDisable =
-                capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(primaryMessenger)
             val secondaryAfterDisable =
-                capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(secondaryMessenger)
             assertTrue(primaryAfterDisable.size > 1)
             assertTrue(secondaryAfterDisable.size > 1)
             assertEquals(true, (primaryAfterDisable.last().first.arguments as Map<*, *>)["optedOut"])
@@ -670,9 +694,9 @@ internal class PosthogFlutterPluginTest {
             val secondaryCountBeforeEnable = secondaryAfterDisable.size
             primary.onMethodCall(MethodCall("enable", null), Mockito.mock(MethodChannel.Result::class.java))
             val primaryAfterEnable =
-                capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(primaryMessenger)
             val secondaryAfterEnable =
-                capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(secondaryMessenger)
             assertTrue(primaryAfterEnable.size > primaryCountBeforeEnable)
             assertTrue(secondaryAfterEnable.size > secondaryCountBeforeEnable)
             assertEquals(false, (primaryAfterEnable.last().first.arguments as Map<*, *>)["optedOut"])
@@ -684,9 +708,9 @@ internal class PosthogFlutterPluginTest {
             val secondaryCountBeforeClose = secondaryAfterEnable.size
             primary.onMethodCall(MethodCall("close", null), Mockito.mock(MethodChannel.Result::class.java))
             val primaryAfterClose =
-                capturedMethodCalls(primaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(primaryMessenger)
             val secondaryAfterClose =
-                capturedMethodCalls(secondaryMessenger).filter { it.first.method == "onSessionReplayStateChanged" }
+                replayStateCalls(secondaryMessenger)
             assertTrue(primaryAfterClose.size > primaryCountBeforeClose)
             assertTrue(secondaryAfterClose.size > secondaryCountBeforeClose)
             assertEquals(true, (primaryAfterClose.last().first.arguments as Map<*, *>)["optedOut"])
@@ -709,13 +733,13 @@ internal class PosthogFlutterPluginTest {
             val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
             assertTrue(handler.isActive())
             val mirror = PostHog.getReplayNetworkMirrorState()
-            val countBeforeSetup = capturedMethodCalls(messenger).count { it.first.method == "onSessionReplayStateChanged" }
+            val countBeforeSetup = replayStateCalls(messenger).size
 
             val result = Mockito.mock(MethodChannel.Result::class.java)
             plugin.onMethodCall(MethodCall("setup", mapOf("projectToken" to "test-token")), result)
 
             Mockito.verify(result).success(null)
-            val stateCalls = capturedMethodCalls(messenger).filter { it.first.method == "onSessionReplayStateChanged" }
+            val stateCalls = replayStateCalls(messenger)
             assertEquals(countBeforeSetup + 1, stateCalls.size)
             val pushed = stateCalls.last().first.arguments as Map<*, *>
             assertEquals(true, pushed["isActive"])
@@ -1933,11 +1957,18 @@ internal class PosthogFlutterPluginTest {
         return assertNotNull(plugin.lastBuiltConfig?.pushIdentityProvider)
     }
 
-    private fun capturedMethodCalls(messenger: BinaryMessenger): List<Pair<MethodCall, BinaryMessenger.BinaryReply?>> =
+    private fun replayStateCalls(messenger: BinaryMessenger): List<Pair<MethodCall, BinaryMessenger.BinaryReply?>> =
+        capturedMethodCalls(messenger, "posthog_flutter/replay_state")
+            .filter { it.first.method == "onSessionReplayStateChanged" }
+
+    private fun capturedMethodCalls(
+        messenger: BinaryMessenger,
+        channel: String = "posthog_flutter",
+    ): List<Pair<MethodCall, BinaryMessenger.BinaryReply?>> =
         Mockito
             .mockingDetails(messenger)
             .invocations
-            .filter { it.method.name == "send" }
+            .filter { it.method.name == "send" && it.arguments[0] == channel }
             .map { invocation ->
                 val buffer = (invocation.arguments[1] as ByteBuffer).duplicate().also { it.rewind() }
                 val reply = invocation.arguments.getOrNull(2) as? BinaryMessenger.BinaryReply

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -84,6 +86,54 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
 }
 
 Never _failInnerSend() => throw http.ClientException('unreachable');
+
+class _UnsizedRequest extends http.BaseRequest {
+  _UnsizedRequest() : super('GET', Uri.parse('https://example.com'));
+
+  @override
+  int? get contentLength => throw StateError('contentLength');
+}
+
+class _ThrowingGetterResponse extends http.StreamedResponse {
+  _ThrowingGetterResponse() : super(const Stream.empty(), 200);
+
+  // Set after construction, which reads both getters.
+  String? throwing;
+
+  @override
+  int get statusCode =>
+      throwing == 'statusCode' ? throw StateError('statusCode') : 200;
+
+  @override
+  int? get contentLength =>
+      throwing == 'contentLength' ? throw StateError('contentLength') : null;
+}
+
+// Throws from [url] when it is null.
+class _UrlResponse extends http.StreamedResponse
+    implements http.BaseResponseWithUrl {
+  _UrlResponse(this._url)
+      : super(
+          Stream.value(utf8.encode('{"ok":true}')),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+
+  final Uri? _url;
+
+  @override
+  Uri get url => _url ?? (throw StateError('url'));
+}
+
+class _RespondingClient extends http.BaseClient {
+  _RespondingClient(this.response);
+
+  final http.StreamedResponse response;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      response;
+}
 
 class _ClosingClient extends http.BaseClient {
   bool closed = false;
@@ -290,6 +340,55 @@ void main() {
         await client.send(request);
 
         expect(platform.calls.single.transferSize, 12);
+      });
+    }
+
+    // MockClient would copy the response, so it can't carry overridden getters.
+    PostHogHttpClient returning(http.StreamedResponse response) =>
+        PostHogHttpClient(inner: _RespondingClient(response));
+
+    test('a request whose contentLength throws is still sent and recorded',
+        () async {
+      final client = returning(
+        http.StreamedResponse(const Stream.empty(), 200, contentLength: 30),
+      );
+
+      final response = await client.send(_UnsizedRequest());
+
+      expect(response.statusCode, 200);
+      expect(platform.calls.single.transferSize, 30);
+    });
+
+    test('a request whose contentLength throws keeps the transport error',
+        () async {
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming((_, __) => _failInnerSend()),
+      );
+
+      await expectLater(
+        client.send(_UnsizedRequest()),
+        throwsA(isA<http.ClientException>()),
+      );
+
+      expect(platform.calls.single.transferSize, isNull);
+    });
+
+    for (final (getter, status, size) in [
+      ('contentLength', 200, 12),
+      ('statusCode', null, 12),
+    ]) {
+      test('a response whose $getter throws is still returned and recorded',
+          () async {
+        final response = _ThrowingGetterResponse();
+        final client = returning(response);
+        response.throwing = getter;
+
+        final request = http.Request('POST', Uri.parse('https://example.com'))
+          ..body = 'y' * 12;
+        expect(await client.send(request), same(response));
+
+        expect(platform.calls.single.statusCode, status);
+        expect(platform.calls.single.transferSize, size);
       });
     }
 
@@ -633,26 +732,180 @@ void main() {
       expect(platform.calls.single.transferSize, isNull);
     });
 
-    test('unread eligible response stream emits nothing', () async {
+    group('unread response', () {
+      late StreamController<List<int>> source;
+      late http.StreamedResponse response;
+
+      void sendRequest(FakeAsync async) {
+        source = StreamController<List<int>>();
+        final client = PostHogHttpClient(
+          inner: MockClient.streaming(
+            (_, __) async => http.StreamedResponse(
+              source.stream,
+              500,
+              contentLength: 4,
+              headers: {'content-type': 'text/plain'},
+            ),
+          ),
+        );
+        final request =
+            http.Request('POST', Uri.parse('https://example.com/unread'))
+              ..body = 'req-body';
+        unawaited(client.send(request).then((value) => response = value));
+        async.flushMicrotasks();
+      }
+
+      test('is never recorded', () async {
+        await enableReplayPayloads();
+        fakeAsync((async) {
+          sendRequest(async);
+          async.elapse(const Duration(hours: 1));
+
+          expect(platform.calls, isEmpty);
+          expect(async.pendingTimers, isEmpty);
+        });
+      });
+
+      test('read late is recorded once with its body at the end', () async {
+        await enableReplayPayloads();
+        fakeAsync((async) {
+          sendRequest(async);
+          async.elapse(const Duration(hours: 1));
+          String? body;
+          unawaited(response.stream.bytesToString().then((v) => body = v));
+          source.add(utf8.encode('la'));
+          async.elapse(Duration.zero);
+          expect(platform.calls, isEmpty);
+
+          source.add(utf8.encode('te'));
+          unawaited(source.close());
+          async.elapse(const Duration(hours: 1));
+
+          expect(body, 'late');
+          final call = platform.calls.single;
+          expect(call.statusCode, 500);
+          expect(call.requestBody, 'req-body');
+          expect(call.responseBody, 'late');
+          expect(call.transferSize, 12);
+        });
+      });
+
+      for (final (name, invalidate) in [
+        ('stopSessionRecording', () => Posthog().stopSessionRecording()),
+        ('optOut', () => Posthog().optOut()),
+        ('reset', () => Posthog().reset()),
+      ]) {
+        test('is dropped when read after $name()', () async {
+          await enableReplayPayloads();
+          fakeAsync((async) {
+            sendRequest(async);
+            invalidate().ignore();
+            async.elapse(Duration.zero);
+            String? body;
+            unawaited(response.stream.bytesToString().then((v) => body = v));
+            source.add(utf8.encode('late'));
+            unawaited(source.close());
+            async.elapse(Duration.zero);
+
+            expect(body, 'late');
+            expect(platform.calls, isEmpty);
+          });
+        });
+      }
+    });
+
+    test('a full Content-Length body is kept when the app cancels before done',
+        () async {
       await enableReplayPayloads();
-      final controller = StreamController<List<int>>();
+      final source = StreamController<List<int>>();
       final client = PostHogHttpClient(
         inner: MockClient.streaming(
           (_, __) async => http.StreamedResponse(
-            controller.stream,
+            source.stream,
             200,
-            headers: {'content-type': 'text/plain'},
+            contentLength: 11,
+            headers: {
+              'content-type': 'application/json',
+              'content-encoding': 'identity',
+            },
           ),
         ),
       );
 
-      await client.send(
-        http.Request('GET', Uri.parse('https://example.com/unread')),
+      final response = await client.send(
+        http.Request('POST', Uri.parse('https://example.com/first'))
+          ..body = 'req-body',
       );
+      source.add(utf8.encode('{"ok":true}'));
+      final first = await response.stream.first;
+      await source.close();
       await flushMacrotasks();
 
+      expect(utf8.decode(first), '{"ok":true}');
+      final call = platform.calls.single;
+      expect(call.responseBody, '{"ok":true}');
+      expect(call.transferSize, 19);
+    });
+
+    test('an encoded body does not end at its compressed Content-Length',
+        () async {
+      await enableReplayPayloads();
+      final source = StreamController<List<int>>();
+      final client = PostHogHttpClient(
+        inner: MockClient.streaming(
+          (_, __) async => http.StreamedResponse(
+            source.stream,
+            200,
+            contentLength: 2,
+            headers: {
+              'content-type': 'text/plain',
+              'content-encoding': 'gzip',
+            },
+          ),
+        ),
+      );
+
+      final response = await client.send(
+        http.Request('GET', Uri.parse('https://example.com/gz')),
+      );
+      final done = response.stream.drain<void>();
+      source.add(utf8.encode('ok'));
+      await flushMacrotasks();
       expect(platform.calls, isEmpty);
-      unawaited(controller.close());
+      source.add(utf8.encode(' more'));
+      await source.close();
+      await done;
+      await flushMacrotasks();
+
+      expect(platform.calls.single.responseBody, 'ok more');
+    });
+
+    group('response url', () {
+      for (final (url, expected) in [
+        ('https://api.segment.io/x', 'api.segment.io is in deny list'),
+        ('//api.segment.io/x', 'api.segment.io is in deny list'),
+        ('https://cdn.example.com/x', '{"ok":true}'),
+        ('/relative', '{"ok":true}'),
+        ('https://api.example.com/r', '{"ok":true}'),
+        (null, null),
+      ]) {
+        test('$url', () async {
+          await enableReplayPayloads();
+          final response = _UrlResponse(url == null ? null : Uri.parse(url));
+
+          final result =
+              await PostHogHttpClient(inner: _RespondingClient(response)).send(
+            http.Request('GET', Uri.parse('https://api.example.com/r')),
+          );
+          expect(await result.stream.bytesToString(), '{"ok":true}');
+          await flushMacrotasks();
+
+          final call = platform.calls.single;
+          expect(call.statusCode, 200);
+          expect(call.responseBody, expected);
+          expect(call.url, Uri.parse('https://api.example.com/r'));
+        });
+      }
     });
 
     test('enforces Steps 1-3 precedence and exact 1,000,000-byte boundary',

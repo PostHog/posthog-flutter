@@ -216,6 +216,59 @@ void main() {
       expect(state.replayActivationGeneration, 5);
     });
 
+    for (final flag in ['headers', 'bodies']) {
+      test('remote $flag off then on revokes an in-flight request payload', () {
+        final whileUnknown = state.snapshotAtStart();
+        activateMirror(state);
+        // The first push is not a disable.
+        expect(
+          state.snapshotAtStart().headersDisableGeneration,
+          whileUnknown.headersDisableGeneration,
+        );
+        final start = state.snapshotAtStart();
+        activateMirror(
+          state,
+          remoteHeaders: flag != 'headers',
+          remoteBodies: flag != 'bodies',
+        );
+        activateMirror(state);
+
+        final gates = state.evaluateGates(
+          start: start,
+          localTimingEnabled: true,
+          localHeadersEnabled: true,
+          localBodiesEnabled: true,
+        );
+        expect(gates.allowRecord, isTrue);
+        expect(gates.allowHeaders, flag != 'headers');
+        expect(gates.allowBodies, flag != 'bodies');
+        expect(
+          state.isBodyCopyStillAllowed(
+            start: start,
+            localTimingEnabled: true,
+            localBodiesEnabled: true,
+          ),
+          flag != 'bodies',
+        );
+      });
+    }
+
+    test('an ignored out-of-order push does not revoke payloads', () {
+      activateMirror(state, activationGen: 2, stopGen: 1, lifecycleGen: 2);
+      final start = state.snapshotAtStart();
+      activateMirror(state, lifecycleGen: 1, remoteBodies: false);
+      activateMirror(state, lifecycleGen: 2, remoteBodies: false);
+
+      expect(
+        state.isBodyCopyStillAllowed(
+          start: start,
+          localTimingEnabled: true,
+          localBodiesEnabled: true,
+        ),
+        isTrue,
+      );
+    });
+
     test('reset preserves remote flags and bumps dartLifecycleGeneration', () {
       activateMirror(
         state,
@@ -1007,6 +1060,201 @@ void main() {
       state.onOptOutSettled(opSeq: optOut1);
       state.onManagedStopSessionRecordingSettled(opSeq: stop1);
     });
+
+    test('manual start times stay allowed until the first real invalidation',
+        () {
+      var nowMs = 1000;
+      state.clockForTesting = () => nowMs;
+      bool allowed(int ms) => state
+          .isManualStartTimeAllowed(DateTime.fromMillisecondsSinceEpoch(ms));
+
+      state.onSetup(optOut: false);
+      nowMs = 2000;
+      state.applyNativeState(
+        isActive: false,
+        explicitlyStopped: false,
+        optedOut: false,
+        replayActivationGeneration: 0,
+        stopGeneration: 0,
+        lifecycleGeneration: 0,
+      );
+      expect(allowed(500), isTrue);
+
+      nowMs = 3000;
+      state.onManagedStopSessionRecording();
+      expect(allowed(500), isFalse);
+      expect(allowed(3000), isFalse);
+
+      nowMs = 4000;
+      state.onSetup(optOut: false);
+      expect(allowed(3999), isFalse);
+      expect(allowed(4000), isTrue);
+
+      nowMs = 5000;
+      state.onReset();
+      expect(allowed(5000), isFalse);
+
+      state.onClose();
+      expect(allowed(5000), isFalse);
+    });
+
+    test('reset() restarts the manual payload window once replay is confirmed',
+        () {
+      var nowMs = 1000;
+      state.clockForTesting = () => nowMs;
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+      final beforeReset = DateTime.fromMillisecondsSinceEpoch(nowMs);
+      expect(state.isManualHeaderCaptureAllowed(beforeReset), isTrue);
+
+      nowMs = 2000;
+      state.onResetSettled(opSeq: state.onReset());
+      activateMirror(state, activationGen: 1, stopGen: 0, lifecycleGen: 1);
+
+      expect(state.isManualHeaderCaptureAllowed(beforeReset), isFalse);
+      expect(state.isManualBodyCaptureAllowed(beforeReset), isFalse);
+      expect(state.isManualStartTimeAllowed(beforeReset), isFalse);
+      expect(
+        state.isManualHeaderCaptureAllowed(
+            DateTime.fromMillisecondsSinceEpoch(nowMs)),
+        isTrue,
+      );
+    });
+
+    group('a setup() after close() that native has not settled', () {
+      const inactive = PostHogNetworkReplayMirrorState.knownInactive;
+      const unknown = PostHogNetworkReplayMirrorState.unknown;
+      const active = PostHogNetworkReplayMirrorState.active;
+
+      Map<Object?, Object?> nativeState({
+        bool isActive = true,
+        bool explicitlyStopped = false,
+        bool optedOut = false,
+        int lifecycle = 3,
+      }) =>
+          {
+            'isActive': isActive,
+            'explicitlyStopped': explicitlyStopped,
+            'optedOut': optedOut,
+            'replayActivationGeneration': 1,
+            'stopGeneration': 1,
+            'lifecycleGeneration': lifecycle,
+            'remoteNetworkTiming': true,
+          };
+
+      int setupAfterClose() {
+        activateMirror(state);
+        state.onClose();
+        return state.onSetup(optOut: false, holdAfterClose: true);
+      }
+
+      test('holds pushes until its own settle', () {
+        final setup = setupAfterClose();
+        state.applyNativeStateMap(nativeState());
+        expect(state.mirrorState, unknown);
+        expect(state.needsSetupReconcile(setup), isTrue);
+
+        state.onSetupSettled(opSeq: setup, reconciledState: nativeState());
+        expect(state.mirrorState, active);
+        expect(state.needsSetupReconcile(setup), isFalse);
+      });
+
+      test('keeps the hold of a newer setup() when an older one settles', () {
+        final first = setupAfterClose();
+        final second = state.onSetup(optOut: false, holdAfterClose: true);
+
+        state.onSetupSettled(opSeq: first, reconciledState: nativeState());
+        state.applyNativeStateMap(nativeState());
+        expect(state.mirrorState, unknown);
+
+        state.onSetupSettled(
+          opSeq: second,
+          reconciledState: nativeState(lifecycle: 4),
+        );
+        expect(state.mirrorState, active);
+        expect(state.nativeLifecycleGeneration, 4);
+      });
+
+      for (final (name, call, settle, whilePending, settled, reconciled) in <(
+        String,
+        int? Function(),
+        void Function(int, Map<Object?, Object?>),
+        PostHogNetworkReplayMirrorState,
+        PostHogNetworkReplayMirrorState,
+        Map<Object?, Object?>,
+      )>[
+        (
+          'stopSessionRecording()',
+          () => state.onManagedStopSessionRecording(),
+          (seq, native) => state.onManagedStopSessionRecordingSettled(
+              opSeq: seq, reconciledState: native),
+          inactive,
+          inactive,
+          nativeState(isActive: false, explicitlyStopped: true),
+        ),
+        (
+          'startSessionRecording()',
+          () => state.onManagedStartSessionRecording(),
+          (seq, native) => state.onManagedStartSessionRecordingSettled(
+              opSeq: seq, reconciledState: native),
+          unknown,
+          active,
+          nativeState(),
+        ),
+        (
+          'optOut()',
+          () => state.onOptOut(),
+          (seq, native) =>
+              state.onOptOutSettled(opSeq: seq, reconciledState: native),
+          inactive,
+          inactive,
+          nativeState(isActive: false, optedOut: true, lifecycle: 4),
+        ),
+        (
+          'reset()',
+          () => state.onReset(),
+          (seq, native) =>
+              state.onResetSettled(opSeq: seq, reconciledState: native),
+          unknown,
+          active,
+          nativeState(lifecycle: 4),
+        ),
+      ]) {
+        test('leaves the state to a later $name', () {
+          final setup = setupAfterClose();
+          final later = call()!;
+
+          state.onSetupSettled(opSeq: setup, reconciledState: nativeState());
+          expect(state.mirrorState, whilePending);
+
+          settle(later, reconciled);
+          expect(state.mirrorState, settled);
+          expect(state.optedOut, reconciled['optedOut']);
+          expect(state.explicitlyStopped, reconciled['explicitlyStopped']);
+        });
+      }
+
+      test('stays closed after a later close()', () {
+        final setup = setupAfterClose();
+        state.onClose();
+        expect(state.needsSetupReconcile(setup), isFalse);
+
+        state.onSetupSettled(opSeq: setup, reconciledState: nativeState());
+        state.applyNativeStateMap(nativeState());
+        expect(state.mirrorState, unknown);
+      });
+
+      test('does not hold pushes without a settle call or a close()', () {
+        activateMirror(state);
+        state.onClose();
+        state.onSetup(optOut: false);
+        state.applyNativeStateMap(nativeState());
+        expect(state.mirrorState, active);
+
+        state.onSetup(optOut: false, holdAfterClose: true);
+        state.applyNativeStateMap(nativeState());
+        expect(state.mirrorState, active);
+      });
+    });
   });
 
   Future<void> drainQueue(PostHogNetworkCaptureQueue queue) async {
@@ -1530,7 +1778,7 @@ void main() {
       queue.enqueue(
         makeItem(
           url: 'https://example.com/during',
-          snapshot: snapshot,
+          snapshot: state.snapshotAtStart(),
           configProvider: () => duringConfig,
           requestBody: const CapturedBodyPayload.text('req-body'),
           responseBody: const CapturedBodyPayload.text('res-body'),

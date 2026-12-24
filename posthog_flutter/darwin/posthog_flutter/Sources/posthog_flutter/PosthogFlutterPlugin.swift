@@ -43,6 +43,11 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
 
     static var instance: PosthogFlutterPlugin?
     var channel: FlutterMethodChannel?
+    #if os(iOS)
+        // Flutter buffers one message per channel until Dart installs a handler, so
+        // on `channel` a replay state push would evict a waiting flags load.
+        private var replayStateChannel: FlutterMethodChannel?
+    #endif
 
     // Events built for the Dart beforeSend callbacks, keyed by uuid, until Dart
     // sends or drops them. Main-thread confined, like the channel callbacks.
@@ -149,6 +154,12 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         #endif
         let instance = PosthogFlutterPlugin()
         instance.channel = methodChannel
+        #if os(iOS)
+            instance.replayStateChannel = FlutterMethodChannel(
+                name: "posthog_flutter/replay_state",
+                binaryMessenger: registrar.messenger()
+            )
+        #endif
         PosthogFlutterPlugin.instance = instance
         // Setup already ran (an early `initPlugin()` or another engine) and settled the prewarm;
         // prewarming again would hold taps for a user who is opted out or disabled push-open capture.
@@ -202,7 +213,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             PostHogSDK.shared.sessionReplayNetworkCaptureState()
         }
 
-        var wrapperNetworkRecordCapturer: (([String: Any], Date, PostHogWrapperNetworkStartMirrorState, Int?, Int?, Int?) -> Bool)?
+        var wrapperNetworkRecordCapturer: (([String: Any], Date, PostHogWrapperNetworkStartMirrorState, Int?, Int?, Int?, UInt64?, UInt64?) -> Bool)?
 
         private func replayNetworkStateMap(_ captureState: PostHogSessionReplayNetworkCaptureState) -> [String: Any] {
             [
@@ -214,12 +225,17 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
                 "replayActivationGeneration": captureState.replayActivationGeneration,
                 "stopGeneration": captureState.stopGeneration,
                 "lifecycleGeneration": captureState.lifecycleGeneration,
+                "headersDisableGeneration": captureState.headersDisableGeneration,
+                "bodyDisableGeneration": captureState.bodyDisableGeneration,
                 "optedOut": captureState.optedOut,
             ]
         }
 
         private func pushReplayNetworkState(_ captureState: PostHogSessionReplayNetworkCaptureState) {
-            invokeFlutterMethod("onSessionReplayStateChanged", arguments: replayNetworkStateMap(captureState))
+            let arguments = replayNetworkStateMap(captureState)
+            DispatchQueue.main.async { [weak self] in
+                self?.replayStateChannel?.invokeMethod("onSessionReplayStateChanged", arguments: arguments)
+            }
         }
     #endif
 
@@ -1440,6 +1456,8 @@ extension PosthogFlutterPlugin {
             let replayActivationGeneration = (args["replayActivationGeneration"] as? NSNumber)?.intValue
             let stopGeneration = (args["stopGeneration"] as? NSNumber)?.intValue
             let lifecycleGeneration = (args["lifecycleGeneration"] as? NSNumber)?.intValue
+            let headersDisableGeneration = (args["headersDisableGeneration"] as? NSNumber)?.uint64Value
+            let bodyDisableGeneration = (args["bodyDisableGeneration"] as? NSNumber)?.uint64Value
 
             dispatchQueue.async {
                 var request: [String: Any] = [
@@ -1477,7 +1495,9 @@ extension PosthogFlutterPlugin {
                         startMirrorState,
                         replayActivationGeneration,
                         stopGeneration,
-                        lifecycleGeneration
+                        lifecycleGeneration,
+                        headersDisableGeneration,
+                        bodyDisableGeneration
                     )
                     return
                 }
@@ -1499,7 +1519,9 @@ extension PosthogFlutterPlugin {
                     startMirrorState: startMirrorState,
                     startReplayActivationGeneration: replayActivationGeneration,
                     startStopGeneration: stopGeneration,
-                    startLifecycleGeneration: lifecycleGeneration
+                    startLifecycleGeneration: lifecycleGeneration,
+                    startHeadersDisableGeneration: headersDisableGeneration,
+                    startBodyDisableGeneration: bodyDisableGeneration
                 )
             }
 

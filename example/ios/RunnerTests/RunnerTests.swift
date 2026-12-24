@@ -316,7 +316,7 @@ class RunnerTests: XCTestCase {
         for testCase in cases {
             var recorded: RecordedCall?
             let plugin = PosthogFlutterPlugin()
-            plugin.wrapperNetworkRecordCapturer = { request, timestamp, mirrorState, actGen, stopGen, lifecycleGen in
+            plugin.wrapperNetworkRecordCapturer = { request, timestamp, mirrorState, actGen, stopGen, lifecycleGen, _, _ in
                 recorded = RecordedCall(
                     request: request,
                     timestamp: timestamp,
@@ -354,6 +354,47 @@ class RunnerTests: XCTestCase {
             XCTAssertEqual(call.request["requestHeaders"] as? [String: String], ["x-test": "1"])
             XCTAssertEqual(call.request["responseBody"] as? String, "ok")
         }
+    }
+
+    func testPayloadDisableGenerationsTravelFromStateMapToWrapperCapturer() throws {
+        let plugin = PosthogFlutterPlugin()
+        plugin.sessionReplayNetworkCaptureStateProvider = {
+            PostHogSessionReplayNetworkCaptureState(
+                replayActive: true,
+                explicitlyStopped: false,
+                replayActivationGeneration: 1,
+                stopGeneration: 0,
+                lifecycleGeneration: 0,
+                remoteNetworkTimingEnabled: true,
+                remoteRecordHeaders: true,
+                remoteRecordBody: true,
+                headersDisableGeneration: 6,
+                bodyDisableGeneration: 9
+            )
+        }
+        var recorded: [(headers: UInt64?, body: UInt64?)] = []
+        plugin.wrapperNetworkRecordCapturer = { _, _, _, _, _, _, headersGen, bodyGen in
+            recorded.append((headers: headersGen, body: bodyGen))
+            return true
+        }
+
+        let state = sessionReplayState(plugin)
+        var arguments = networkArguments()
+        arguments["startMirrorState"] = "active"
+        arguments["headersDisableGeneration"] = try XCTUnwrap(state["headersDisableGeneration"])
+        arguments["bodyDisableGeneration"] = try XCTUnwrap(state["bodyDisableGeneration"])
+        let encoded = FlutterStandardMethodCodec.sharedInstance().encode(
+            FlutterMethodCall(methodName: "sendNetworkEvent", arguments: arguments)
+        )
+        plugin.handle(FlutterStandardMethodCodec.sharedInstance().decodeMethodCall(encoded)) { _ in }
+        plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: networkArguments())) { _ in }
+        plugin.drainDispatchQueueForTesting()
+
+        XCTAssertEqual(recorded.count, 2)
+        XCTAssertEqual(recorded.first?.headers, 6)
+        XCTAssertEqual(recorded.first?.body, 9)
+        XCTAssertNil(recorded.last?.headers)
+        XCTAssertNil(recorded.last?.body)
     }
 
     func testGetSessionReplayStateIncludesNetworkCaptureStateAndOptedOut() {
@@ -445,8 +486,8 @@ class RunnerTests: XCTestCase {
 
         let beforeDetach = expectation(description: "replay state pushed before detach")
         beforeDetach.assertForOverFulfill = false
-        messenger.onMethodCall = { call in
-            if call.method == "onSessionReplayStateChanged",
+        messenger.onMethodCall = { channel, call in
+            if channel == "posthog_flutter/replay_state", call.method == "onSessionReplayStateChanged",
                (call.arguments as? [String: Any])?["explicitlyStopped"] as? Bool == true
             {
                 beforeDetach.fulfill()
@@ -454,7 +495,7 @@ class RunnerTests: XCTestCase {
         }
         PostHogSDK.shared.stopSessionRecording()
         wait(for: [beforeDetach], timeout: 5)
-        let countBeforeDetach = messenger.recordedCalls.filter { $0.method == "onSessionReplayStateChanged" }.count
+        let countBeforeDetach = messenger.replayStateCalls.count
         XCTAssertGreaterThan(countBeforeDetach, 0)
 
         plugin.detachFromEngine(for: registrar)
@@ -467,8 +508,49 @@ class RunnerTests: XCTestCase {
         }
         wait(for: [drained], timeout: 5)
 
-        let countAfterDetach = messenger.recordedCalls.filter { $0.method == "onSessionReplayStateChanged" }.count
+        let countAfterDetach = messenger.replayStateCalls.count
         XCTAssertEqual(countAfterDetach, countBeforeDetach)
+    }
+
+    func testReplayStatePushAfterFlagsLoadStaysOffTheFlagsChannel() throws {
+        let previousInstance = PosthogFlutterPlugin.instance
+        let config = PostHogConfig(projectToken: "replay-state-channel-test", host: "http://127.0.0.1:1")
+        config.preloadFeatureFlags = false
+        config.captureApplicationLifecycleEvents = false
+        config.sessionReplay = true
+        config.bootstrap = PostHogBootstrapConfig(featureFlags: ["early-flag": true], featureFlagPayloads: nil)
+        config.setBeforeSend { _ in nil }
+        PostHogSDK.shared.close()
+        PostHogSDK.shared.setup(config)
+        defer {
+            PostHogSDK.shared.close()
+            PosthogFlutterPlugin.instance = previousInstance
+        }
+
+        let engine = FlutterEngine(name: "posthog-replay-state-channel-test")
+        let baseRegistrar = try XCTUnwrap(engine.registrar(forPlugin: "PosthogFlutterPlugin"))
+        let messenger = SpyBinaryMessenger()
+        let flagsSent = expectation(description: "flags load sent")
+        flagsSent.assertForOverFulfill = false
+        let stopSent = expectation(description: "stopped replay state sent")
+        stopSent.assertForOverFulfill = false
+        messenger.onMethodCall = { _, call in
+            if call.method == "onFeatureFlagsCallback" {
+                flagsSent.fulfill()
+            } else if (call.arguments as? [String: Any])?["explicitlyStopped"] as? Bool == true {
+                stopSent.fulfill()
+            }
+        }
+        let registrar = SpyPluginRegistrar(baseRegistrar: baseRegistrar, messenger: messenger)
+        PosthogFlutterPlugin.register(with: registrar)
+        defer { PosthogFlutterPlugin.instance?.detachFromEngine(for: registrar) }
+        wait(for: [flagsSent], timeout: 5)
+
+        PostHogSDK.shared.stopSessionRecording()
+        wait(for: [stopSent], timeout: 5)
+
+        XCTAssertEqual(messenger.replayStateCalls.last.flatMap { ($0.arguments as? [String: Any])?["explicitlyStopped"] as? Bool }, true)
+        XCTAssertEqual(Set(messenger.calls(on: "posthog_flutter").map(\.method)), ["onFeatureFlagsCallback"])
     }
 
     private final class SpyPluginRegistrar: NSObject, FlutterPluginRegistrar {
@@ -741,15 +823,23 @@ class RunnerTests: XCTestCase {
     }
 
     private final class SpyBinaryMessenger: NSObject, FlutterBinaryMessenger {
-        var recordedCalls: [FlutterMethodCall] = []
-        var onMethodCall: ((FlutterMethodCall) -> Void)?
+        private var recordedCalls: [(channel: String, call: FlutterMethodCall)] = []
+        var onMethodCall: ((String, FlutterMethodCall) -> Void)?
 
-        func send(onChannel _: String, message: Data?) {
-            record(message)
+        var replayStateCalls: [FlutterMethodCall] {
+            calls(on: "posthog_flutter/replay_state").filter { $0.method == "onSessionReplayStateChanged" }
         }
 
-        func send(onChannel _: String, message: Data?, binaryReply _: FlutterBinaryReply?) {
-            record(message)
+        func calls(on channel: String) -> [FlutterMethodCall] {
+            recordedCalls.filter { $0.channel == channel }.map(\.call)
+        }
+
+        func send(onChannel channel: String, message: Data?) {
+            record(message, on: channel)
+        }
+
+        func send(onChannel channel: String, message: Data?, binaryReply _: FlutterBinaryReply?) {
+            record(message, on: channel)
         }
 
         func setMessageHandlerOnChannel(_: String, binaryMessageHandler _: FlutterBinaryMessageHandler?) -> FlutterBinaryMessengerConnection {
@@ -758,13 +848,13 @@ class RunnerTests: XCTestCase {
 
         func cleanUpConnection(_: FlutterBinaryMessengerConnection) {}
 
-        private func record(_ message: Data?) {
+        private func record(_ message: Data?, on channel: String) {
             guard let message else {
                 return
             }
             let call = FlutterStandardMethodCodec.sharedInstance().decodeMethodCall(message)
-            recordedCalls.append(call)
-            onMethodCall?(call)
+            recordedCalls.append((channel: channel, call: call))
+            onMethodCall?(channel, call)
         }
     }
 

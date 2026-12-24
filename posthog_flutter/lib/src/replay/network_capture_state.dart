@@ -34,6 +34,10 @@ class NetworkCaptureStartSnapshot {
     required this.remoteNetworkTiming,
     required this.remoteNetworkHeaders,
     required this.remoteNetworkBodies,
+    required this.headersDisableGeneration,
+    required this.bodiesDisableGeneration,
+    required this.nativeHeadersDisableGeneration,
+    required this.nativeBodyDisableGeneration,
   });
 
   final PostHogNetworkReplayMirrorState mirrorState;
@@ -47,6 +51,12 @@ class NetworkCaptureStartSnapshot {
   final bool remoteNetworkTiming;
   final bool remoteNetworkHeaders;
   final bool remoteNetworkBodies;
+  final int headersDisableGeneration;
+  final int bodiesDisableGeneration;
+
+  /// Native's own disable counters. Null on Android, which has none.
+  final int? nativeHeadersDisableGeneration;
+  final int? nativeBodyDisableGeneration;
 
   /// Wire string sent to native `sendNetworkEvent` for synchronous re-check.
   String get mirrorStateWireValue => switch (mirrorState) {
@@ -74,6 +84,47 @@ class NetworkGateEvaluation {
   final bool allowBodies;
 }
 
+/// Remembers off periods of one effective remote payload setting (headers or
+/// bodies), which the current flag alone cannot show once it is on again.
+class _RemotePayloadSwitch {
+  bool _enabled = false;
+  int? _enabledAtMs;
+  int disableGeneration = 0;
+  int? nativeDisableGeneration;
+
+  void update({
+    required bool enabled,
+    required int? nativeDisableGeneration,
+    required int nowMs,
+  }) {
+    final knownGeneration = this.nativeDisableGeneration;
+    // Native can coalesce off and on into one push that only its counter shows.
+    final wasDisabled = (_enabled && !enabled) ||
+        (nativeDisableGeneration != null &&
+            knownGeneration != null &&
+            nativeDisableGeneration != knownGeneration);
+    if (wasDisabled) disableGeneration++;
+    if (enabled && (!_enabled || wasDisabled)) _enabledAtMs = nowMs;
+    _enabled = enabled;
+    this.nativeDisableGeneration = nativeDisableGeneration ?? knownGeneration;
+  }
+
+  bool enabledSince(DateTime time) {
+    final enabledAt = _enabledAtMs;
+    return _enabled &&
+        enabledAt != null &&
+        time.millisecondsSinceEpoch >= enabledAt;
+  }
+
+  /// Forgets the project's settings on setup() and close(). Not a disable: the
+  /// lifecycle generation already drops requests in flight.
+  void clear() {
+    _enabled = false;
+    _enabledAtMs = null;
+    nativeDisableGeneration = null;
+  }
+}
+
 /// Synchronous local mirror of native session replay & remote network capture
 /// gates, updated by native state pushes and managed lifecycle calls so HTTP
 /// hooks never await a `MethodChannel` call on the request/response path.
@@ -95,10 +146,14 @@ class PostHogNetworkCaptureState {
   bool _remoteNetworkTiming = false;
   bool _remoteNetworkHeaders = false;
   bool _remoteNetworkBodies = false;
+  _RemotePayloadSwitch _headersSwitch = _RemotePayloadSwitch();
+  _RemotePayloadSwitch _bodiesSwitch = _RemotePayloadSwitch();
 
   /// In-flight bridge holds preventing stale pre-lifecycle native pushes from
-  /// clobbering local `stopSessionRecording()`, `optOut()`, `reset()`, or
-  /// `close()` state before native settles and reconciles.
+  /// clobbering local `setup()`, `stopSessionRecording()`, `optOut()`,
+  /// `reset()`, or `close()` state before native settles and reconciles.
+  int? _pendingSetupOpSeq;
+  bool _nativeStateSeen = false;
   final Set<int> _pendingStopOpSeqs = <int>{};
   bool _pendingStopFromUnknown = false;
   int? _pendingNativeStopFloor;
@@ -106,7 +161,14 @@ class PostHogNetworkCaptureState {
   final Set<int> _pendingResetOpSeqs = <int>{};
   int _lifecycleOpSeq = 0;
   bool _closedHold = false;
-  int? _lastInvalidatedAtMs;
+
+  /// Manual requests that started before this are dropped. Null until the first
+  /// invalidation, so cold-start timing is recorded.
+  int? _manualCutoffMs;
+
+  /// Whether an invalidation is still waiting for an activation or setup().
+  /// Kept apart from the timestamps because the wall clock can go backwards.
+  bool _awaitingActivation = false;
   int? _lastActivatedAtMs;
   int Function() _nowMs = _defaultNowMs;
 
@@ -143,7 +205,44 @@ class PostHogNetworkCaptureState {
       remoteNetworkTiming: _remoteNetworkTiming,
       remoteNetworkHeaders: _remoteNetworkHeaders,
       remoteNetworkBodies: _remoteNetworkBodies,
+      headersDisableGeneration: _headersSwitch.disableGeneration,
+      bodiesDisableGeneration: _bodiesSwitch.disableGeneration,
+      nativeHeadersDisableGeneration:
+          isUnknown ? null : _headersSwitch.nativeDisableGeneration,
+      nativeBodyDisableGeneration:
+          isUnknown ? null : _bodiesSwitch.nativeDisableGeneration,
     );
+  }
+
+  void _applyRemoteFlags({
+    required bool? timing,
+    required bool? headers,
+    required bool? bodies,
+    required int? headersDisableGeneration,
+    required int? bodyDisableGeneration,
+  }) {
+    _remoteNetworkTiming = timing ?? _remoteNetworkTiming;
+    _remoteNetworkHeaders = headers ?? _remoteNetworkHeaders;
+    _remoteNetworkBodies = bodies ?? _remoteNetworkBodies;
+    final now = _nowMs();
+    _headersSwitch.update(
+      enabled: _remoteNetworkTiming && _remoteNetworkHeaders,
+      nativeDisableGeneration: headersDisableGeneration,
+      nowMs: now,
+    );
+    _bodiesSwitch.update(
+      enabled: _remoteNetworkTiming && _remoteNetworkBodies,
+      nativeDisableGeneration: bodyDisableGeneration,
+      nowMs: now,
+    );
+  }
+
+  void _clearRemoteFlags() {
+    _remoteNetworkTiming = false;
+    _remoteNetworkHeaders = false;
+    _remoteNetworkBodies = false;
+    _headersSwitch.clear();
+    _bodiesSwitch.clear();
   }
 
   void applyNativeState({
@@ -156,16 +255,38 @@ class PostHogNetworkCaptureState {
     bool? remoteNetworkTiming,
     bool? remoteNetworkHeaders,
     bool? remoteNetworkBodies,
+    int? headersDisableGeneration,
+    int? bodyDisableGeneration,
     bool fromReconcile = false,
   }) {
+    _nativeStateSeen = true;
     // Never let any push (including settlement reconciliation) bypass close().
     if (_closedHold) {
       return;
     }
     if (!fromReconcile) {
+      // The push of the earlier close() can still arrive.
+      if (_pendingSetupOpSeq != null) {
+        return;
+      }
       // Ignore stale pushes while an explicit opt-out, reset, or
       // stop-from-unknown call is still in flight across the bridge.
-      if (_pendingOptOutOpSeqs.isNotEmpty || _pendingResetOpSeqs.isNotEmpty) {
+      if (_pendingOptOutOpSeqs.isNotEmpty) {
+        return;
+      }
+      if (_pendingResetOpSeqs.isNotEmpty) {
+        // Remote settings survive reset(), and requests can start while it is
+        // in flight, so an off period in a held push must still count.
+        if (lifecycleGeneration == null ||
+            lifecycleGeneration >= _nativeLifecycleGeneration) {
+          _applyRemoteFlags(
+            timing: remoteNetworkTiming,
+            headers: remoteNetworkHeaders,
+            bodies: remoteNetworkBodies,
+            headersDisableGeneration: headersDisableGeneration,
+            bodyDisableGeneration: bodyDisableGeneration,
+          );
+        }
         return;
       }
       if (_pendingStopOpSeqs.isNotEmpty) {
@@ -239,15 +360,13 @@ class PostHogNetworkCaptureState {
       }
     }
 
-    if (remoteNetworkTiming != null) {
-      _remoteNetworkTiming = remoteNetworkTiming;
-    }
-    if (remoteNetworkHeaders != null) {
-      _remoteNetworkHeaders = remoteNetworkHeaders;
-    }
-    if (remoteNetworkBodies != null) {
-      _remoteNetworkBodies = remoteNetworkBodies;
-    }
+    _applyRemoteFlags(
+      timing: remoteNetworkTiming,
+      headers: remoteNetworkHeaders,
+      bodies: remoteNetworkBodies,
+      headersDisableGeneration: headersDisableGeneration,
+      bodyDisableGeneration: bodyDisableGeneration,
+    );
     if (optedOut != null) {
       if (optedOut && !_optedOut) {
         _dartLifecycleGeneration++;
@@ -262,18 +381,35 @@ class PostHogNetworkCaptureState {
         ? PostHogNetworkReplayMirrorState.active
         : PostHogNetworkReplayMirrorState.knownInactive;
 
-    final now = _nowMs();
-    if (!isActive || _optedOut || _explicitlyStopped) {
-      _lastInvalidatedAtMs = now;
-    } else if (_lastInvalidatedAtMs != null &&
-        (prevMirrorState != PostHogNetworkReplayMirrorState.active ||
-            _replayActivationGeneration != prevActivationGen ||
-            _stopGeneration != prevStopGen ||
+    final wasActive = prevMirrorState == PostHogNetworkReplayMirrorState.active;
+    // Native can coalesce a stop, or a short activation and its stop, into one
+    // push that only its counters show. From unknown there is nothing to
+    // compare them with.
+    final interrupted = prevMirrorState !=
+            PostHogNetworkReplayMirrorState.unknown &&
+        (_stopGeneration != prevStopGen ||
             _nativeLifecycleGeneration != prevNativeLifecycleGen ||
-            _lastActivatedAtMs == null ||
-            _lastActivatedAtMs! < _lastInvalidatedAtMs!)) {
-      _lastActivatedAtMs = now;
+            (wasActive && _replayActivationGeneration != prevActivationGen));
+    final stopped = _optedOut || _explicitlyStopped;
+    if (!isActive || stopped) {
+      // Inactive alone is not a stop: replay may not have started yet.
+      if (wasActive || stopped || interrupted) _invalidateManualStarts();
+      return;
     }
+    if (!wasActive || interrupted || _awaitingActivation) {
+      _lastActivatedAtMs = _nowMs();
+    }
+    if (interrupted || _awaitingActivation) _allowManualStartsFromNow();
+  }
+
+  void _invalidateManualStarts() {
+    _manualCutoffMs = _nowMs();
+    _awaitingActivation = true;
+  }
+
+  void _allowManualStartsFromNow() {
+    _manualCutoffMs = _nowMs();
+    _awaitingActivation = false;
   }
 
   /// Decodes a native replay state map (from `getSessionReplayState` or
@@ -291,6 +427,8 @@ class PostHogNetworkCaptureState {
     final remoteNetworkTiming = state['remoteNetworkTiming'];
     final remoteNetworkHeaders = state['remoteNetworkHeaders'];
     final remoteNetworkBodies = state['remoteNetworkBodies'];
+    final headersDisableGeneration = state['headersDisableGeneration'];
+    final bodyDisableGeneration = state['bodyDisableGeneration'];
 
     applyNativeState(
       isActive: isActive,
@@ -308,12 +446,21 @@ class PostHogNetworkCaptureState {
           remoteNetworkHeaders is bool ? remoteNetworkHeaders : null,
       remoteNetworkBodies:
           remoteNetworkBodies is bool ? remoteNetworkBodies : null,
+      headersDisableGeneration: headersDisableGeneration is num
+          ? headersDisableGeneration.toInt()
+          : null,
+      bodyDisableGeneration:
+          bodyDisableGeneration is num ? bodyDisableGeneration.toInt() : null,
       fromReconcile: fromReconcile,
     );
   }
 
   /// Called synchronously when `Posthog.setup(config)` starts.
-  int onSetup({required bool optOut}) {
+  ///
+  /// With [holdAfterClose], a setup() that follows close() ignores native
+  /// pushes until [onSetupSettled].
+  int onSetup({required bool optOut, bool holdAfterClose = false}) {
+    final afterClose = _closedHold || _pendingSetupOpSeq != null;
     _dartLifecycleGeneration++;
     _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
@@ -324,12 +471,34 @@ class PostHogNetworkCaptureState {
     _mirrorState = PostHogNetworkReplayMirrorState.unknown;
     _explicitlyStopped = false;
     _optedOut = optOut;
-    _remoteNetworkTiming = false;
-    _remoteNetworkHeaders = false;
-    _remoteNetworkBodies = false;
-    _lastInvalidatedAtMs = optOut ? _nowMs() : null;
+    _clearRemoteFlags();
+    if (optOut) {
+      _invalidateManualStarts();
+    } else if (_manualCutoffMs != null) {
+      // A new cold start, but close() + setup() must not let an old request
+      // into the new recording.
+      _allowManualStartsFromNow();
+    }
     _lastActivatedAtMs = null;
-    return ++_lifecycleOpSeq;
+    final opSeq = ++_lifecycleOpSeq;
+    _pendingSetupOpSeq = holdAfterClose && afterClose ? opSeq : null;
+    return opSeq;
+  }
+
+  /// Whether [onSetupSettled] needs the current native state, because pushes
+  /// may have been ignored. False while native has never sent any.
+  bool needsSetupReconcile(int opSeq) =>
+      _nativeStateSeen && _pendingSetupOpSeq == opSeq;
+
+  /// Called once the native `setup` MethodChannel call settles.
+  void onSetupSettled({
+    required int opSeq,
+    Map<Object?, Object?>? reconciledState,
+  }) {
+    if (_pendingSetupOpSeq == opSeq) _pendingSetupOpSeq = null;
+    if (reconciledState != null && opSeq == _lifecycleOpSeq && !_closedHold) {
+      applyNativeStateMap(reconciledState, fromReconcile: true);
+    }
   }
 
   /// Called synchronously when `Posthog.stopSessionRecording()` is invoked
@@ -352,7 +521,7 @@ class PostHogNetworkCaptureState {
     }
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
     _explicitlyStopped = true;
-    _lastInvalidatedAtMs = _nowMs();
+    _invalidateManualStarts();
     return opSeq;
   }
 
@@ -405,7 +574,7 @@ class PostHogNetworkCaptureState {
     final opSeq = ++_lifecycleOpSeq;
     _pendingOptOutOpSeqs.add(opSeq);
     _mirrorState = PostHogNetworkReplayMirrorState.knownInactive;
-    _lastInvalidatedAtMs = _nowMs();
+    _invalidateManualStarts();
     return opSeq;
   }
 
@@ -451,7 +620,7 @@ class PostHogNetworkCaptureState {
     _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
-    _lastInvalidatedAtMs = _nowMs();
+    _invalidateManualStarts();
     return opSeq;
   }
 
@@ -473,6 +642,7 @@ class PostHogNetworkCaptureState {
   int onClose() {
     _dartLifecycleGeneration++;
     _closedHold = true;
+    _pendingSetupOpSeq = null;
     _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
@@ -481,28 +651,37 @@ class PostHogNetworkCaptureState {
     _mirrorState = PostHogNetworkReplayMirrorState.unknown;
     _explicitlyStopped = false;
     _optedOut = false;
-    _remoteNetworkTiming = false;
-    _remoteNetworkHeaders = false;
-    _remoteNetworkBodies = false;
-    _lastInvalidatedAtMs = _nowMs();
+    _clearRemoteFlags();
+    _invalidateManualStarts();
     _lastActivatedAtMs = null;
     return ++_lifecycleOpSeq;
   }
 
-  /// Returns whether a manual `captureNetworkRequest(startTime: ...)` call
-  /// could have started while session replay was continuously active.
+  /// Returns whether a manual `captureNetworkRequest(startTime: ...)` call may
+  /// be recorded, at least as timing.
   ///
-  /// Drops requests whose [startTime] precedes the most recent invalidation
-  /// (`optOut`, `stopSessionRecording`, `reset`, `close`, or inactive replay)
-  /// or subsequent reactivation.
+  /// Drops requests that started before replay became active again, or before
+  /// the next `setup`, after an invalidation: `optOut`, `stopSessionRecording`,
+  /// `reset`, `close`, or a native stop. Replay that has not started yet is not
+  /// an invalidation, so cold-start timing is recorded.
   bool isManualStartTimeAllowed(DateTime startTime) {
-    final invalidatedAt = _lastInvalidatedAtMs;
-    if (invalidatedAt == null) return true;
+    final cutoff = _manualCutoffMs;
+    return cutoff == null ||
+        (!_awaitingActivation && startTime.millisecondsSinceEpoch >= cutoff);
+  }
+
+  /// Whether replay and remote header capture have both been on since
+  /// [startTime]. A manual call has no start snapshot to compare with.
+  bool isManualHeaderCaptureAllowed(DateTime startTime) =>
+      _isReplayActiveSince(startTime) && _headersSwitch.enabledSince(startTime);
+
+  /// Body counterpart of [isManualHeaderCaptureAllowed].
+  bool isManualBodyCaptureAllowed(DateTime startTime) =>
+      _isReplayActiveSince(startTime) && _bodiesSwitch.enabledSince(startTime);
+
+  bool _isReplayActiveSince(DateTime time) {
     final activatedAt = _lastActivatedAtMs;
-    if (activatedAt == null || activatedAt < invalidatedAt) {
-      return false;
-    }
-    return startTime.millisecondsSinceEpoch >= activatedAt;
+    return activatedAt != null && time.millisecondsSinceEpoch >= activatedAt;
   }
 
   /// Evaluates whether a request started with [start] is still allowed to copy
@@ -531,7 +710,9 @@ class PostHogNetworkCaptureState {
         _nativeLifecycleGeneration != start.nativeLifecycleGeneration) {
       return false;
     }
-    return _remoteNetworkTiming && _remoteNetworkBodies;
+    return _remoteNetworkTiming &&
+        _remoteNetworkBodies &&
+        _bodiesSwitch.disableGeneration == start.bodiesDisableGeneration;
   }
 
   /// Re-checks runtime and lifecycle gates before or after
@@ -605,8 +786,13 @@ class PostHogNetworkCaptureState {
           return const NetworkGateEvaluation.drop();
         }
         return NetworkGateEvaluation.allow(
-          allowHeaders: localHeadersEnabled && _remoteNetworkHeaders,
-          allowBodies: localBodiesEnabled && _remoteNetworkBodies,
+          allowHeaders: localHeadersEnabled &&
+              _remoteNetworkHeaders &&
+              _headersSwitch.disableGeneration ==
+                  start.headersDisableGeneration,
+          allowBodies: localBodiesEnabled &&
+              _remoteNetworkBodies &&
+              _bodiesSwitch.disableGeneration == start.bodiesDisableGeneration,
         );
     }
   }
@@ -625,6 +811,10 @@ class PostHogNetworkCaptureState {
     _remoteNetworkTiming = false;
     _remoteNetworkHeaders = false;
     _remoteNetworkBodies = false;
+    _headersSwitch = _RemotePayloadSwitch();
+    _bodiesSwitch = _RemotePayloadSwitch();
+    _pendingSetupOpSeq = null;
+    _nativeStateSeen = false;
     _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
@@ -632,7 +822,8 @@ class PostHogNetworkCaptureState {
     _pendingResetOpSeqs.clear();
     _lifecycleOpSeq = 0;
     _closedHold = false;
-    _lastInvalidatedAtMs = null;
+    _manualCutoffMs = null;
+    _awaitingActivation = false;
     _lastActivatedAtMs = null;
     _nowMs = _defaultNowMs;
   }

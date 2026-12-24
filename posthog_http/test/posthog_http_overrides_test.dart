@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -83,6 +85,58 @@ class _FakePlatform extends PosthogFlutterPlatformInterface {
       responseBody: responseBody,
     ));
   }
+}
+
+class _Counter {
+  _Counter({this.error});
+
+  final Error? error;
+  int calls = 0;
+
+  @override
+  String toString() {
+    calls++;
+    final error = this.error;
+    if (error != null) throw error;
+    return '$calls;';
+  }
+}
+
+class _ThrowingGetterResponse implements HttpClientResponse {
+  _ThrowingGetterResponse(this.getter);
+
+  final String getter;
+
+  @override
+  int get statusCode => getter == 'statusCode' ? throw StateError(getter) : 200;
+
+  @override
+  int get contentLength =>
+      getter == 'contentLength' ? throw StateError(getter) : 30;
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _SizedRequest implements HttpClientRequest {
+  _SizedRequest(this.response);
+
+  final HttpClientResponse response;
+
+  @override
+  Uri get uri => Uri.parse('http://fake/sized');
+
+  @override
+  String get method => 'POST';
+
+  @override
+  int get contentLength => 12;
+
+  @override
+  Future<HttpClientResponse> close() => Future.value(response);
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _PreviousOverrides extends HttpOverrides {
@@ -980,6 +1034,30 @@ void main() {
       });
     }
 
+    for (final (getter, status, size) in [
+      ('contentLength', 200, 12),
+      ('statusCode', null, 12),
+    ]) {
+      test('a response whose $getter throws is still returned and recorded',
+          () async {
+        final response = _ThrowingGetterResponse(getter);
+        final fake = _SizedRequest(response);
+
+        await withHook(
+          () async {
+            final request = await HttpClient().postUrl(fake.uri);
+            expect(await request.close(), same(response));
+          },
+          previous: _ClientOverrides(
+            _FakeClient((_) => Future<HttpClientRequest>.value(fake)),
+          ),
+        );
+
+        expect(platform.calls.single.statusCode, status);
+        expect(platform.calls.single.transferSize, size);
+      });
+    }
+
     test('is null when both content lengths are unknown', () async {
       respondWith('x' * 30, knownLength: false);
 
@@ -1341,6 +1419,112 @@ void main() {
       expect(platform.calls[2].requestBody, isNull);
     });
 
+    group('a stateful object is stringified once per write', () {
+      final writers =
+          <String, (void Function(HttpClientRequest, Object), String)>{
+        'write': (
+          (r, o) => r
+            ..write(o)
+            ..write(o),
+          '1;2;'
+        ),
+        'writeln': (
+          (r, o) => r
+            ..writeln(o)
+            ..writeln(o),
+          '1;\n2;\n'
+        ),
+        'writeAll': ((r, o) => r.writeAll([o, null, o], ','), '1;,null,2;'),
+      };
+      for (final type in ['text/plain', 'image/png']) {
+        for (final MapEntry(key: name, value: (writeTo, sent))
+            in writers.entries) {
+          test('$name, $type', () async {
+            await enableReplayPayloads();
+            String? received;
+            handler = (request) async {
+              received = await utf8.decoder.bind(request).join();
+              await request.response.close();
+            };
+
+            await withHook(() async {
+              await send((c) async {
+                final request = await c.postUrl(url('/once'));
+                request.headers.set('content-type', type);
+                writeTo(request, _Counter());
+                return request;
+              });
+            });
+            await flushMacrotasks();
+
+            expect(received, sent);
+            expect(
+              platform.calls.single.requestBody,
+              type == 'text/plain' ? sent : isNot(contains('1;')),
+            );
+          });
+        }
+      }
+
+      test('writeAll iterates a lazy iterable once', () async {
+        await enableReplayPayloads();
+        String? received;
+        handler = (request) async {
+          received = await utf8.decoder.bind(request).join();
+          await request.response.close();
+        };
+        var iterations = 0;
+        Iterable<Object?> items() sync* {
+          iterations++;
+          yield _Counter();
+        }
+
+        await withHook(() async {
+          await send((c) async {
+            final request = await c.postUrl(url('/lazy'));
+            request.headers.set('content-type', 'text/plain');
+            request.writeAll(items());
+            return request;
+          });
+        });
+        await flushMacrotasks();
+
+        expect(iterations, 1);
+        expect(received, '1;');
+        expect(platform.calls.single.requestBody, '1;');
+      });
+
+      // Unlike dart:io, the separator before the throwing item is not sent.
+      test('a throwing toString() reaches the app once per write', () async {
+        await enableReplayPayloads();
+        String? received;
+        handler = (request) async {
+          received = await utf8.decoder.bind(request).join();
+          await request.response.close();
+        };
+        final throwing = _Counter(error: StateError('toString'));
+
+        await withHook(() async {
+          await send((c) async {
+            final request = await c.postUrl(url('/throws'));
+            request.headers.set('content-type', 'text/plain');
+            expect(
+              () => request.writeAll(['a', throwing, 'b'], ','),
+              throwsStateError,
+            );
+            expect(() => request.write(throwing), throwsStateError);
+            expect(() => request.writeln(throwing), throwsStateError);
+            return request;
+          });
+        });
+        await flushMacrotasks();
+
+        expect(throwing.calls, 3);
+        expect(received, 'a');
+        expect(platform.calls.single.requestBody, 'a');
+      });
+    });
+
     test('holds chunked response body until EOF', () async {
       await enableReplayPayloads();
       final releaseSecond = Completer<void>();
@@ -1386,12 +1570,17 @@ void main() {
     test('early cancel drops partial response body and omits transferSize',
         () async {
       await enableReplayPayloads();
-      final bodyText = 'x' * 500;
+      final releaseServer = Completer<void>();
       handler = (request) async {
+        request.response.bufferOutput = false;
         request.response.headers.set('content-type', 'text/plain');
-        request.response.contentLength = bodyText.length;
-        request.response.write(bodyText);
-        await request.response.close();
+        request.response.contentLength = 500;
+        request.response.write('x' * 100);
+        await request.response.flush();
+        await releaseServer.future;
+        try {
+          await request.response.close();
+        } catch (_) {}
       };
 
       await withHook(() async {
@@ -1404,6 +1593,7 @@ void main() {
         });
         await first.future;
         await sub.cancel();
+        releaseServer.complete();
         await flushMacrotasks();
         client.close(force: true);
       });
@@ -1451,22 +1641,219 @@ void main() {
       expect(platform.calls.single.transferSize, isNull);
     });
 
-    test('unread eligible response stream emits nothing', () async {
-      await enableReplayPayloads();
-      handler = (request) async {
-        request.response.headers.set('content-type', 'text/plain');
-        request.response.write('ignored');
-        await request.response.close();
-      };
+    group('unread response', () {
+      late _ControlledRequest request;
+      late HttpClientResponse response;
 
-      await withHook(() async {
-        final client = HttpClient();
-        final request = await client.getUrl(url('/unread'));
-        await request.close();
-        await flushMacrotasks();
-        expect(platform.calls, isEmpty);
-        client.close(force: true);
+      void sendRequest(FakeAsync async) {
+        request = _ControlledRequest(url('/unread'));
+        unawaited(
+          withHook(
+            () async {
+              final opened = await HttpClient().postUrl(request.uri);
+              opened.headers.set('content-type', 'text/plain');
+              opened.write('req-body');
+              response = await opened.close();
+            },
+            previous: _ClientOverrides(
+              _FakeClient((_) => Future<HttpClientRequest>.value(request)),
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+      }
+
+      test('is never recorded', () async {
+        await enableReplayPayloads();
+        fakeAsync((async) {
+          sendRequest(async);
+          async.elapse(const Duration(hours: 1));
+
+          expect(platform.calls, isEmpty);
+          expect(async.pendingTimers, isEmpty);
+        });
       });
+
+      test('read late is recorded once with its body at the end', () async {
+        await enableReplayPayloads();
+        fakeAsync((async) {
+          sendRequest(async);
+          async.elapse(const Duration(hours: 1));
+          String? body;
+          unawaited(readBody(response).then((v) => body = v));
+          request.source.add(utf8.encode('o'));
+          async.elapse(Duration.zero);
+          expect(platform.calls, isEmpty);
+
+          request.source.add(utf8.encode('k'));
+          unawaited(request.source.close());
+          async.elapse(const Duration(hours: 1));
+
+          expect(body, 'ok');
+          final call = platform.calls.single;
+          expect(call.statusCode, 200);
+          expect(call.requestBody, 'req-body');
+          expect(call.responseBody, 'ok');
+          expect(call.transferSize, 2);
+        });
+      });
+
+      test('is dropped when read after recording stops', () async {
+        await enableReplayPayloads();
+        fakeAsync((async) {
+          sendRequest(async);
+          unawaited(Posthog().stopSessionRecording());
+          async.elapse(Duration.zero);
+          String? body;
+          unawaited(readBody(response).then((v) => body = v));
+          request.source.add(utf8.encode('ok'));
+          unawaited(request.source.close());
+          async.elapse(Duration.zero);
+
+          expect(body, 'ok');
+          expect(platform.calls, isEmpty);
+        });
+      });
+
+      for (final (name, handOver) in [
+        ('detachSocket', (HttpClientResponse r) => r.detachSocket()),
+        ('redirect', (HttpClientResponse r) => r.redirect()),
+      ]) {
+        test('$name() records it at once', () async {
+          await enableReplayPayloads();
+          fakeAsync((async) {
+            final clock = Stopwatch()..start();
+            sendRequest(async);
+            final untilHeaders = clock.elapsed;
+            // The session clock is real, so only real time tells the headers
+            // and the hand-over apart.
+            while (clock.elapsed <= untilHeaders * 2) {}
+            unawaited(handOver(response));
+            async.elapse(Duration.zero);
+
+            final call = platform.calls.single;
+            expect(call.responseBody, isNull);
+            expect(call.transferSize, isNull);
+            expect(call.duration, greaterThan(untilHeaders));
+          });
+        });
+      }
+
+      test('done and close() with separate futures keep the body being read',
+          () async {
+        await enableReplayPayloads();
+        fakeAsync((async) {
+          request = _ControlledRequest(url('/separate-futures'));
+          late HttpClientRequest opened;
+          unawaited(
+            withHook(
+              () async {
+                opened = await HttpClient().postUrl(request.uri);
+                response = await opened.close();
+                await opened.done;
+              },
+              previous: _ClientOverrides(
+                _FakeClient((_) => Future<HttpClientRequest>.value(request)),
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          unawaited(readBody(response));
+          opened.abort();
+          async.elapse(Duration.zero);
+          expect(platform.calls, isEmpty);
+
+          request.source.add(utf8.encode('ok'));
+          unawaited(request.source.close());
+          async.elapse(Duration.zero);
+
+          expect(platform.calls, hasLength(1));
+          expect(platform.calls.single.responseBody, 'ok');
+        });
+      });
+    });
+
+    group('controlled response', () {
+      Future<HttpClientResponse> respond(_ControlledRequest request) =>
+          withHook(
+            () async => (await HttpClient().getUrl(request.uri)).close(),
+            previous: _ClientOverrides(
+              _FakeClient((_) => Future<HttpClientRequest>.value(request)),
+            ),
+          );
+
+      test('a full Content-Length body is kept when the app cancels early',
+          () async {
+        await enableReplayPayloads();
+        final request = _ControlledRequest(url('/first'))..contentLength = 8;
+
+        final response = await respond(request);
+        request.source.add(utf8.encode('ok'));
+        final first = await response.first;
+        await request.source.close();
+        await flushMacrotasks();
+
+        expect(utf8.decode(first), 'ok');
+        expect(platform.calls.single.responseBody, 'ok');
+        expect(platform.calls.single.transferSize, 10);
+      });
+
+      for (final compressionState in [
+        HttpClientResponseCompressionState.decompressed,
+        null,
+      ]) {
+        test('$compressionState does not end at the declared length', () async {
+          await enableReplayPayloads();
+          final request = _ControlledRequest(url('/gzip'));
+          request.response.state = compressionState;
+
+          final response = await respond(request);
+          final body = readBody(response);
+          request.source.add(utf8.encode('ok'));
+          await flushMacrotasks();
+          expect(platform.calls, isEmpty);
+          request.source.add(utf8.encode(' more'));
+          await request.source.close();
+
+          expect(await body, 'ok more');
+          await flushMacrotasks();
+          expect(platform.calls.single.responseBody, 'ok more');
+        });
+      }
+
+      for (final (name, locations, expected) in [
+        (
+          'a denied host',
+          ['https://api.segment.io/x'],
+          'api.segment.io is in deny list',
+        ),
+        (
+          'a relative hop on a denied host',
+          ['https://api.segment.io/x', '/y'],
+          'api.segment.io is in deny list',
+        ),
+        ('an allowed host', ['https://cdn.example.com/x'], 'ok'),
+        ('nowhere', <String>[], 'ok'),
+        ('a list that throws', null, null),
+      ]) {
+        test('redirect to $name', () async {
+          await enableReplayPayloads();
+          final request =
+              _ControlledRequest(Uri.parse('https://api.example.com/r'));
+          request.response.locations = locations;
+
+          final response = await respond(request);
+          request.source.add(utf8.encode('ok'));
+          unawaited(request.source.close());
+
+          expect(await readBody(response), 'ok');
+          await flushMacrotasks();
+          final call = platform.calls.single;
+          expect(call.statusCode, 200);
+          expect(call.responseBody, expected);
+          expect(call.url, request.uri);
+        });
+      }
     });
 
     test(
@@ -1936,14 +2323,42 @@ void main() {
       expect(receivedBytes, 1100 * 1000);
       expect(platform.calls, hasLength(1));
       expect(platform.calls.single.requestBody, bodyTooLargeMarker);
-      // Items 0..1000 are captured (toString called by both _inner and tee);
-      // item 1000 trips overflow, so items 1001..1099 are never captured.
-      expect(items.first.toStringCalls, 2);
-      expect(items[1000].toStringCalls, 2);
+      // Items 0..1000 are stringified once for both _inner and capture.
+      expect(items.first.toStringCalls, 1);
+      expect(items[1000].toStringCalls, 1);
       expect(
         items.sublist(1001).every((item) => item.toStringCalls == 1),
         isTrue,
       );
+
+      // (c) Item 1000 trips overflow: items up to it reach _inner as Strings,
+      // later ones as the original objects.
+      platform.calls.clear();
+      final delivered = <Object?>[];
+      final fakeReq = _WriteAllCaptureRequest(
+        Uri.parse('https://example.com/big-write-all-fake'),
+        onWriteAll: (objects, _) => delivered.addAll(objects),
+      );
+      await withHook(
+        () async {
+          final req = await HttpClient().postUrl(fakeReq.uri);
+          req.headers.set('content-type', 'text/plain');
+          req.writeAll(bigItems());
+          final res = await req.close();
+          await readBody(res);
+        },
+        previous: _ClientOverrides(
+          _FakeClient((_) => Future<HttpClientRequest>.value(fakeReq)),
+        ),
+      );
+      await flushMacrotasks();
+
+      expect(delivered, hasLength(items.length));
+      expect(delivered.take(1001), everyElement(isA<String>()));
+      for (var i = 1001; i < items.length; i++) {
+        expect(delivered[i], same(items[i]));
+      }
+      expect(platform.calls.single.requestBody, bodyTooLargeMarker);
     });
 
     test(
@@ -2300,8 +2715,7 @@ void main() {
       expect(call.transferSize, isNull);
     });
 
-    test('unread response stream with request.abort() does not emit a record',
-        () async {
+    test('request.abort() on an unread response records it at once', () async {
       await enableReplayPayloads();
       handler = (request) async {
         await request.drain<void>();
@@ -2323,7 +2737,13 @@ void main() {
       });
       await flushMacrotasks();
 
-      expect(platform.calls, isEmpty);
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.statusCode, 200);
+      expect(call.responseHeaders?['content-type'], 'text/plain');
+      expect(call.requestBody, 'req-body');
+      expect(call.responseBody, isNull);
+      expect(call.transferSize, isNull);
     });
 
     test('request.abort() before response omits status and request body',
@@ -2587,6 +3007,79 @@ class _DenyHostRequest implements HttpClientRequest {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ControlledRequest extends _DenyHostRequest {
+  _ControlledRequest(super.uri);
+
+  final source = StreamController<List<int>>();
+  late final response = _ControlledResponse(source.stream);
+
+  @override
+  Future<HttpClientResponse> close() => Future.value(response);
+
+  @override
+  Future<HttpClientResponse> get done => Future.value(response);
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) {}
+}
+
+class _ControlledResponse extends _DenyHostResponse {
+  _ControlledResponse(this._stream);
+
+  final Stream<List<int>> _stream;
+
+  // The getters throw when these are null.
+  List<String>? locations = [];
+  HttpClientResponseCompressionState? state =
+      HttpClientResponseCompressionState.notCompressed;
+
+  @override
+  List<RedirectInfo> get redirects => [
+        for (final location in locations ?? (throw StateError('redirects')))
+          _FakeRedirect(Uri.parse(location)),
+      ];
+
+  @override
+  HttpClientResponseCompressionState get compressionState =>
+      state ?? (throw StateError('compressionState'));
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int> event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) =>
+      _stream.listen(
+        onData,
+        onError: onError,
+        onDone: onDone,
+        cancelOnError: cancelOnError,
+      );
+
+  @override
+  Future<Socket> detachSocket() => Completer<Socket>().future;
+
+  @override
+  Future<HttpClientResponse> redirect([
+    String? method,
+    Uri? url,
+    bool? followLoops,
+  ]) =>
+      Completer<HttpClientResponse>().future;
+}
+
+class _FakeRedirect implements RedirectInfo {
+  _FakeRedirect(this.location);
+
+  @override
+  final Uri location;
+  @override
+  int get statusCode => 302;
+  @override
+  String get method => 'GET';
+}
+
 class _DenyHostResponse extends Stream<List<int>>
     implements HttpClientResponse {
   @override
@@ -2596,6 +3089,8 @@ class _DenyHostResponse extends Stream<List<int>>
   @override
   HttpClientResponseCompressionState get compressionState =>
       HttpClientResponseCompressionState.notCompressed;
+  @override
+  List<RedirectInfo> get redirects => const [];
   @override
   final HttpHeaders headers = _MemoryHttpHeaders()
     ..set('content-type', 'text/plain');

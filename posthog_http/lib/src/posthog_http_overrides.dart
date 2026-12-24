@@ -17,6 +17,10 @@ import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 /// cancels, or fails when body capture is active for an eligible response), and
 /// the transfer size when the content lengths are known.
 ///
+/// While response body capture is active, an eligible response that the app does
+/// not start to read before [HttpClientRequest.abort] is recorded without its
+/// body, and one that the app neither reads nor closes is not recorded.
+///
 /// Requests to the hosts in [PostHogConfig.tracingHeaders] also get PostHog
 /// tracing headers.
 ///
@@ -401,7 +405,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   bool _requestBodyOverflowed = false;
   BoundedByteCollector? _requestBodyCollector;
   _RequestSnapshot? _requestSnapshot;
-  bool _responsePending = false;
+  _RecordingHttpClientResponse? _recordingResponse;
 
   // Applied on first write, so they also replace headers the app set after
   // open().
@@ -479,24 +483,40 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   }
 
   bool _shouldCaptureNextRequestString() {
-    if (!_shouldAttemptRequestBodyCapture() || _requestBodyOverflowed) {
+    try {
+      if (!_shouldAttemptRequestBodyCapture() || _requestBodyOverflowed) {
+        return false;
+      }
+      if (_requestBodyPrecheckSkipped && _sawRequestBodyBytes) {
+        return false;
+      }
+      final collector = _requestBodyCollector;
+      return collector == null ||
+          !(collector.discarded || collector.overflowed || collector.failed);
+    } catch (_) {
+      _discardRequestBody();
       return false;
     }
-    if (_requestBodyPrecheckSkipped && _sawRequestBodyBytes) {
-      return false;
-    }
-    final collector = _requestBodyCollector;
-    if (collector != null &&
-        (collector.discarded || collector.overflowed || collector.failed)) {
-      return false;
-    }
-    return true;
   }
 
-  void _captureRequestString(Object? object, {bool appendNewline = false}) {
+  void _teeWrite(
+    Object? object,
+    void Function(Object?) write, [
+    String suffix = '',
+  ]) {
+    if (!_shouldCaptureNextRequestString()) {
+      write(object);
+      return;
+    }
+    // Forwarded as a string, so toString() runs once.
+    final text = '$object';
+    write(text);
+    _captureRequestString('$text$suffix');
+  }
+
+  void _captureRequestString(String text) {
     try {
       if (!_shouldCaptureNextRequestString()) return;
-      final text = appendNewline ? '$object\n' : '$object';
       if (text.isEmpty) return;
       final enc = _inner.encoding;
       _captureEncodedPiece(text, enc);
@@ -607,6 +627,13 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   }
 
   HttpClientResponse _handleResponse(HttpClientResponse response) {
+    // close() and done can be different futures of one response. A second
+    // wrapper would stay unread, and abort() would record it while the app still
+    // reads the first.
+    final existing = _recordingResponse;
+    if (existing != null && identical(existing._inner, response)) {
+      return existing;
+    }
     final reqSnapshot = _snapshotFinalRequest();
     final session = _sample.session;
     if (session == null || !session.shouldRecord) {
@@ -630,6 +657,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
     }
 
     final BodyEligibility eligibility;
+    int? expectedBytes;
     try {
       HttpClientResponseCompressionState? compressionState;
       try {
@@ -641,8 +669,17 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
           compressionState == HttpClientResponseCompressionState.compressed;
       final declaredContentLength =
           response.contentLength >= 0 ? response.contentLength : null;
+      // Otherwise the length counts compressed bytes.
+      if (compressionState ==
+          HttpClientResponseCompressionState.notCompressed) {
+        expectedBytes = declaredContentLength;
+      }
       eligibility = session.evaluateResponseBody(
         urlOverride: reqSnapshot.url,
+        finalUrl: resolveRedirects(
+          reqSnapshot.url,
+          response.redirects.map((redirect) => redirect.location),
+        ),
         statusCode: response.statusCode,
         responseHeaders: resHeaders,
         declaredContentLength: declaredContentLength,
@@ -651,6 +688,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
         allowGzipResponse: false,
       );
     } catch (_) {
+      // An unknown final host could be on the deny list, so omit the body.
       _record(
         reqSnapshot,
         response: response,
@@ -680,32 +718,31 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
       case BodyEligibilityKind.capture:
         final collector = BoundedByteCollector();
         final sample = _sample;
-        final statusCode = response.statusCode;
+        final statusCode = _statusCodeOf(response);
         final transferSize = _transferSize(
           reqSnapshot.contentLength,
           reqSnapshot.method,
           response,
         );
-        final charset = eligibility.charset;
-        void finishResponse(bool completed) {
-          _responsePending = false;
-          _recordSample(
-            sample,
-            reqSnapshot,
-            statusCode: statusCode,
-            transferSize: completed ? transferSize : null,
-            responseHeaders: resHeaders,
-            responseBody:
-                completed ? collector.toPayload(charset: charset) : null,
-          );
-        }
-
-        _responsePending = true;
-        return _RecordingHttpClientResponse(
+        return _recordingResponse = _RecordingHttpClientResponse(
           response,
-          collector: collector,
-          isCopyAllowed: session.isBodyCopyStillAllowed,
-          onDone: finishResponse,
+          RecordedBodyStream(
+            response,
+            session: session,
+            collector: collector,
+            charset: eligibility.charset,
+            transferSize: transferSize,
+            expectedBytes: expectedBytes,
+            record: ({required transferSize, required responseBody}) =>
+                _recordSample(
+              sample,
+              reqSnapshot,
+              statusCode: statusCode,
+              transferSize: transferSize,
+              responseHeaders: resHeaders,
+              responseBody: responseBody,
+            ),
+          ),
         );
     }
   }
@@ -749,7 +786,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
     _recordSample(
       _sample,
       reqSnapshot,
-      statusCode: response?.statusCode,
+      statusCode: _statusCodeOf(response),
       transferSize: includeTransferSize
           ? _transferSize(
               reqSnapshot.contentLength,
@@ -784,16 +821,27 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
     );
   }
 
+  static int? _statusCodeOf(HttpClientResponse? response) {
+    try {
+      return response?.statusCode;
+    } catch (_) {
+      return null;
+    }
+  }
+
   int? _transferSize(
     int sentContentLength,
     String method,
     HttpClientResponse? response,
   ) {
     final sent = sentContentLength;
-    // A HEAD or 304 response can carry the length of a body it doesn't send.
-    final noBody =
-        method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
-    final received = noBody ? 0 : response?.contentLength ?? -1;
+    var received = -1;
+    try {
+      // A HEAD or 304 response can carry the length of a body it doesn't send.
+      final noBody =
+          method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
+      received = noBody ? 0 : response?.contentLength ?? -1;
+    } catch (_) {}
     if (sent < 0 && received < 0) return null;
     return (sent < 0 ? 0 : sent) + (received < 0 ? 0 : received);
   }
@@ -810,15 +858,18 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
 
   @override
   void abort([Object? exception, StackTrace? stackTrace]) {
-    final responsePending = _responsePending;
-    if (!responsePending) {
+    final response = _recordingResponse;
+    if (response == null) {
       _discardRequestBody();
     }
     try {
       _inner.abort(exception, stackTrace);
     } finally {
-      if (!responsePending) {
+      if (response == null) {
         _recordFailureSample(omitRequestBody: true);
+      } else {
+        // A response being read can still complete after abort().
+        response._body.finishIfUnread();
       }
     }
   }
@@ -911,8 +962,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   @override
   void write(Object? object) {
     _setTracingHeaders();
-    _inner.write(object);
-    _captureRequestString(object);
+    _teeWrite(object, _inner.write);
   }
 
   @override
@@ -954,13 +1004,14 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   ) sync* {
     var first = true;
     for (final item in objects) {
-      yield item;
-      if (!_sawRequestBodyBytes) {
-        try {
-          if ((!first && hasSeparator) || '$item'.isNotEmpty) {
-            _sawRequestBodyBytes = true;
-          }
-        } catch (_) {}
+      if (_sawRequestBodyBytes) {
+        yield item;
+      } else {
+        final text = '$item';
+        yield text;
+        if ((!first && hasSeparator) || text.isNotEmpty) {
+          _sawRequestBodyBytes = true;
+        }
       }
       first = false;
     }
@@ -974,8 +1025,12 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
     var capturing = true;
     var first = true;
     for (final item in objects) {
-      yield item;
-      if (!capturing) continue;
+      if (!capturing) {
+        yield item;
+        continue;
+      }
+      final text = '$item';
+      yield text;
       try {
         if (!_shouldAttemptRequestBodyCapture() ||
             _requestBodyPrecheckSkipped ||
@@ -998,7 +1053,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
             !collector.discarded &&
             !collector.overflowed &&
             !collector.failed) {
-          _captureEncodedPiece('$item', enc);
+          _captureEncodedPiece(text, enc);
         }
         if (_requestBodyOverflowed ||
             collector.discarded ||
@@ -1017,8 +1072,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   @override
   void writeln([Object? object = '']) {
     _setTracingHeaders();
-    _inner.writeln(object);
-    _captureRequestString(object, appendNewline: true);
+    _teeWrite(object, _inner.writeln, '\n');
   }
 
   @override
@@ -1036,25 +1090,10 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
 
 class _RecordingHttpClientResponse extends Stream<List<int>>
     implements HttpClientResponse {
-  _RecordingHttpClientResponse(
-    this._inner, {
-    required BoundedByteCollector collector,
-    required bool Function() isCopyAllowed,
-    required void Function(bool completed) onDone,
-  })  : _collector = collector,
-        _onDone = onDone {
-    _teeStream = teeNetworkByteStream(
-      _inner,
-      collector: collector,
-      isCopyAllowed: isCopyAllowed,
-      onDone: onDone,
-    );
-  }
+  _RecordingHttpClientResponse(this._inner, this._body);
 
   final HttpClientResponse _inner;
-  final BoundedByteCollector _collector;
-  final void Function(bool completed) _onDone;
-  late final Stream<List<int>> _teeStream;
+  final RecordedBodyStream _body;
 
   @override
   StreamSubscription<List<int>> listen(
@@ -1063,7 +1102,7 @@ class _RecordingHttpClientResponse extends Stream<List<int>>
     void Function()? onDone,
     bool? cancelOnError,
   }) =>
-      _teeStream.listen(
+      _body.listen(
         onData,
         onError: onError,
         onDone: onDone,
@@ -1071,7 +1110,7 @@ class _RecordingHttpClientResponse extends Stream<List<int>>
       );
 
   @override
-  bool get isBroadcast => _teeStream.isBroadcast;
+  bool get isBroadcast => _body.isBroadcast;
 
   @override
   int get statusCode => _inner.statusCode;
@@ -1109,8 +1148,7 @@ class _RecordingHttpClientResponse extends Stream<List<int>>
 
   @override
   Future<Socket> detachSocket() {
-    _collector.discard();
-    _onDone(false);
+    _body.finishIncomplete();
     return _inner.detachSocket();
   }
 
@@ -1120,8 +1158,7 @@ class _RecordingHttpClientResponse extends Stream<List<int>>
     Uri? url,
     bool? followLoops,
   ]) {
-    _collector.discard();
-    _onDone(false);
+    _body.finishIncomplete();
     return _inner.redirect(method, url, followLoops);
   }
 }

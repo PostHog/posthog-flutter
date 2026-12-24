@@ -20,8 +20,13 @@ extension PostHogDio on Dio {
   ///
   /// The recorded duration ends when the response headers arrive, or when the
   /// response body finishes, closes, cancels, or fails if response body capture
-  /// is active for an eligible response. URLs are recorded with their query
-  /// strings, without credentials and fragments.
+  /// is active for an eligible response. A response is recorded without its
+  /// body when Dio rejects it without reading it, for example with
+  /// [BaseOptions.receiveDataWhenStatusError] off, or when the request is
+  /// cancelled before anything reads the body. While response body capture is
+  /// active, an eligible response that the app neither reads nor closes is not
+  /// recorded. URLs are recorded with their query strings, without credentials
+  /// and fragments.
   ///
   /// Android and iOS only. On other platforms nothing is recorded, but the
   /// adapter is still wrapped. Session replay and the "Capture network requests"
@@ -106,6 +111,7 @@ class _PostHogAdapter implements HttpClientAdapter {
       );
     }
     pending.recordResponse(response);
+    _observeStatusValidation(options, pending);
     return response;
   }
 
@@ -303,6 +309,33 @@ class _PostHogAdapter implements HttpClientAdapter {
     );
   }
 
+  // Dio never reads the body of a response it rejects when
+  // receiveDataWhenStatusError is off, or when validateStatus throws, so the
+  // stream can't finish the record. Observing Dio's own validateStatus call
+  // avoids running user code a second time.
+  static void _observeStatusValidation(
+    RequestOptions options,
+    _PendingRecord pending,
+  ) {
+    if (!pending.isAwaitingStream) return;
+    final validateStatus = options.validateStatus;
+    late final ValidateStatus observer;
+    observer = (status) {
+      if (identical(options.validateStatus, observer)) {
+        options.validateStatus = validateStatus;
+      }
+      var readsBody = false;
+      try {
+        final isValid = validateStatus(status);
+        readsBody = isValid || options.receiveDataWhenStatusError;
+        return isValid;
+      } finally {
+        if (!readsBody) pending.recordUnreadResponse();
+      }
+    };
+    options.validateStatus = observer;
+  }
+
   @override
   void close({bool force = false}) => _inner.close(force: force);
 }
@@ -326,7 +359,9 @@ class _PendingRecord {
   CapturedBodyPayload? _requestBody;
   final PostHogNetworkCaptureSession _session;
   bool _done = false;
-  bool _awaitingStream = false;
+  RecordedBodyStream? _responseBody;
+
+  bool get isAwaitingStream => _responseBody != null;
 
   void setRequestBody(CapturedBodyPayload? body) {
     if (_done) return;
@@ -334,7 +369,12 @@ class _PendingRecord {
   }
 
   void recordCancel() {
-    if (_done || _awaitingStream) return;
+    if (_done) return;
+    if (isAwaitingStream) {
+      // A body being read is recorded when its stream ends.
+      recordUnreadResponse();
+      return;
+    }
     _done = true;
     _finish(
       statusCode: null,
@@ -351,6 +391,8 @@ class _PendingRecord {
     );
   }
 
+  void recordUnreadResponse() => _responseBody?.finishIfUnread();
+
   void recordResponse(ResponseBody response) {
     if (_done) return;
     // Recording must never fail or delay the request.
@@ -362,12 +404,8 @@ class _PendingRecord {
       final transferSize = _combineLengths(_sentLength, receivedLength);
 
       if (_session.shouldCaptureBodies) {
-        final eligibility = _session.evaluateResponseBody(
-          statusCode: response.statusCode,
-          responseHeaders: responseHeaders,
-          declaredContentLength: receivedLength,
-          allowGzipResponse: true,
-        );
+        final eligibility =
+            _evaluateResponseBody(response, responseHeaders, receivedLength);
         switch (eligibility.kind) {
           case BodyEligibilityKind.omit:
             _done = true;
@@ -386,28 +424,30 @@ class _PendingRecord {
                   CapturedBodyPayload.placeholder(eligibility.placeholder!),
             );
           case BodyEligibilityKind.capture:
-            _awaitingStream = true;
             final collector = BoundedByteCollector(
               sniffUndecodedGzip: _hasGzipContentEncoding(responseHeaders),
             );
             final statusCode = response.statusCode;
-            response.stream = teeNetworkUint8ListStream(
+            final body = _responseBody = RecordedBodyStream(
               response.stream,
+              session: _session,
               collector: collector,
-              isCopyAllowed: _session.isBodyCopyStillAllowed,
-              onDone: (completed) {
-                if (_done) return;
+              charset: eligibility.charset,
+              transferSize: transferSize,
+              expectedBytes:
+                  unencodedContentLength(responseHeaders, receivedLength),
+              record: ({required transferSize, required responseBody}) {
                 _done = true;
                 _finish(
                   statusCode: statusCode,
-                  transferSize: completed ? transferSize : null,
+                  transferSize: transferSize,
                   responseHeaders: responseHeaders,
-                  responseBody: completed && _session.isBodyCopyStillAllowed()
-                      ? collector.toPayload(charset: eligibility.charset)
-                      : null,
+                  responseBody: responseBody,
                 );
               },
             );
+            // Chunks pass through unchanged, so each one is still a Uint8List.
+            response.stream = body.cast<Uint8List>();
         }
         return;
       }
@@ -419,9 +459,31 @@ class _PendingRecord {
         responseHeaders: responseHeaders,
       );
     } catch (_) {
+      _responseBody?.finishIncomplete();
       _done = true;
       _requestHeaders = null;
       _requestBody = null;
+    }
+  }
+
+  BodyEligibility _evaluateResponseBody(
+    ResponseBody response,
+    Map<String, List<String>> responseHeaders,
+    int? receivedLength,
+  ) {
+    try {
+      final redirects = response.redirects ?? const <RedirectRecord>[];
+      return _session.evaluateResponseBody(
+        finalUrl:
+            resolveRedirects(_session.url, redirects.map((r) => r.location)),
+        statusCode: response.statusCode,
+        responseHeaders: responseHeaders,
+        declaredContentLength: receivedLength,
+        allowGzipResponse: true,
+      );
+    } catch (_) {
+      // An unknown final host could be on the deny list, so omit the body.
+      return const BodyEligibility.omit();
     }
   }
 
@@ -435,6 +497,7 @@ class _PendingRecord {
     final requestBody = _requestBody;
     _requestHeaders = null;
     _requestBody = null;
+    _responseBody = null;
     try {
       _session.finish(
         statusCode: statusCode,

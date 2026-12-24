@@ -4,4 +4,4 @@
 "posthog_http": minor
 ---
 
-Add opt-in network request and response header and body capture with `captureNetworkHeaders`, `captureNetworkBodies`, and `maskCapturedNetworkRequest` for mobile session replay. Android now waits for remote config before recording network timing, matching iOS. `posthog_http` now requires `http >=1.2.0`.
+Add opt-in network request and response header and body capture with `captureNetworkHeaders`, `captureNetworkBodies`, and `maskCapturedNetworkRequest` for mobile session replay. While body capture is on, a response that the app neither reads nor closes is not recorded. Android now waits for remote config before recording network timing, matching iOS. Network recording now skips URLs that are not `http` or `https` and PostHog's own ingestion requests, and `captureNetworkRequest` drops requests that started before a replay stop, `reset()`, `optOut()` or `close()`. `posthog_http` now requires `http >=1.2.0`.

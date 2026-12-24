@@ -43,6 +43,26 @@ void main() {
       expect(payload.text, bodyTooLargeMarker);
     });
 
+    test(
+        'copies reused caller buffers from many tiny chunks into an exactly sized result',
+        () {
+      final collector = BoundedByteCollector();
+      final reused = Uint8List(1);
+      for (var i = 0; i < 3000; i++) {
+        reused[0] = i & 0xFF;
+        collector.add(reused);
+      }
+      final list = <int>[1, 2];
+      collector.add(list);
+      list[0] = 9;
+
+      final bytes = collector.takeBytes();
+      expect(bytes, [for (var i = 0; i < 3000; i++) i & 0xFF, 1, 2]);
+      expect(bytes.buffer.lengthInBytes, bytes.length);
+      expect(collector.bufferedBytes, 0);
+      expect(collector.takeBytes(), isEmpty);
+    });
+
     test('discard clears retained bytes and suppresses toPayload', () {
       final collector = BoundedByteCollector();
       collector.add([1, 2, 3, 4]);
@@ -160,6 +180,80 @@ void main() {
       expect(collector.bufferedBytes, 0);
       expect(collector.toPayload(), isNull);
       expect(doneResults, [false]);
+    });
+
+    group('expectedBytes', () {
+      late StreamController<List<int>> source;
+      late BoundedByteCollector collector;
+      late List<bool> doneResults;
+
+      Stream<List<int>> tee(int? expectedBytes) {
+        source = StreamController<List<int>>(sync: true);
+        collector = BoundedByteCollector();
+        doneResults = [];
+        return teeNetworkByteStream(
+          source.stream,
+          collector: collector,
+          isCopyAllowed: () => true,
+          onDone: doneResults.add,
+          expectedBytes: expectedBytes,
+        );
+      }
+
+      test('completes when all bytes arrive, before the app can cancel',
+          () async {
+        final body = tee(5).take(2).toList();
+        source.add([1, 2]);
+        expect(doneResults, isEmpty);
+        source.add([3, 4, 5]);
+
+        expect(doneResults, [true]);
+        expect(await body, [
+          [1, 2],
+          [3, 4, 5],
+        ]);
+        expect(collector.toPayload()?.bytes, [1, 2, 3, 4, 5]);
+        expect(doneResults, [true]);
+      });
+
+      test('a cancel one byte short is incomplete', () async {
+        final first = tee(3).first;
+        source.add([1, 2]);
+
+        expect(await first, [1, 2]);
+        expect(doneResults, [false]);
+        expect(collector.discarded, isTrue);
+      });
+
+      test('bytes after completion reach the app but are not retained',
+          () async {
+        final body = tee(2).toList();
+        source.add([1, 2]);
+        expect(collector.toPayload()?.bytes, [1, 2]);
+        source.add([3]);
+        unawaited(source.close());
+
+        expect(await body, [
+          [1, 2],
+          [3],
+        ]);
+        expect(collector.bufferedBytes, 0);
+        expect(doneResults, [true]);
+      });
+
+      for (final expectedBytes in [null, -1, 0, 1]) {
+        test('$expectedBytes waits for the end of a 2-byte chunk', () async {
+          final body = tee(expectedBytes).toList();
+          source.add([]);
+          source.add([1, 2]);
+          expect(doneResults, isEmpty);
+          unawaited(source.close());
+
+          await body;
+          expect(doneResults, [true]);
+          expect(collector.toPayload()?.bytes, [1, 2]);
+        });
+      }
     });
 
     test(

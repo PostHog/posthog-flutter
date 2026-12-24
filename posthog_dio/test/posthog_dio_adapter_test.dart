@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 // ignore: implementation_imports
@@ -170,6 +172,27 @@ Future<void> _untilFetched(_FakeAdapter adapter, int fetches) async {
 
 DioException _connectionError(RequestOptions options) =>
     DioException.connectionError(requestOptions: options, reason: 'down');
+
+class _ReadOnlyStreamBody extends ResponseBody {
+  _ReadOnlyStreamBody(super.stream, super.statusCode, {super.headers});
+
+  @override
+  set stream(Stream<Uint8List> value) => throw StateError('read-only');
+}
+
+class _ThrowingRedirectsBody extends ResponseBody {
+  _ThrowingRedirectsBody()
+      : super(
+          Stream.value(utf8.encode('{"ok":true}')),
+          200,
+          headers: {
+            'content-type': ['application/json'],
+          },
+        );
+
+  @override
+  List<RedirectRecord>? get redirects => throw StateError('redirects');
+}
 
 class _ThrowingCopyRequestOptions extends RequestOptions {
   _ThrowingCopyRequestOptions({required super.path});
@@ -1345,23 +1368,345 @@ void main() {
       expect(call.responseBody, isNull);
     });
 
-    test('unread response stream emits nothing', () async {
+    group('a response Dio rejects without reading', () {
+      Future<ResponseBody> rejected(int status) async =>
+          ResponseBody.fromString(
+            '{"error":"boom"}',
+            status,
+            headers: {
+              'content-type': ['application/json'],
+              'content-length': ['16'],
+            },
+          );
+
+      Future<RequestOptions> send(
+        int status, {
+        required bool receiveDataWhenStatusError,
+        ResponseType responseType = ResponseType.json,
+        ValidateStatus? validateStatus,
+      }) async {
+        final dio = newDio(_FakeAdapter(body: await rejected(status)));
+        final options = Options(
+          method: 'POST',
+          receiveDataWhenStatusError: receiveDataWhenStatusError,
+          responseType: responseType,
+          validateStatus: validateStatus,
+        ).compose(dio.options, 'https://example.com/a', data: {'q': 'x'});
+        try {
+          await dio.fetch<Object?>(options);
+        } on DioException catch (_) {}
+        await _drainMacrotasks();
+        return options;
+      }
+
+      for (final responseType in [ResponseType.json, ResponseType.stream]) {
+        test('is recorded once without a response body ($responseType)',
+            () async {
+          await configureReplay();
+          var validations = 0;
+          bool validateStatus(int? status) {
+            validations++;
+            return false;
+          }
+
+          final options = await send(
+            500,
+            receiveDataWhenStatusError: false,
+            responseType: responseType,
+            validateStatus: validateStatus,
+          );
+
+          final call = platform.calls.single;
+          expect(call.statusCode, 500);
+          expect(call.requestBody, '{"q":"x"}');
+          expect(call.responseHeaders?['content-type'], 'application/json');
+          expect(call.responseBody, isNull);
+          expect(call.transferSize, isNull);
+          expect(validations, 1);
+          expect(options.validateStatus, same(validateStatus));
+        });
+      }
+
+      test('is recorded once when validateStatus throws', () async {
+        await configureReplay();
+
+        await send(
+          500,
+          receiveDataWhenStatusError: true,
+          validateStatus: (_) => throw StateError('validator'),
+        );
+
+        expect(platform.calls.single.statusCode, 500);
+        expect(platform.calls.single.responseBody, isNull);
+        expect(platform.calls.single.transferSize, isNull);
+      });
+
+      test('keeps the body of an accepted response', () async {
+        await configureReplay();
+
+        await send(200, receiveDataWhenStatusError: false);
+
+        expect(platform.calls.single.responseBody, '{"error":"boom"}');
+      });
+    });
+
+    group('unread response', () {
+      late StreamController<Uint8List> source;
+      late ResponseBody response;
+
+      void sendRequest(FakeAsync async, {Future<void>? cancelFuture}) {
+        source = StreamController<Uint8List>();
+        final dio = newDio(
+          _FakeAdapter(
+            body: ResponseBody(
+              source.stream,
+              500,
+              headers: {
+                'content-type': ['text/plain'],
+                'content-length': ['4'],
+              },
+            ),
+          ),
+        );
+        unawaited(
+          dio.httpClientAdapter
+              .fetch(
+                RequestOptions(
+                  path: 'https://example.com/unread',
+                  method: 'POST',
+                  data: 'req-body',
+                ),
+                null,
+                cancelFuture,
+              )
+              .then((value) => response = value),
+        );
+        async.flushMicrotasks();
+      }
+
+      test('is never recorded', () async {
+        await configureReplay();
+        fakeAsync((async) {
+          sendRequest(async);
+          async.elapse(const Duration(hours: 1));
+
+          expect(platform.calls, isEmpty);
+          expect(async.pendingTimers, isEmpty);
+        });
+      });
+
+      test('read late is recorded once with its body at the end', () async {
+        await configureReplay();
+        fakeAsync((async) {
+          sendRequest(async);
+          async.elapse(const Duration(hours: 1));
+          List<Uint8List>? chunks;
+          unawaited(response.stream.toList().then((v) => chunks = v));
+          source.add(utf8.encode('la'));
+          async.elapse(Duration.zero);
+          expect(platform.calls, isEmpty);
+
+          source.add(utf8.encode('te'));
+          unawaited(source.close());
+          async.elapse(const Duration(hours: 1));
+
+          expect(chunks?.map(utf8.decode), ['la', 'te']);
+          final call = platform.calls.single;
+          expect(call.statusCode, 500);
+          expect(call.requestBody, 'req-body');
+          expect(call.responseBody, 'late');
+          expect(call.transferSize, 4);
+        });
+      });
+
+      test('is recorded at once when the request is cancelled', () async {
+        await configureReplay();
+        fakeAsync((async) {
+          final cancel = Completer<void>();
+          final clock = Stopwatch()..start();
+          sendRequest(async, cancelFuture: cancel.future);
+          final untilHeaders = clock.elapsed;
+          // The session clock is real, so only real time tells the headers and
+          // the cancel apart.
+          while (clock.elapsed <= untilHeaders * 2) {}
+          cancel.complete();
+          async.elapse(Duration.zero);
+
+          expect(platform.calls, hasLength(1));
+          expect(platform.calls.single.statusCode, 500);
+          expect(platform.calls.single.responseBody, isNull);
+          expect(platform.calls.single.transferSize, isNull);
+          expect(platform.calls.single.duration, greaterThan(untilHeaders));
+        });
+      });
+
+      for (final (name, invalidate) in [
+        ('stopSessionRecording', () => Posthog().stopSessionRecording()),
+        ('optOut', () => Posthog().optOut()),
+        ('reset', () => Posthog().reset()),
+      ]) {
+        test('is dropped when read after $name()', () async {
+          await configureReplay();
+          fakeAsync((async) {
+            sendRequest(async);
+            invalidate().ignore();
+            async.elapse(Duration.zero);
+            List<Uint8List>? chunks;
+            unawaited(response.stream.toList().then((v) => chunks = v));
+            source.add(utf8.encode('late'));
+            unawaited(source.close());
+            async.elapse(Duration.zero);
+
+            expect(chunks?.map(utf8.decode), ['late']);
+            expect(platform.calls, isEmpty);
+          });
+        });
+      }
+
+      test('is recorded at once when its stream cannot be replaced', () async {
+        await configureReplay();
+        fakeAsync((async) {
+          final body = _ReadOnlyStreamBody(
+            Stream.value(utf8.encode('body')),
+            200,
+            headers: {
+              'content-type': ['text/plain'],
+            },
+          );
+          ResponseBody? result;
+          unawaited(
+            newDio(_FakeAdapter(body: body))
+                .httpClientAdapter
+                .fetch(RequestOptions(path: 'https://example.com'), null, null)
+                .then((value) => result = value),
+          );
+          async.elapse(Duration.zero);
+
+          expect(result, same(body));
+          expect(platform.calls, hasLength(1));
+          expect(platform.calls.single.statusCode, 200);
+          expect(platform.calls.single.responseBody, isNull);
+        });
+      });
+    });
+
+    test('a full Content-Length body is kept when the app cancels before done',
+        () async {
       await configureReplay();
-      final controller = StreamController<Uint8List>();
+      final source = StreamController<Uint8List>();
       final body = ResponseBody(
-        controller.stream,
+        source.stream,
+        200,
+        headers: {
+          'content-type': ['application/json'],
+          'content-encoding': ['identity'],
+          'content-length': ['11'],
+        },
+      );
+
+      final result =
+          await newDio(_FakeAdapter(body: body)).httpClientAdapter.fetch(
+                RequestOptions(
+                  path: 'https://example.com/first',
+                  headers: {'content-length': '8'},
+                ),
+                null,
+                null,
+              );
+      source.add(utf8.encode('{"ok":true}'));
+      final first = await result.stream.first;
+      await source.close();
+      await _drainMacrotasks();
+
+      expect(utf8.decode(first), '{"ok":true}');
+      final call = platform.calls.single;
+      expect(call.responseBody, '{"ok":true}');
+      expect(call.transferSize, 19);
+    });
+
+    test('an encoded body does not end at its compressed Content-Length',
+        () async {
+      await configureReplay();
+      final source = StreamController<Uint8List>();
+      final body = ResponseBody(
+        source.stream,
         200,
         headers: {
           'content-type': ['text/plain'],
+          'content-encoding': ['gzip'],
+          'content-length': ['2'],
         },
       );
-      final dio = newDio(_FakeAdapter(body: body));
 
-      await dio.httpClientAdapter.fetch(
-          RequestOptions(path: 'https://example.com/unread'), null, null);
+      final result = await newDio(_FakeAdapter(body: body))
+          .httpClientAdapter
+          .fetch(RequestOptions(path: 'https://example.com/gz'), null, null);
+      final done = result.stream.drain<void>();
+      source.add(utf8.encode('ok'));
+      await _drainMacrotasks();
+      expect(platform.calls, isEmpty);
+      source.add(utf8.encode(' more'));
+      await source.close();
+      await done;
       await _drainMacrotasks();
 
-      expect(platform.calls, isEmpty);
+      expect(platform.calls.single.responseBody, 'ok more');
+    });
+
+    group('redirects', () {
+      Future<_Call> callAfter(ResponseBody body) async {
+        await configureReplay();
+        final result =
+            await newDio(_FakeAdapter(body: body)).httpClientAdapter.fetch(
+                  RequestOptions(path: 'https://api.example.com/r'),
+                  null,
+                  null,
+                );
+        await result.stream.drain<void>();
+        await _drainMacrotasks();
+        return platform.calls.single;
+      }
+
+      ResponseBody redirected(List<String>? locations) => ResponseBody(
+            Stream.value(utf8.encode('{"ok":true}')),
+            200,
+            headers: {
+              'content-type': ['application/json'],
+            },
+            redirects: locations
+                ?.map((l) => RedirectRecord(302, 'GET', Uri.parse(l)))
+                .toList(),
+          );
+
+      for (final (name, locations, expected) in [
+        (
+          'a denied host',
+          ['https://api.segment.io/x'],
+          'api.segment.io is in deny list',
+        ),
+        (
+          'a relative hop on a denied host',
+          ['https://api.segment.io/x', '/y'],
+          'api.segment.io is in deny list',
+        ),
+        ('an allowed host', ['https://cdn.example.com/x'], '{"ok":true}'),
+        ('nowhere', <String>[], '{"ok":true}'),
+        ('nowhere (null)', null, '{"ok":true}'),
+      ]) {
+        test('to $name', () async {
+          final call = await callAfter(redirected(locations));
+
+          expect(call.responseBody, expected);
+          expect(call.url, Uri.parse('https://api.example.com/r'));
+        });
+      }
+
+      test('that throw omit the body and keep the response', () async {
+        final call = await callAfter(_ThrowingRedirectsBody());
+
+        expect(call.statusCode, 200);
+        expect(call.responseBody, isNull);
+      });
     });
 
     test(

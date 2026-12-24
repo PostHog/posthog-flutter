@@ -13,7 +13,13 @@ import 'wrapped_streamed_response_stub.dart'
 /// When response body capture is disabled or ineligible, the recorded duration
 /// ends when the response headers arrive. When response body capture is active
 /// and the response is eligible, the stream is teed passively and the request
-/// is recorded when the stream completes, errors, or is cancelled.
+/// is recorded when the stream completes, errors, or is cancelled. An eligible
+/// response that the app neither reads nor closes is not recorded.
+///
+/// While response body capture is active, [send] returns an eligible response as
+/// a new object. [http.BaseResponseWithUrl] and, outside web,
+/// `IOStreamedResponse` are preserved. Other [http.StreamedResponse] subclasses
+/// that a client returns are not, so do not downcast the response to them.
 ///
 /// Requests to the hosts in [PostHogConfig.tracingHeaders] also get PostHog
 /// tracing headers.
@@ -72,20 +78,18 @@ class PostHogHttpClient extends http.BaseClient {
       _finishSafely(
         session,
         statusCode: null,
-        transferSize:
-            _transferSize(request.method, request.contentLength, null),
+        transferSize: _transferSize(request, null),
         requestHeaders: reqHeaders,
         requestBody: reqBody,
       );
       rethrow;
     }
 
-    final statusCode = response.statusCode;
-    final transferSize = _transferSize(
-      request.method,
-      request.contentLength,
-      response,
-    );
+    int? statusCode;
+    try {
+      statusCode = response.statusCode;
+    } catch (_) {}
+    final transferSize = _transferSize(request, response);
 
     Map<String, List<String>>? resHeaders;
     if (session.shouldCaptureHeaders || session.shouldCaptureBodies) {
@@ -108,12 +112,19 @@ class PostHogHttpClient extends http.BaseClient {
     final BodyEligibility eligibility;
     try {
       eligibility = session.evaluateResponseBody(
-        statusCode: statusCode,
+        // Only the last Location is known, so a relative one after a redirect to
+        // another host resolves to the original host.
+        finalUrl: switch (response) {
+          http.BaseResponseWithUrl(:final url) => request.url.resolveUri(url),
+          _ => null,
+        },
+        statusCode: response.statusCode,
         responseHeaders: resHeaders,
         declaredContentLength: response.contentLength,
         allowGzipResponse: true,
       );
     } catch (_) {
+      // An unknown final host could be on the deny list, so omit the body.
       _finishSafely(
         session,
         statusCode: statusCode,
@@ -154,38 +165,31 @@ class PostHogHttpClient extends http.BaseClient {
           sniffUndecodedGzip: _hasGzipContentEncoding(resHeaders),
         );
         final capturedSession = session;
-        final charset = eligibility.charset;
-        var finished = false;
-        void finishOnce(bool completed) {
-          if (finished) return;
-          finished = true;
-          if (!completed) {
-            collector.discard();
-          }
-          _finishSafely(
+        // Capture scalars only so `request` (and its bodyBytes) can be GC'd
+        // while the response stream is open.
+        final body = RecordedBodyStream(
+          response.stream,
+          session: capturedSession,
+          collector: collector,
+          charset: eligibility.charset,
+          transferSize: transferSize,
+          expectedBytes:
+              unencodedContentLength(resHeaders, response.contentLength),
+          record: ({required transferSize, required responseBody}) =>
+              _finishSafely(
             capturedSession,
             statusCode: statusCode,
-            transferSize: completed ? transferSize : null,
+            transferSize: transferSize,
             requestHeaders: reqHeaders,
             responseHeaders: resHeaders,
             requestBody: reqBody,
-            responseBody:
-                completed ? collector.toPayload(charset: charset) : null,
-          );
-        }
-
-        // Capture scalars only so `request` (and its bodyBytes) can be GC'd
-        // while the response stream is open.
-        final teeStream = teeNetworkByteStream(
-          response.stream,
-          collector: collector,
-          isCopyAllowed: capturedSession.isBodyCopyStillAllowed,
-          onDone: finishOnce,
+            responseBody: responseBody,
+          ),
         );
         return wrapStreamedResponse(
           response,
-          teeStream,
-          onDetach: () => finishOnce(false),
+          body,
+          onDetach: body.finishIncomplete,
         );
     }
   }
@@ -233,15 +237,22 @@ class PostHogHttpClient extends http.BaseClient {
     } catch (_) {}
   }
 
+  // The getters can be overridden and throw, which must not reach the app.
   static int? _transferSize(
-    String method,
-    int? sent,
+    http.BaseRequest request,
     http.StreamedResponse? response,
   ) {
-    // A HEAD or 304 response can carry the length of a body it doesn't send.
-    final noBody =
-        method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
-    final received = noBody ? 0 : response?.contentLength;
+    int? sent;
+    try {
+      sent = request.contentLength;
+    } catch (_) {}
+    int? received;
+    try {
+      // A HEAD or 304 response can carry the length of a body it doesn't send.
+      final noBody =
+          request.method.toUpperCase() == 'HEAD' || response?.statusCode == 304;
+      received = noBody ? 0 : response?.contentLength;
+    } catch (_) {}
     if (sent == null && received == null) return null;
     return (sent ?? 0) + (received ?? 0);
   }

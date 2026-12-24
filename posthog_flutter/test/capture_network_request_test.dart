@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,11 +13,13 @@ import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
 import 'package:posthog_flutter/src/replay/network_capture_queue.dart';
 import 'package:posthog_flutter/src/replay/network_capture_session.dart';
 import 'package:posthog_flutter/src/replay/network_capture_state.dart';
+import 'package:posthog_flutter/src/replay/network_payload_cleaner.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const channel = MethodChannel('posthog_flutter');
+  const replayStateChannel = MethodChannel('posthog_flutter/replay_state');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   final calls = <MethodCall>[];
@@ -37,8 +41,8 @@ void main() {
 
   Future<void> pushReplayState(Map<String, Object?> arguments) async {
     await messenger.handlePlatformMessage(
-      channel.name,
-      channel.codec.encodeMethodCall(
+      replayStateChannel.name,
+      replayStateChannel.codec.encodeMethodCall(
         MethodCall('onSessionReplayStateChanged', arguments),
       ),
       (ByteData? data) {},
@@ -50,6 +54,8 @@ void main() {
     channelError = null;
     onMethodCall = null;
     PostHogNetworkCaptureState.instance.resetForTesting();
+    PostHogNetworkCaptureState.instance.clockForTesting =
+        () => start.millisecondsSinceEpoch;
     PostHogNetworkCaptureQueue.instance.clear();
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
@@ -1154,6 +1160,711 @@ void main() {
         (networkCalls().single.arguments as Map)['url'],
         'https://us.i.posthog.com/api/conversations/v1/widget/123',
       );
+    });
+  });
+
+  group('payload capture off periods', () {
+    late PosthogFlutterIO io;
+    late int nowMs;
+
+    const active = <String, Object?>{
+      'isActive': true,
+      'explicitlyStopped': false,
+      'optedOut': false,
+      'replayActivationGeneration': 1,
+      'stopGeneration': 0,
+      'lifecycleGeneration': 0,
+      'remoteNetworkTiming': true,
+      'remoteNetworkHeaders': true,
+      'remoteNetworkBodies': true,
+    };
+
+    PostHogConfig payloadConfig() => PostHogConfig('test_project_token')
+      ..sessionReplayConfig.captureNetworkHeaders = true
+      ..sessionReplayConfig.captureNetworkBodies = true;
+
+    void capture(int startMs) => io.captureNetworkRequest(
+          url: Uri.parse('https://example.com/api'),
+          method: 'POST',
+          statusCode: 200,
+          startTime: DateTime.fromMillisecondsSinceEpoch(startMs),
+          duration: const Duration(milliseconds: 10),
+          requestHeaders: {'Content-Type': 'application/json'},
+          requestBody: '{"hello":"world"}',
+        );
+
+    Map<Object?, Object?> onlyRecord() {
+      expect(networkCalls(), hasLength(1));
+      return networkCalls().single.arguments as Map<Object?, Object?>;
+    }
+
+    void expectPayloads({required bool headers, required bool body}) {
+      final record = onlyRecord();
+      expect(record['url'], 'https://example.com/api');
+      expect(record.containsKey('requestHeaders'), headers);
+      expect(record.containsKey('requestBody'), body);
+    }
+
+    setUp(() async {
+      nowMs = start.millisecondsSinceEpoch;
+      PostHogNetworkCaptureState.instance.clockForTesting = () => nowMs;
+      io = PosthogFlutterIO();
+      await io.setup(payloadConfig());
+    });
+
+    for (final (flag, keepsHeaders, keepsBody) in [
+      ('remoteNetworkHeaders', false, true),
+      ('remoteNetworkBodies', true, false),
+      ('remoteNetworkTiming', false, false),
+    ]) {
+      test('$flag off then on strips a queued record but keeps its timing',
+          () async {
+        await pushReplayState(active);
+        capture(nowMs);
+        await pushReplayState({...active, flag: false});
+        await pushReplayState(active);
+        await flush();
+
+        expectPayloads(headers: keepsHeaders, body: keepsBody);
+      });
+
+      test('$flag off then on strips a manual call that started before it',
+          () async {
+        await pushReplayState(active);
+        final startedBefore = nowMs;
+        nowMs += 100;
+        await pushReplayState({...active, flag: false});
+        nowMs += 100;
+        await pushReplayState(active);
+        nowMs += 100;
+        capture(startedBefore);
+        await flush();
+        expectPayloads(headers: keepsHeaders, body: keepsBody);
+
+        calls.clear();
+        capture(nowMs);
+        await flush();
+        expectPayloads(headers: true, body: true);
+      });
+    }
+
+    for (final (counter, keepsHeaders, keepsBody) in [
+      ('headersDisableGeneration', false, true),
+      ('bodyDisableGeneration', true, false),
+    ]) {
+      test('a changed native $counter alone strips the payload', () async {
+        final first = {
+          ...active,
+          'headersDisableGeneration': 3,
+          'bodyDisableGeneration': 5,
+        };
+        final next = {...first, counter: 9};
+        await pushReplayState(first);
+        final startedBefore = nowMs;
+        capture(startedBefore);
+        nowMs += 100;
+        await pushReplayState(next);
+        await flush();
+        expectPayloads(headers: keepsHeaders, body: keepsBody);
+        expect(onlyRecord()['headersDisableGeneration'], 3);
+        expect(onlyRecord()['bodyDisableGeneration'], 5);
+
+        calls.clear();
+        nowMs += 100;
+        capture(startedBefore);
+        await flush();
+        expectPayloads(headers: keepsHeaders, body: keepsBody);
+
+        calls.clear();
+        capture(nowMs);
+        await flush();
+        expectPayloads(headers: true, body: true);
+        expect(onlyRecord()[counter], 9);
+      });
+    }
+
+    test('repeated active pushes keep the payload', () async {
+      await pushReplayState(active);
+      capture(nowMs);
+      nowMs += 100;
+      await pushReplayState(active);
+      await flush();
+
+      expectPayloads(headers: true, body: true);
+    });
+
+    test('an off period pushed while reset() is in flight strips the payload',
+        () async {
+      await pushReplayState(active);
+      final resetDone = Completer<Object?>();
+      onMethodCall = (call) async => switch (call.method) {
+            'reset' => await resetDone.future,
+            'getSessionReplayState' => active,
+            _ => null,
+          };
+      final reset = io.reset();
+      final automatic = PostHogNetworkCaptureState.instance.snapshotAtStart();
+      await pushReplayState({...active, 'remoteNetworkBodies': false});
+      await pushReplayState(active);
+      resetDone.complete(null);
+      await reset;
+
+      final gates = PostHogNetworkCaptureState.instance.evaluateGates(
+        start: automatic,
+        localTimingEnabled: true,
+        localHeadersEnabled: true,
+        localBodiesEnabled: true,
+      );
+      expect(gates.allowRecord, isTrue);
+      expect(gates.allowHeaders, isTrue);
+      expect(gates.allowBodies, isFalse);
+    });
+
+    test('an automatic request loses its body when bodies go off and on',
+        () async {
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      PosthogFlutterPlatformInterface.instance = io;
+      try {
+        await Posthog().setup(payloadConfig());
+        await pushReplayState(active);
+        final session = PostHogNetworkCaptureSession.start(
+          url: Uri.parse('https://example.com/api'),
+          method: 'POST',
+        );
+        expect(session.isBodyCopyStillAllowed(), isTrue);
+
+        await pushReplayState({...active, 'remoteNetworkBodies': false});
+        await pushReplayState(active);
+        expect(session.isBodyCopyStillAllowed(), isFalse);
+
+        session.finish(
+          statusCode: 200,
+          requestHeaders: {
+            'content-type': ['application/json'],
+          },
+          requestBody: const CapturedBodyPayload.text('{"hello":"world"}'),
+        );
+        await flush();
+        expectPayloads(headers: true, body: false);
+      } finally {
+        await Posthog().close();
+        PosthogFlutterPlatformInterface.instance = previousPlatform;
+      }
+    });
+
+    test('manual call that started before close() is dropped after setup()',
+        () async {
+      await pushReplayState(active);
+      nowMs += 100;
+      final startedBeforeClose = nowMs;
+      nowMs += 100;
+      await io.close();
+      nowMs += 100;
+      await io.setup(payloadConfig());
+      capture(startedBeforeClose);
+      nowMs += 100;
+      await pushReplayState({...active, 'lifecycleGeneration': 2});
+      nowMs += 100;
+      capture(startedBeforeClose);
+      await flush();
+      expect(networkCalls(), isEmpty);
+
+      capture(nowMs);
+      await flush();
+      expectPayloads(headers: true, body: true);
+    });
+
+    test('manual call that started before the first activation is timing only',
+        () async {
+      final beforeSetup = nowMs - 3600000;
+      nowMs += 100;
+      final whileUnknown = nowMs;
+      nowMs += 100;
+      await pushReplayState(active);
+      nowMs += 100;
+
+      for (final startedAt in [beforeSetup, whileUnknown]) {
+        calls.clear();
+        capture(startedAt);
+        await flush();
+        expectPayloads(headers: false, body: false);
+      }
+
+      calls.clear();
+      capture(nowMs);
+      await flush();
+      expectPayloads(headers: true, body: true);
+    });
+
+    test('close() and setup() with toggles gate each manual call on its start',
+        () async {
+      await pushReplayState(active);
+      await io.close();
+      nowMs += 100;
+      await io.setup(payloadConfig());
+      await pushReplayState({
+        ...active,
+        'lifecycleGeneration': 2,
+        'remoteNetworkBodies': false,
+      });
+      final startedWithoutBodies = nowMs;
+      nowMs += 100;
+      await pushReplayState({...active, 'lifecycleGeneration': 2});
+      capture(startedWithoutBodies);
+      await flush();
+      expectPayloads(headers: true, body: false);
+
+      calls.clear();
+      capture(nowMs);
+      await flush();
+      expectPayloads(headers: true, body: true);
+    });
+
+    test(
+        'manual call that started before a coalesced native restart is dropped',
+        () async {
+      await pushReplayState(active);
+      final startedBefore = nowMs;
+      nowMs += 100;
+      await pushReplayState({
+        ...active,
+        'replayActivationGeneration': 2,
+        'stopGeneration': 1,
+      });
+      capture(startedBefore);
+      await flush();
+      expect(networkCalls(), isEmpty);
+
+      capture(nowMs);
+      await flush();
+      expectPayloads(headers: true, body: true);
+    });
+
+    final inactive = <String, Object?>{
+      ...active,
+      'isActive': false,
+      'replayActivationGeneration': 0,
+    };
+
+    int tick() => nowMs += 100;
+
+    Future<void> expectDropped(int startedAt) async {
+      calls.clear();
+      capture(startedAt);
+      await flush();
+      expect(networkCalls(), isEmpty);
+    }
+
+    Future<void> expectTimingOnly(int startedAt) async {
+      calls.clear();
+      capture(startedAt);
+      await flush();
+      expectPayloads(headers: false, body: false);
+    }
+
+    Future<void> expectFullRecord(int startedAt) async {
+      calls.clear();
+      capture(startedAt);
+      await flush();
+      expectPayloads(headers: true, body: true);
+    }
+
+    test('an inactive push before the first activation keeps timing records',
+        () async {
+      final whileUnknown = tick();
+      tick();
+      await pushReplayState(inactive);
+      final whileInactive = tick();
+      tick();
+      await pushReplayState({...inactive, 'remoteNetworkTiming': false});
+      tick();
+      await pushReplayState(active);
+      tick();
+
+      await expectTimingOnly(whileUnknown);
+      await expectTimingOnly(whileInactive);
+      await expectFullRecord(nowMs);
+    });
+
+    for (final stopGeneration in [0, 1]) {
+      test(
+          'going inactive at stopGeneration $stopGeneration drops manual calls that started before reactivation',
+          () async {
+        await pushReplayState(active);
+        final beforeStop = tick();
+        tick();
+        await pushReplayState({
+          ...active,
+          'isActive': false,
+          'stopGeneration': stopGeneration,
+        });
+        final whileStopped = tick();
+        tick();
+        await pushReplayState({
+          ...active,
+          'replayActivationGeneration': 2,
+          'stopGeneration': stopGeneration,
+        });
+        tick();
+
+        await expectDropped(beforeStop);
+        await expectDropped(whileStopped);
+        await expectFullRecord(nowMs);
+      });
+    }
+
+    for (final counter in ['stopGeneration', 'lifecycleGeneration']) {
+      test('a changed $counter on an inactive push drops earlier manual calls',
+          () async {
+        await pushReplayState(inactive);
+        final startedBefore = tick();
+        tick();
+        await pushReplayState({...inactive, counter: 1});
+        tick();
+        await pushReplayState({...active, counter: 1});
+        tick();
+
+        await expectDropped(startedBefore);
+        await expectFullRecord(nowMs);
+      });
+
+      test('a changed $counter on the first active push drops earlier calls',
+          () async {
+        await pushReplayState(inactive);
+        final startedBefore = tick();
+        tick();
+        await pushReplayState({...active, counter: 1});
+        tick();
+
+        await expectDropped(startedBefore);
+        await expectFullRecord(nowMs);
+      });
+    }
+
+    for (final flag in ['explicitlyStopped', 'optedOut']) {
+      test('a first inactive push with $flag drops earlier manual calls',
+          () async {
+        final startedBefore = tick();
+        tick();
+        await pushReplayState({...inactive, flag: true});
+        final whileBlocked = tick();
+        tick();
+        await pushReplayState(active);
+        tick();
+
+        await expectDropped(startedBefore);
+        await expectDropped(whileBlocked);
+        await expectFullRecord(nowMs);
+      });
+    }
+
+    test('a repeated setup() keeps timing for calls that started after it',
+        () async {
+      await pushReplayState(active);
+      final beforeStop = tick();
+      tick();
+      await pushReplayState(
+          {...active, 'isActive': false, 'stopGeneration': 1});
+      tick();
+      await io.setup(payloadConfig());
+      final afterSetup = tick();
+      await expectTimingOnly(afterSetup);
+
+      tick();
+      await pushReplayState({
+        ...active,
+        'replayActivationGeneration': 2,
+        'stopGeneration': 1,
+      });
+      tick();
+      await expectDropped(beforeStop);
+      await expectTimingOnly(afterSetup);
+      await expectFullRecord(nowMs);
+    });
+
+    for (final (name, invalidate) in <(String, Future<void> Function())>[
+      ('reset()', () => io.reset()),
+      ('optOut()', () => io.optOut()),
+      (
+        'optOut() and optIn()',
+        () async {
+          await io.optOut();
+          await io.optIn();
+        }
+      ),
+    ]) {
+      test('$name before setup() keeps cold-start timing records', () async {
+        final beforeCall = tick();
+        tick();
+        await invalidate();
+        tick();
+        await io.setup(payloadConfig());
+        final afterSetup = tick();
+        tick();
+        await pushReplayState(inactive);
+        tick();
+        await pushReplayState(active);
+        tick();
+
+        await expectDropped(beforeCall);
+        await expectTimingOnly(afterSetup);
+        await expectFullRecord(nowMs);
+      });
+    }
+
+    test('close() and setup() drop only calls that started before setup()',
+        () async {
+      await pushReplayState(active);
+      final beforeClose = tick();
+      tick();
+      await io.close();
+      final whileClosed = tick();
+      tick();
+      await io.setup(payloadConfig());
+      final afterSetup = tick();
+      tick();
+      // Counters moved while closed, so they are no news to this setup.
+      const next = {'stopGeneration': 1, 'lifecycleGeneration': 2};
+      await pushReplayState({...inactive, ...next});
+      tick();
+      await pushReplayState(
+          {...active, ...next, 'replayActivationGeneration': 2});
+      tick();
+
+      await expectDropped(beforeClose);
+      await expectDropped(whileClosed);
+      await expectTimingOnly(afterSetup);
+      await expectFullRecord(nowMs);
+    });
+
+    group('setup() after close()', () {
+      const closed = {'optedOut': true, 'lifecycleGeneration': 2};
+      const reopened = {'lifecycleGeneration': 3};
+      late Completer<Object?> setupReply;
+      late Completer<Object?> stateReply;
+
+      setUp(() async {
+        setupReply = Completer<Object?>();
+        stateReply = Completer<Object?>();
+        onMethodCall = (call) async => switch (call.method) {
+              'setup' => await setupReply.future,
+              'getSessionReplayState' => await stateReply.future,
+              _ => null,
+            };
+        await pushReplayState(active);
+      });
+
+      int stateFetches() =>
+          calls.where((c) => c.method == 'getSessionReplayState').length;
+
+      Future<void> expectPushesApplied() async {
+        await pushReplayState({...active, ...reopened});
+        tick();
+        await expectFullRecord(nowMs);
+      }
+
+      for (final (name, beforeReply) in [
+        ('before', true),
+        ('after', false),
+      ]) {
+        test('ignores a close push that arrives $name the setup reply',
+            () async {
+          final beforeClose = tick();
+          tick();
+          unawaited(io.close());
+          final setup = io.setup(payloadConfig());
+          final afterSetup = tick();
+          tick();
+          if (!beforeReply) {
+            setupReply.complete(null);
+            await pumpEventQueue();
+          }
+          await pushReplayState({...inactive, ...closed});
+          await pushReplayState({...inactive, ...reopened});
+          if (beforeReply) setupReply.complete(null);
+          stateReply.complete({...inactive, ...reopened});
+          await setup;
+          // A push later than the reconcile is older than the state it set.
+          await pushReplayState({...inactive, ...closed});
+          tick();
+          await pushReplayState({...active, ...reopened});
+          tick();
+
+          await expectDropped(beforeClose);
+          await expectTimingOnly(afterSetup);
+          await expectFullRecord(nowMs);
+        });
+      }
+
+      test('an activation pushed during setup() starts payload capture',
+          () async {
+        unawaited(io.close());
+        final setup = io.setup(payloadConfig());
+        final duringSetup = tick();
+        await pushReplayState({...inactive, ...closed});
+        await pushReplayState({...active, ...reopened});
+        setupReply.complete(null);
+        stateReply.complete({...active, ...reopened});
+        tick();
+        await setup;
+        tick();
+
+        await expectTimingOnly(duringSetup);
+        await expectFullRecord(nowMs);
+      });
+
+      for (final (name, setupError, state) in <(String, Object?, Object?)>[
+        ('a PlatformException', PlatformException(code: 'x'), null),
+        ('a null state', null, null),
+        ('a state error', null, PlatformException(code: 'x')),
+      ]) {
+        test('$name does not fail setup() or block later pushes', () async {
+          unawaited(io.close());
+          final setup = io.setup(payloadConfig());
+          setupError == null
+              ? setupReply.complete(null)
+              : setupReply.completeError(setupError);
+          state == null
+              ? stateReply.complete(null)
+              : stateReply.completeError(state);
+          await setup;
+
+          expect(stateFetches(), 1);
+          await expectPushesApplied();
+        });
+      }
+
+      test('a setup() that throws does not block later pushes', () async {
+        await io.close();
+        messenger.setMockMethodCallHandler(channel, null);
+        await expectLater(
+          io.setup(payloadConfig()),
+          throwsA(isA<MissingPluginException>()),
+        );
+
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          return null;
+        });
+        await expectPushesApplied();
+      });
+
+      test('the state read does not wait for events captured during setup()',
+          () async {
+        final built = Completer<Object?>();
+        final previous = onMethodCall!;
+        onMethodCall = (call) =>
+            call.method == 'buildEvent' ? built.future : previous(call);
+        unawaited(io.close());
+        final setup = io.setup(PostHogConfig('test_project_token',
+            beforeSend: [(event) => event]));
+        final capture = io.capture(eventName: 'event');
+        setupReply.complete(null);
+        stateReply.complete({...inactive, ...reopened});
+        await pumpEventQueue();
+
+        expect(calls.map((c) => c.method), contains('buildEvent'));
+        expect(stateFetches(), 1);
+        built.complete(null);
+        await Future.wait([setup, capture]);
+      });
+
+      test('setup() reads the state only after a close()', () async {
+        setupReply.complete(null);
+        stateReply.complete(null);
+        await io.setup(payloadConfig());
+        expect(stateFetches(), 0);
+
+        await io.close();
+        await io.setup(payloadConfig());
+        expect(stateFetches(), 1);
+      });
+    });
+
+    test('setup() with optOut drops calls that started before the activation',
+        () async {
+      await io.setup(payloadConfig()..optOut = true);
+      final whileOptedOut = tick();
+      tick();
+      await io.optIn();
+      final afterOptIn = tick();
+      tick();
+      await pushReplayState(active);
+      tick();
+
+      await expectDropped(whileOptedOut);
+      await expectDropped(afterOptIn);
+      await expectFullRecord(nowMs);
+    });
+
+    test('a clock set back during a stop does not block later manual calls',
+        () async {
+      await pushReplayState(active);
+      tick();
+      await pushReplayState(
+          {...active, 'isActive': false, 'stopGeneration': 1});
+      nowMs -= 3600000;
+      await pushReplayState({
+        ...active,
+        'replayActivationGeneration': 2,
+        'stopGeneration': 1,
+      });
+      tick();
+
+      capture(nowMs);
+      await flush();
+      expect(onlyRecord()['startTimestampMs'], nowMs);
+    });
+
+    for (final header in ['gzip', 'br']) {
+      test('a String body is recorded when the headers declare $header',
+          () async {
+        await pushReplayState(active);
+        final headers = {
+          'Content-Type': 'application/json',
+          'Content-Encoding': header,
+        };
+        io.captureNetworkRequest(
+          url: Uri.parse('https://example.com/api'),
+          method: 'POST',
+          statusCode: 200,
+          startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+          duration: const Duration(milliseconds: 10),
+          requestHeaders: headers,
+          responseHeaders: headers,
+          requestBody: '{"hello":"world"}',
+          responseBody: '{"ok":true}',
+        );
+        await flush();
+
+        expect(onlyRecord()['requestBody'], '{"hello":"world"}');
+        expect(onlyRecord()['responseBody'], '{"ok":true}');
+      });
+    }
+
+    test('gzip bytes forced into a String are still omitted', () async {
+      await pushReplayState(active);
+      final compressed = latin1.decode(gzip.encode(utf8.encode('{"ok":true}')));
+      const headers = {
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+      };
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/api'),
+        method: 'POST',
+        statusCode: 200,
+        startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+        duration: const Duration(milliseconds: 10),
+        requestHeaders: headers,
+        responseHeaders: headers,
+        requestBody: compressed,
+        responseBody: compressed,
+      );
+      await flush();
+
+      expect(onlyRecord().containsKey('requestHeaders'), isTrue);
+      expect(onlyRecord().containsKey('requestBody'), isFalse);
+      expect(onlyRecord().containsKey('responseBody'), isFalse);
     });
   });
 

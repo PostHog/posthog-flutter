@@ -137,6 +137,38 @@ void main() {
     });
   });
 
+  group('trailing dot in host names', () {
+    test('is ignored by the host deny list', () {
+      for (final url in [
+        'https://api.segment.io./v1/batch',
+        'https://API.Segment.IO../v1/batch',
+      ]) {
+        expect(
+          hostDenyListMarker(Uri.parse(url)),
+          'api.segment.io is in deny list',
+          reason: url,
+        );
+      }
+      expect(hostDenyListMarker(Uri.parse('https://../v1')), isNull);
+    });
+
+    test('is ignored on both sides of the ingestion host comparison', () {
+      const dotted = 'https://us.i.posthog.com.';
+      const plain = 'https://us.i.posthog.com';
+      for (final (url, host) in [(dotted, plain), (plain, dotted)]) {
+        expect(
+          isOwnIngestionUrl(Uri.parse('$url/batch'), host),
+          isTrue,
+          reason: '$url vs $host',
+        );
+      }
+      expect(
+        isOwnIngestionUrl(Uri.parse('https://./batch'), 'https://..'),
+        isFalse,
+      );
+    });
+  });
+
   group('cleanMultiValueHeaders / sensitive header redaction', () {
     const exactSensitiveNames = [
       'authorization',
@@ -468,6 +500,44 @@ void main() {
     });
   });
 
+  group('deny list with a redirected response', () {
+    final allowed = Uri.parse('https://api.example.com/r');
+    final denied = Uri.parse('https://api.segment.io/x');
+
+    BodyEligibility evaluate(Uri url, Uri? finalUrl) => evaluateBodyEligibility(
+          url: url,
+          finalUrl: finalUrl,
+          method: 'GET',
+          isResponse: true,
+          statusCode: 200,
+          contentType: 'application/json',
+        );
+
+    test('denies on the final host or the original host', () {
+      for (final (url, finalUrl) in [(allowed, denied), (denied, allowed)]) {
+        expect(
+          evaluate(url, finalUrl).placeholder,
+          'api.segment.io is in deny list',
+          reason: '$url -> $finalUrl',
+        );
+      }
+    });
+
+    test('names the final host when both are denied', () {
+      expect(
+        evaluate(Uri.parse('https://mixpanel.com/a'), denied).placeholder,
+        'api.segment.io is in deny list',
+      );
+    });
+
+    test('captures when neither host is denied', () {
+      for (final finalUrl in [null, allowed, Uri.parse('/relative')]) {
+        expect(evaluate(allowed, finalUrl).kind, BodyEligibilityKind.capture,
+            reason: '$finalUrl');
+      }
+    });
+  });
+
   group('decodeBodyBytesStrictly', () {
     test('keeps valid UTF-8 with tab, LF, CR, and non-ASCII text', () {
       const sample = 'café\tline1\r\nline2\n';
@@ -610,6 +680,92 @@ void main() {
           'value=$invalid',
           reason: invalid,
         );
+      }
+    });
+
+    test('redacts form and percent encoded card numbers and SSNs', () {
+      final bodies = [
+        Uri(queryParameters: {'number': '4242 4242 4242 4242'}).query,
+        'number=4242%204242%204242%204242',
+        'note=card%3A4242424242424242',
+        'number=3782+822463+10005',
+        'note=ssn%3A123456789x',
+        // A malformed escape must not stop the rest of the body being decoded.
+        'a=100%&b=%zz&number=4242%204242%204242%204242&c=%4',
+        'name=%C3%A9&number=4242%2D4242%2d4242%2D4242',
+        'next=%2Fpay%3Fnumber%3D4242%25204242%25204242%25204242',
+        'payload=number%3D4242%2B4242%2B4242%2B4242',
+        'payload=number%3D4242%252B4242%252B4242%252B4242',
+        'x=%253D4242424242424242',
+        'note=ssn%25253A123456789x&progress=100%',
+      ];
+      for (final body in bodies) {
+        expect(
+          scrubBodyContent(body, isRequest: true),
+          '[SessionRecording] Request body redacted',
+          reason: body,
+        );
+        expect(
+          scrubBodyContent(body, isRequest: false),
+          '[SessionRecording] Response body redacted',
+          reason: body,
+        );
+      }
+    });
+
+    test('keeps encoded bodies without card numbers or SSNs unchanged', () {
+      for (final body in [
+        'phones=%2B1+415+555+2671',
+        'q=iphone+15+pro+256+gb',
+        '{"expr":"4000+0000+1234+5"}',
+        'at=2024-12-24T10%3A00%3A00.000%2B00%3A00',
+        'data=aGVsbG8+d29ybGQ%3D',
+        'number=4242+4242+4242+4241&progress=100%',
+        'next=%2Fpay%3Fphone%3D%252B1%2520415%2520555%2520267%26at%3D%25252F',
+      ]) {
+        expect(scrubBodyContent(body, isRequest: true), same(body),
+            reason: body);
+      }
+    });
+
+    test('redacts card numbers and SSNs behind JSON escapes', () {
+      final newlineCard = jsonEncode({'note': 'Card:\n4242424242424242'});
+      final bodies = [
+        newlineCard,
+        jsonEncode({'payload': newlineCard}),
+        jsonEncode({
+          'payload': jsonEncode({'payload': newlineCard})
+        }),
+        for (final escape in ['r', 't', 'b', 'f', '/', '"', r'\'])
+          '{"note":"Card:\\${escape}4242424242424242"}',
+        r'{"next":"/pay?number\u003d4242424242424242"}',
+        r'{"card":"4242\u00204242\u00204242\u00204242"}',
+        r'{"ssn":"\n123456789x"}',
+        r'note=%5Cn4242424242424242',
+        r'{"next":"a%3D1\u00264242424242424242"}',
+        r'{"bad":"\u12 \x \","note":"\n4242424242424242"}',
+        // Decoding \u0041 puts a letter against the number.
+        r'number=4242%204242%204242%204242\u0041',
+      ];
+      for (final body in bodies) {
+        expect(
+          scrubBodyContent(body, isRequest: true),
+          '[SessionRecording] Request body redacted',
+          reason: body,
+        );
+      }
+    });
+
+    test('keeps JSON escaped bodies without card numbers or SSNs unchanged',
+        () {
+      for (final body in [
+        jsonEncode({'note': 'Card:\n4242424242424241'}),
+        jsonEncode({'path': r'C:\new\temp\4242424242424241'}),
+        jsonEncode({'pattern': r'^\d{3}-\d{2}-\d{4}$\n'}),
+        r'{"bad":"\u12 \uZZZZ \x trailing\',
+      ]) {
+        expect(scrubBodyContent(body, isRequest: true), same(body),
+            reason: body);
       }
     });
 

@@ -167,8 +167,10 @@ class PostHogNetworkCaptureSession {
   }
 
   /// Evaluates Steps 1–3 eligibility for the response body.
+  /// [finalUrl] is where redirects ended. It only feeds the host deny list.
   BodyEligibility evaluateResponseBody({
     Uri? urlOverride,
+    Uri? finalUrl,
     required int statusCode,
     Map<String, List<String>>? responseHeaders,
     int? declaredContentLength,
@@ -188,6 +190,7 @@ class PostHogNetworkCaptureSession {
         );
     return evaluateBodyEligibility(
       url: urlOverride ?? url,
+      finalUrl: finalUrl,
       method: method,
       isResponse: true,
       statusCode: statusCode,
@@ -267,7 +270,6 @@ class PostHogNetworkCaptureSession {
     Uri? urlOverride,
     String? methodOverride,
     int? statusCode,
-    Duration? durationOverride,
     int? transferSize,
     Map<String, List<String>>? requestHeaders,
     Map<String, List<String>>? responseHeaders,
@@ -285,7 +287,7 @@ class PostHogNetworkCaptureSession {
     final config = Posthog().config;
     if (isOwnIngestionUrl(effectiveUrl, config?.host)) return;
 
-    final duration = durationOverride ?? _stopwatch.elapsed;
+    final duration = _stopwatch.elapsed;
     final platform = PosthogFlutterPlatformInterface.instance;
     final replayConfig = config?.sessionReplayConfig;
     final hasCallback = replayConfig?.maskCapturedNetworkRequest != null;
