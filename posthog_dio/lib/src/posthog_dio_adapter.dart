@@ -157,19 +157,11 @@ class _PostHogAdapter implements HttpClientAdapter {
             );
             return requestStream;
           case BodyEligibilityKind.capture:
-            final collector = BoundedByteCollector();
-            final charset = eligibility.charset;
-            return teeNetworkUint8ListStream(
+            return _RecordedRequestStream(
               requestStream,
-              collector: collector,
-              isCopyAllowed: session.isBodyCopyStillAllowed,
-              onDone: (completed) {
-                if (completed && session.isBodyCopyStillAllowed()) {
-                  pending.setRequestBody(
-                    collector.toPayload(charset: charset),
-                  );
-                }
-              },
+              session: session,
+              charset: eligibility.charset,
+              setBody: pending.setRequestBody,
             );
         }
       }
@@ -338,6 +330,58 @@ class _PostHogAdapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) => _inner.close(force: force);
+}
+
+/// A request body that is copied while the inner adapter reads it.
+///
+/// An adapter can send the same stream again, for example on a retry, so each
+/// listener gets its own copy and the one that completes last is recorded.
+class _RecordedRequestStream extends Stream<Uint8List> {
+  _RecordedRequestStream(
+    this._source, {
+    required PostHogNetworkCaptureSession session,
+    required String? charset,
+    required void Function(CapturedBodyPayload? body) setBody,
+  })  : _session = session,
+        _charset = charset,
+        _setBody = setBody;
+
+  final Stream<Uint8List> _source;
+  final PostHogNetworkCaptureSession _session;
+  final String? _charset;
+  final void Function(CapturedBodyPayload? body) _setBody;
+
+  @override
+  bool get isBroadcast => _source.isBroadcast;
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    final collector = BoundedByteCollector();
+    return teeNetworkUint8ListStream(
+      _source,
+      collector: collector,
+      isCopyAllowed: _session.isBodyCopyStillAllowed,
+      onDone: (completed) {
+        if (completed) {
+          _setBody(
+            _session.isBodyCopyStillAllowed()
+                ? collector.toPayload(charset: _charset)
+                : null,
+          );
+        }
+      },
+    ).listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
 }
 
 class _PendingRecord {

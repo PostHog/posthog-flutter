@@ -254,6 +254,21 @@ class RunnerTests: XCTestCase {
         XCTAssertNil(request["transferSize"])
     }
 
+    func testSendNetworkEventBeforeSetupNeverReachesTheSdk() {
+        PostHogSDK.shared.close()
+        let plugin = PosthogFlutterPlugin()
+        var captured = false
+        plugin.wrapperNetworkRecordCapturer = { _, _, _, _, _, _, _, _ in
+            captured = true
+            return true
+        }
+
+        plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: networkArguments())) { _ in }
+        plugin.drainDispatchQueueForTesting()
+
+        XCTAssertFalse(captured)
+    }
+
     func testDefaultNetworkCaptureGateIsClosedWhenPostHogIsNotSetUp() {
         PostHogSDK.shared.close()
 
@@ -295,6 +310,9 @@ class RunnerTests: XCTestCase {
     }
 
     func testSendNetworkEventParsesMirrorStateAndGenerationsForWrapperCapturer() throws {
+        _ = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
         struct RecordedCall {
             let request: [String: Any]
             let timestamp: Date
@@ -357,6 +375,9 @@ class RunnerTests: XCTestCase {
     }
 
     func testPayloadDisableGenerationsTravelFromStateMapToWrapperCapturer() throws {
+        _ = startCapturingSnapshots()
+        defer { PostHogSDK.shared.close() }
+
         let plugin = PosthogFlutterPlugin()
         plugin.sessionReplayNetworkCaptureStateProvider = {
             PostHogSessionReplayNetworkCaptureState(
@@ -551,6 +572,67 @@ class RunnerTests: XCTestCase {
 
         XCTAssertEqual(messenger.replayStateCalls.last.flatMap { ($0.arguments as? [String: Any])?["explicitlyStopped"] as? Bool }, true)
         XCTAssertEqual(Set(messenger.calls(on: "posthog_flutter").map(\.method)), ["onFeatureFlagsCallback"])
+    }
+
+    func testSetupRepliesAfterItsReplayStatePush() throws {
+        let previousInstance = PosthogFlutterPlugin.instance
+        PostHogSDK.shared.close()
+        let engine = FlutterEngine(name: "posthog-setup-order-test")
+        let baseRegistrar = try XCTUnwrap(engine.registrar(forPlugin: "PosthogFlutterPlugin"))
+        let messenger = SpyBinaryMessenger()
+        let registrar = SpyPluginRegistrar(baseRegistrar: baseRegistrar, messenger: messenger)
+        PosthogFlutterPlugin.register(with: registrar)
+        let plugin = try XCTUnwrap(PosthogFlutterPlugin.instance)
+        defer {
+            plugin.detachFromEngine(for: registrar)
+            PostHogSDK.shared.close()
+            PosthogFlutterPlugin.instance = previousInstance
+        }
+        let arguments: [String: Any] = [
+            "projectToken": "setup-order-test",
+            "host": "http://127.0.0.1:1",
+            "preloadFeatureFlags": false,
+            "captureApplicationLifecycleEvents": false,
+            "sessionReplay": true,
+        ]
+
+        // The second setup() is ignored natively but still pushes the state.
+        for attempt in 1 ... 2 {
+            let pushedBefore = messenger.replayStateCalls.count
+            var pushedAtReply: Int?
+            let replied = expectation(description: "setup \(attempt) replied")
+            plugin.handle(FlutterMethodCall(methodName: "setup", arguments: arguments)) { _ in
+                pushedAtReply = messenger.replayStateCalls.count
+                replied.fulfill()
+            }
+            wait(for: [replied], timeout: 5)
+            XCTAssertGreaterThan(try XCTUnwrap(pushedAtReply), pushedBefore, "setup \(attempt)")
+        }
+
+        // A state that changes before the push is sent must not be overwritten by an older one.
+        var remoteHeaders = false
+        plugin.sessionReplayNetworkCaptureStateProvider = {
+            PostHogSessionReplayNetworkCaptureState(
+                replayActive: true,
+                optedOut: false,
+                explicitlyStopped: false,
+                replayActivationGeneration: 1,
+                stopGeneration: 0,
+                lifecycleGeneration: 1,
+                remoteNetworkTimingEnabled: true,
+                remoteRecordHeaders: remoteHeaders,
+                remoteRecordBody: false
+            )
+        }
+        var headersAtReply: Bool?
+        let replied = expectation(description: "setup with a changed state replied")
+        plugin.handle(FlutterMethodCall(methodName: "setup", arguments: arguments)) { _ in
+            headersAtReply = (messenger.replayStateCalls.last?.arguments as? [String: Any])?["remoteNetworkHeaders"] as? Bool
+            replied.fulfill()
+        }
+        remoteHeaders = true
+        wait(for: [replied], timeout: 5)
+        XCTAssertEqual(headersAtReply, true)
     }
 
     private final class SpyPluginRegistrar: NSObject, FlutterPluginRegistrar {

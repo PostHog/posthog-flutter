@@ -186,43 +186,50 @@ Stream<T> _teeStream<T extends List<int>>(
   controller = StreamController<T>(
     sync: true,
     onListen: () {
-      subscription = source.listen(
-        (chunk) {
-          // Copy errors must never reach the app or affect chunk delivery.
-          if (!finished && !collector.discarded && !collector.failed) {
-            try {
-              if (!isCopyAllowed()) {
-                collector.discard();
-              } else {
-                if (copyHook != null) {
-                  copyHook(chunk);
+      try {
+        subscription = source.listen(
+          (chunk) {
+            // Copy errors must never reach the app or affect chunk delivery.
+            if (!finished && !collector.discarded && !collector.failed) {
+              try {
+                if (!isCopyAllowed()) {
+                  collector.discard();
+                } else {
+                  if (copyHook != null) {
+                    copyHook(chunk);
+                  }
+                  collector.add(chunk);
                 }
-                collector.add(chunk);
+              } catch (_) {
+                collector.markFailed();
               }
-            } catch (_) {
-              collector.markFailed();
             }
-          }
-          deliveredBytes += chunk.length;
-          // Before the add: the app can cancel inside it, as Stream.first does.
-          if (deliveredBytes > 0 && deliveredBytes == expectedBytes) {
+            deliveredBytes += chunk.length;
+            // Before the add: the app can cancel inside it, as Stream.first does.
+            if (deliveredBytes > 0 && deliveredBytes == expectedBytes) {
+              finish(true);
+            }
+            controller.add(chunk);
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            collector.discard();
+            finish(false);
+            controller.addError(error, stackTrace);
+          },
+          onDone: () {
+            subscription = null;
             finish(true);
-          }
-          controller.add(chunk);
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          collector.discard();
-          finish(false);
-          controller.addError(error, stackTrace);
-        },
-        onDone: () {
-          subscription = null;
-          finish(true);
-          if (!controller.isClosed) {
-            unawaited(controller.close());
-          }
-        },
-      );
+            if (!controller.isClosed) {
+              unawaited(controller.close());
+            }
+          },
+        );
+      } catch (error, stackTrace) {
+        // The controller would report this throw as uncaught and never end.
+        finish(false);
+        controller.addError(error, stackTrace);
+        unawaited(controller.close());
+      }
     },
     onPause: () => subscription?.pause(),
     onResume: () => subscription?.resume(),

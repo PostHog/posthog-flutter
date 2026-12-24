@@ -171,7 +171,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         registrar.publish(instance)
         #if os(iOS)
             if !PostHogSDK.shared.getDistinctId().isEmpty {
-                instance.pushReplayNetworkState(instance.sessionReplayNetworkCaptureStateProvider())
+                instance.pushCurrentReplayNetworkState()
             }
         #endif
     }
@@ -235,6 +235,15 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             let arguments = replayNetworkStateMap(captureState)
             DispatchQueue.main.async { [weak self] in
                 self?.replayStateChannel?.invokeMethod("onSessionReplayStateChanged", arguments: arguments)
+            }
+        }
+
+        /// Reads the state only when it is sent, so it can't follow a newer one from the listener.
+        private func pushCurrentReplayNetworkState() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let arguments = self.replayNetworkStateMap(self.sessionReplayNetworkCaptureStateProvider())
+                self.replayStateChannel?.invokeMethod("onSessionReplayStateChanged", arguments: arguments)
             }
         }
     #endif
@@ -1487,6 +1496,9 @@ extension PosthogFlutterPlugin {
                     request["responseBody"] = responseBody
                 }
 
+                // Before setup() this call can't record, but it reports an opted-out state
+                // that makes Dart drop other requests in flight.
+                guard !PostHogSDK.shared.getDistinctId().isEmpty else { return }
                 let date = Date(timeIntervalSince1970: TimeInterval(startMs) / 1000)
                 if let wrapperCapturer = self.wrapperNetworkRecordCapturer {
                     _ = wrapperCapturer(
@@ -1703,10 +1715,14 @@ extension PosthogFlutterPlugin {
             PosthogFlutterPlugin.setupPostHog(args, anchor: self)
             #if os(iOS)
                 if !PostHogSDK.shared.getDistinctId().isEmpty {
-                    pushReplayNetworkState(sessionReplayNetworkCaptureStateProvider())
+                    pushCurrentReplayNetworkState()
                 }
+                // Pushes are queued on main, so an inline reply can overtake them and
+                // Dart's setup() would complete before it knows the replay state.
+                DispatchQueue.main.async { result(nil) }
+            #else
+                result(nil)
             #endif
-            result(nil)
         } else {
             _badArgumentError(result)
         }

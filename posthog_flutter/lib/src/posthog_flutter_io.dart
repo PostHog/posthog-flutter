@@ -1541,9 +1541,14 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
         transferSize: transferSize,
         startSnapshot: startSnapshot,
         configProvider: () => _config ?? Posthog().config,
-        singleValueRequestHeaders: allowHeadersAtStart ? requestHeaders : null,
+        // Copied because the queue reads them after the app may change them.
+        singleValueRequestHeaders: allowHeadersAtStart && requestHeaders != null
+            ? Map.of(requestHeaders)
+            : null,
         singleValueResponseHeaders:
-            allowHeadersAtStart ? responseHeaders : null,
+            allowHeadersAtStart && responseHeaders != null
+                ? Map.of(responseHeaders)
+                : null,
         requestBody: requestPayload,
         responseBody: responsePayload,
         emitter: sendCleanedNetworkRequest,

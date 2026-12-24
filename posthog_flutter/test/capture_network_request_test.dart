@@ -1352,6 +1352,104 @@ void main() {
       }
     });
 
+    for (final (name, repeated) in [
+      ('first setup() is sent as timing only', false),
+      ('repeated setup() without the mask is dropped', true),
+    ]) {
+      test('an automatic request in flight across the $name', () async {
+        final previousPlatform = PosthogFlutterPlatformInterface.instance;
+        PosthogFlutterPlatformInterface.instance = io;
+        try {
+          PostHogNetworkCaptureState.instance.resetForTesting();
+          final config = payloadConfig();
+          if (repeated) {
+            config.sessionReplayConfig.maskCapturedNetworkRequest =
+                (request) => request;
+            await Posthog().setup(config);
+            await pushReplayState(active);
+          }
+          final session = PostHogNetworkCaptureSession.start(
+            url: Uri.parse('https://example.com/api'),
+            method: 'POST',
+          );
+          expect(session.isBodyCopyStillAllowed(), repeated);
+
+          config.sessionReplayConfig.maskCapturedNetworkRequest = null;
+          await Posthog().setup(config);
+          await pushReplayState(active);
+          session.finish(
+            statusCode: 200,
+            requestHeaders: {
+              'content-type': ['application/json'],
+            },
+            requestBody: const CapturedBodyPayload.text('{"hello":"world"}'),
+          );
+          await flush();
+          if (repeated) {
+            expect(networkCalls(), isEmpty);
+          } else {
+            expectPayloads(headers: false, body: false);
+          }
+        } finally {
+          await Posthog().close();
+          PosthogFlutterPlatformInterface.instance = previousPlatform;
+        }
+      });
+    }
+
+    test('header maps changed after the call do not change the record',
+        () async {
+      await pushReplayState(active);
+      final requestHeaders = {'x-request-id': '1'};
+      final responseHeaders = {'x-request-id': '1'};
+      io.captureNetworkRequest(
+        url: Uri.parse('https://example.com/api'),
+        method: 'GET',
+        startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+        duration: const Duration(milliseconds: 10),
+        requestHeaders: requestHeaders,
+        responseHeaders: responseHeaders,
+      );
+      requestHeaders['x-request-id'] = '2';
+      responseHeaders.clear();
+      await flush();
+
+      expect(onlyRecord()['requestHeaders'], {'x-request-id': '1'});
+      expect(onlyRecord()['responseHeaders'], {'x-request-id': '1'});
+    });
+
+    test('a header map that throws never reaches the app', () async {
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      PosthogFlutterPlatformInterface.instance = io;
+      addTearDown(
+          () => PosthogFlutterPlatformInterface.instance = previousPlatform);
+      final headers =
+          <Object, Object>{'x-request-id': 1}.cast<String, String>();
+      expect(() => Map.of(headers), throwsA(isA<TypeError>()));
+      void captureThrowing() => Posthog().captureNetworkRequest(
+            url: Uri.parse('https://example.com/api'),
+            method: 'GET',
+            startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+            duration: const Duration(milliseconds: 10),
+            requestHeaders: headers,
+          );
+
+      await pushReplayState(active);
+      expect(captureThrowing, returnsNormally);
+      await flush();
+      expect(networkCalls(), isEmpty);
+
+      // With header capture off the map is not read, so timing is kept.
+      await pushReplayState({
+        ...active,
+        'remoteNetworkHeaders': false,
+        'remoteNetworkBodies': false,
+      });
+      captureThrowing();
+      await flush();
+      expectPayloads(headers: false, body: false);
+    });
+
     test('manual call that started before close() is dropped after setup()',
         () async {
       await pushReplayState(active);

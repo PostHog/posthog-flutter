@@ -97,6 +97,9 @@ class PostHogHttpClient extends http.BaseClient {
         resHeaders = _snapshotHeaders(response.headers);
       } catch (_) {}
     }
+    // The body checks below need each value whole.
+    final recordedResHeaders =
+        session.shouldCaptureHeaders ? _splitListHeaders(resHeaders) : null;
 
     if (!session.shouldCaptureBodies) {
       _finishSafely(
@@ -104,7 +107,7 @@ class PostHogHttpClient extends http.BaseClient {
         statusCode: statusCode,
         transferSize: transferSize,
         requestHeaders: reqHeaders,
-        responseHeaders: resHeaders,
+        responseHeaders: recordedResHeaders,
       );
       return response;
     }
@@ -130,7 +133,7 @@ class PostHogHttpClient extends http.BaseClient {
         statusCode: statusCode,
         transferSize: transferSize,
         requestHeaders: reqHeaders,
-        responseHeaders: resHeaders,
+        responseHeaders: recordedResHeaders,
         requestBody: reqBody,
       );
       return response;
@@ -143,7 +146,7 @@ class PostHogHttpClient extends http.BaseClient {
           statusCode: statusCode,
           transferSize: transferSize,
           requestHeaders: reqHeaders,
-          responseHeaders: resHeaders,
+          responseHeaders: recordedResHeaders,
           requestBody: reqBody,
         );
         return response;
@@ -153,7 +156,7 @@ class PostHogHttpClient extends http.BaseClient {
           statusCode: statusCode,
           transferSize: transferSize,
           requestHeaders: reqHeaders,
-          responseHeaders: resHeaders,
+          responseHeaders: recordedResHeaders,
           requestBody: reqBody,
           responseBody: CapturedBodyPayload.placeholder(
             eligibility.placeholder!,
@@ -161,36 +164,50 @@ class PostHogHttpClient extends http.BaseClient {
         );
         return response;
       case BodyEligibilityKind.capture:
-        final collector = BoundedByteCollector(
-          sniffUndecodedGzip: _hasGzipContentEncoding(resHeaders),
-        );
-        final capturedSession = session;
-        // Capture scalars only so `request` (and its bodyBytes) can be GC'd
-        // while the response stream is open.
-        final body = RecordedBodyStream(
-          response.stream,
-          session: capturedSession,
-          collector: collector,
-          charset: eligibility.charset,
-          transferSize: transferSize,
-          expectedBytes:
-              unencodedContentLength(resHeaders, response.contentLength),
-          record: ({required transferSize, required responseBody}) =>
-              _finishSafely(
-            capturedSession,
+        // Wrapping reads more getters and validates their values. The response
+        // is still unlistened here, so it can be returned as it is.
+        try {
+          final collector = BoundedByteCollector(
+            sniffUndecodedGzip: _hasGzipContentEncoding(resHeaders),
+          );
+          final capturedSession = session;
+          // Capture scalars only so `request` (and its bodyBytes) can be GC'd
+          // while the response stream is open.
+          final body = RecordedBodyStream(
+            response.stream,
+            session: capturedSession,
+            collector: collector,
+            charset: eligibility.charset,
+            transferSize: transferSize,
+            expectedBytes:
+                unencodedContentLength(resHeaders, response.contentLength),
+            record: ({required transferSize, required responseBody}) =>
+                _finishSafely(
+              capturedSession,
+              statusCode: statusCode,
+              transferSize: transferSize,
+              requestHeaders: reqHeaders,
+              responseHeaders: recordedResHeaders,
+              requestBody: reqBody,
+              responseBody: responseBody,
+            ),
+          );
+          return wrapStreamedResponse(
+            response,
+            body,
+            onDetach: body.finishIncomplete,
+          );
+        } catch (_) {
+          _finishSafely(
+            session,
             statusCode: statusCode,
             transferSize: transferSize,
             requestHeaders: reqHeaders,
-            responseHeaders: resHeaders,
+            responseHeaders: recordedResHeaders,
             requestBody: reqBody,
-            responseBody: responseBody,
-          ),
-        );
-        return wrapStreamedResponse(
-          response,
-          body,
-          onDetach: body.finishIncomplete,
-        );
+          );
+          return response;
+        }
     }
   }
 
@@ -205,6 +222,34 @@ class PostHogHttpClient extends http.BaseClient {
       for (final entry in headers.entries) entry.key: <String>[entry.value],
     };
   }
+
+  // Lists of plain tokens. In other headers, a comma can be part of the value.
+  static const _listHeaders = {
+    'accept-ranges',
+    'access-control-allow-headers',
+    'access-control-allow-methods',
+    'access-control-expose-headers',
+    'allow',
+    'cache-control',
+    'content-encoding',
+    'content-language',
+    'vary',
+    'via',
+  };
+
+  // package:http joins repeated headers with a bare comma.
+  static Map<String, List<String>>? _splitListHeaders(
+    Map<String, List<String>>? headers,
+  ) =>
+      headers?.map(
+        (name, values) => MapEntry(
+          name,
+          _listHeaders.contains(name.toLowerCase()) &&
+                  !values.single.contains('"')
+              ? [for (final value in values.single.split(',')) value.trim()]
+              : values,
+        ),
+      );
 
   static bool _hasGzipContentEncoding(Map<String, List<String>>? headers) {
     for (final value in headerValues(headers, 'content-encoding')) {

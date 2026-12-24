@@ -293,6 +293,37 @@ void main() {
       expect(doneResults, [false]);
     });
 
+    test('a source that throws on listen fails the read and ends it', () async {
+      final source = StreamController<List<int>>();
+      source.stream.listen(null);
+      final collector = BoundedByteCollector();
+      final doneResults = <bool>[];
+      final events = <Object>[];
+      final uncaught = <Object>[];
+      final teed = teeNetworkByteStream(
+        source.stream,
+        collector: collector,
+        isCopyAllowed: () => true,
+        onDone: doneResults.add,
+      );
+
+      runZonedGuarded(
+        () => teed.listen(
+          events.add,
+          onError: events.add,
+          onDone: () => events.add('done'),
+        ),
+        (error, _) => uncaught.add(error),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events, [isStateError, 'done']);
+      expect(uncaught, isEmpty);
+      expect(doneResults, [false]);
+      expect(collector.discarded, isTrue);
+      expect(() => teed.listen(null), throwsStateError);
+    });
+
     test(
         'isCopyAllowed returning false mid-stream discards buffer while delivering all chunks',
         () async {

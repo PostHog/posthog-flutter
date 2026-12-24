@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-// ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
@@ -142,6 +141,25 @@ class _FakeAdapter implements HttpClientAdapter {
   void close({bool force = false}) => closedWithForce = force;
 }
 
+class _SendingAdapter implements HttpClientAdapter {
+  _SendingAdapter(this.send);
+
+  final Future<void> Function(Stream<Uint8List> requestStream) send;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    await send(requestStream!);
+    return ResponseBody.fromString('ok', 200);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 // Fails on a header sent twice under different casings.
 Map<String, Object?> _lowerKeys(Map<String, Object?> headers) {
   final lower = {
@@ -245,7 +263,7 @@ void main() {
     PosthogFlutterPlatformInterface.instance = previous;
   });
 
-  Dio newDio(_FakeAdapter adapter,
+  Dio newDio(HttpClientAdapter adapter,
       [List<Interceptor> interceptors = const []]) {
     final dio = Dio()..httpClientAdapter = adapter;
     dio.interceptors.addAll(interceptors);
@@ -1210,6 +1228,150 @@ void main() {
       expect(platform.calls[1].requestBody, expectedEncoded);
     });
 
+    group('a request stream sent more than once', () {
+      Future<void> sendTwice(
+        Stream<Uint8List> source,
+        Future<void> Function(Stream<Uint8List> requestStream) send,
+      ) async {
+        await configureReplay();
+        final response =
+            await newDio(_SendingAdapter(send)).httpClientAdapter.fetch(
+                  RequestOptions(
+                    path: 'https://example.com/resend',
+                    method: 'POST',
+                    data: 'in memory',
+                    contentType: Headers.textPlainContentType,
+                  ),
+                  source,
+                  null,
+                );
+        await response.stream.drain<void>();
+        await _drainMacrotasks();
+        expect(platform.calls, hasLength(1));
+      }
+
+      // Emits 'body 1' to the first listener, 'body 2' to the second, and so on.
+      Stream<Uint8List> numberedBodies() {
+        var listens = 0;
+        return Stream.multi((controller) {
+          controller
+            ..add(utf8.encode('body ${++listens}'))
+            ..close();
+        });
+      }
+
+      test('reaches the inner adapter each time and is recorded once',
+          () async {
+        await configureReplay();
+        final sent = <String>[];
+        final dio = newDio(
+          _SendingAdapter((requestStream) async {
+            try {
+              sent.add(await utf8.decodeStream(requestStream));
+              throw StateError('first transport failed');
+            } on StateError {
+              sent.add(await utf8.decodeStream(requestStream));
+            }
+          }),
+        );
+
+        final response =
+            await dio.post<Object?>('https://example.com', data: {'a': 1});
+        await _drainMacrotasks();
+
+        expect(response.statusCode, 200);
+        expect(sent, ['{"a":1}', '{"a":1}']);
+        expect(platform.calls.single.requestBody, '{"a":1}');
+      });
+
+      test('records the body that completed last', () async {
+        await sendTwice(numberedBodies(), (requestStream) async {
+          await requestStream.drain<void>();
+          await requestStream.drain<void>();
+        });
+
+        expect(platform.calls.single.requestBody, 'body 2');
+      });
+
+      test('records the whole body after a partial first send', () async {
+        final source = Stream.fromIterable([
+          utf8.encode('in '),
+          utf8.encode('memory'),
+        ]);
+        await sendTwice(source, (requestStream) async {
+          await requestStream.first;
+          await requestStream.drain<void>();
+        });
+
+        expect(platform.calls.single.requestBody, 'in memory');
+      });
+
+      test('keeps the sent body when a later send is cancelled', () async {
+        await sendTwice(numberedBodies(), (requestStream) async {
+          await requestStream.drain<void>();
+          await requestStream.listen(null).cancel();
+        });
+
+        expect(platform.calls.single.requestBody, 'body 1');
+      });
+
+      test('keeps the sent body when a later send fails', () async {
+        var listens = 0;
+        final failure = StateError('source failed');
+        final source = Stream<Uint8List>.multi((controller) {
+          controller.add(utf8.encode('body'));
+          if (++listens == 2) controller.addError(failure);
+          controller.close();
+        });
+        await sendTwice(source, (requestStream) async {
+          await requestStream.drain<void>();
+          await expectLater(
+            requestStream.drain<void>(),
+            throwsA(same(failure)),
+          );
+        });
+
+        expect(platform.calls.single.requestBody, 'body');
+      });
+
+      test('keeps the body of a send that outruns a cancelled one', () async {
+        await sendTwice(numberedBodies(), (requestStream) async {
+          final first = requestStream.drain<void>();
+          final second = requestStream.listen(null)..pause();
+          await first;
+          await second.cancel();
+        });
+
+        expect(platform.calls.single.requestBody, 'body 1');
+      });
+
+      for (final isBroadcast in [true, false]) {
+        test('is broadcast like its source ($isBroadcast)', () async {
+          final source = Stream<Uint8List>.multi(
+            (controller) => controller.close(),
+            isBroadcast: isBroadcast,
+          );
+          await sendTwice(source, (requestStream) async {
+            expect(requestStream.isBroadcast, isBroadcast);
+          });
+        });
+      }
+
+      test('fails with the error of a source that allows one listener',
+          () async {
+        final source = StreamController<Uint8List>()
+          ..add(utf8.encode('body'))
+          ..close();
+        await sendTwice(source.stream, (requestStream) async {
+          expect(source.hasListener, isFalse);
+          await requestStream.drain<void>();
+          await expectLater(requestStream.drain<void>(), throwsStateError);
+        });
+
+        expect(platform.calls.single.requestBody, 'body');
+      });
+    });
+
     test('skips FormData with files, Stream, and gzip request bodies',
         () async {
       await configureReplay();
@@ -1289,6 +1451,43 @@ void main() {
       expect(call.transferSize, 10);
       expect(call.responseBody, 'hello back');
       expect(call.duration >= const Duration(milliseconds: 20), isTrue);
+    });
+
+    test('a response stream that was already read fails instead of hanging',
+        () async {
+      await configureReplay();
+      fakeAsync((async) {
+        final source = Stream.value(utf8.encode('body'))..listen(null);
+        final dio = newDio(
+          _FakeAdapter(
+            body: ResponseBody(
+              source,
+              200,
+              headers: {
+                'content-type': ['text/plain'],
+              },
+            ),
+          ),
+        );
+        Object? failure;
+        final uncaught = <Object>[];
+        runZonedGuarded(
+          () => dio
+              .get<Object?>('https://example.com/read')
+              .then<void>((_) {}, onError: (Object e) => failure = e),
+          (error, _) => uncaught.add(error),
+        );
+        async.elapse(Duration.zero);
+
+        expect(
+          failure,
+          isA<DioException>().having((e) => e.error, 'error', isStateError),
+        );
+        expect(uncaught, isEmpty);
+        expect(platform.calls, hasLength(1));
+        expect(platform.calls.single.statusCode, 200);
+        expect(platform.calls.single.responseBody, isNull);
+      });
     });
 
     test('early cancel drops partial body and omits transferSize', () async {

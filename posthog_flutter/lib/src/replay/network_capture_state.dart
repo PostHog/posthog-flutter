@@ -116,9 +116,10 @@ class _RemotePayloadSwitch {
         time.millisecondsSinceEpoch >= enabledAt;
   }
 
-  /// Forgets the project's settings on setup() and close(). Not a disable: the
-  /// lifecycle generation already drops requests in flight.
+  /// Forgets the project's settings on setup() and close(). Counts as a
+  /// disable, because an off period can pass unseen until the next push.
   void clear() {
+    if (_enabled) disableGeneration++;
     _enabled = false;
     _enabledAtMs = null;
     nativeDisableGeneration = null;
@@ -153,6 +154,7 @@ class PostHogNetworkCaptureState {
   /// clobbering local `setup()`, `stopSessionRecording()`, `optOut()`,
   /// `reset()`, or `close()` state before native settles and reconciles.
   int? _pendingSetupOpSeq;
+  bool _wasSetUp = false;
   bool _nativeStateSeen = false;
   final Set<int> _pendingStopOpSeqs = <int>{};
   bool _pendingStopFromUnknown = false;
@@ -461,7 +463,10 @@ class PostHogNetworkCaptureState {
   /// pushes until [onSetupSettled].
   int onSetup({required bool optOut, bool holdAfterClose = false}) {
     final afterClose = _closedHold || _pendingSetupOpSeq != null;
-    _dartLifecycleGeneration++;
+    // Requests from before the first setup() are still recorded. A repeated one
+    // can change the config, masking included, under a request in flight.
+    if (_wasSetUp || optOut || _closedHold) _dartLifecycleGeneration++;
+    _wasSetUp = true;
     _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;
     _pendingNativeStopFloor = null;
@@ -814,6 +819,7 @@ class PostHogNetworkCaptureState {
     _headersSwitch = _RemotePayloadSwitch();
     _bodiesSwitch = _RemotePayloadSwitch();
     _pendingSetupOpSeq = null;
+    _wasSetUp = false;
     _nativeStateSeen = false;
     _pendingStopOpSeqs.clear();
     _pendingStopFromUnknown = false;

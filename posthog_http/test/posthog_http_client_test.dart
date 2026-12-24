@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-// ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -123,6 +122,38 @@ class _UrlResponse extends http.StreamedResponse
 
   @override
   Uri get url => _url ?? (throw StateError('url'));
+}
+
+// Fails the getter named by [broken], which is read only when it is wrapped.
+class _BrokenGetterResponse extends http.StreamedResponse {
+  _BrokenGetterResponse()
+      : super(
+          Stream.value(utf8.encode('{"ok":true}')),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+
+  // Set after construction, which reads contentLength.
+  String? broken;
+
+  T _read<T>(String getter, T value) =>
+      broken == getter ? throw StateError(getter) : value;
+
+  @override
+  int? get contentLength =>
+      broken == 'negative contentLength' ? -1 : super.contentLength;
+
+  @override
+  bool get isRedirect => _read('isRedirect', false);
+
+  @override
+  bool get persistentConnection => _read('persistentConnection', true);
+
+  @override
+  String? get reasonPhrase => _read('reasonPhrase', null);
+
+  @override
+  http.BaseRequest? get request => _read('request', null);
 }
 
 class _RespondingClient extends http.BaseClient {
@@ -878,6 +909,87 @@ void main() {
       await flushMacrotasks();
 
       expect(platform.calls.single.responseBody, 'ok more');
+    });
+
+    for (final broken in [
+      'negative contentLength',
+      'isRedirect',
+      'persistentConnection',
+      'reasonPhrase',
+      'request',
+    ]) {
+      test('a response that cannot be wrapped ($broken) is returned unread',
+          () async {
+        await enableReplayPayloads();
+        final response = _BrokenGetterResponse()..broken = broken;
+        final request = http.Request('POST', Uri.parse('https://example.com'))
+          ..headers['content-type'] = 'text/plain'
+          ..body = 'sent';
+
+        final result = await PostHogHttpClient(
+          inner: _RespondingClient(response),
+        ).send(request);
+
+        expect(result, same(response));
+        expect(await result.stream.bytesToString(), '{"ok":true}');
+        await flushMacrotasks();
+
+        final call = platform.calls.single;
+        expect(call.statusCode, 200);
+        expect(call.requestBody, 'sent');
+        expect(call.responseHeaders?['content-type'], 'application/json');
+        expect(call.responseBody, isNull);
+      });
+    }
+
+    for (final bodies in [false, true]) {
+      test('joins repeated response headers with ", " (bodies: $bodies)',
+          () async {
+        await enableReplayPayloads(captureBodies: bodies);
+        final client = PostHogHttpClient(
+          inner: MockClient((_) async => http.Response(
+                'ok',
+                200,
+                headers: {
+                  'content-type': 'text/plain',
+                  'Vary': 'Accept-Encoding,Origin',
+                  'cache-control': 'private="a,b",no-store',
+                  'content-location': '/items?ids=1,2',
+                  'etag': '"a,b"',
+                  'x-geo': '51.5,-0.12',
+                },
+              )),
+        );
+
+        await client.get(Uri.parse('https://example.com'));
+        await flushMacrotasks();
+
+        final headers = platform.calls.single.responseHeaders;
+        expect(headers?['vary'], 'Accept-Encoding, Origin');
+        expect(headers?['cache-control'], 'private="a,b",no-store');
+        expect(headers?['content-location'], '/items?ids=1,2');
+        expect(headers?['etag'], '"a,b"');
+        expect(headers?['x-geo'], '51.5,-0.12');
+      });
+    }
+
+    test('a listed content encoding still omits the response body', () async {
+      await enableReplayPayloads();
+      final client = PostHogHttpClient(
+        inner: MockClient((_) async => http.Response(
+              'ok',
+              200,
+              headers: {
+                'content-type': 'text/plain',
+                'content-encoding': 'gzip, br',
+              },
+            )),
+      );
+
+      await client.get(Uri.parse('https://example.com'));
+      await flushMacrotasks();
+
+      expect(platform.calls.single.responseBody, isNull);
     });
 
     group('response url', () {

@@ -1120,6 +1120,182 @@ void main() {
       );
     });
 
+    group('a request in flight when setup() is called', () {
+      // Lifecycle generation 0 is native's first setup, and a repeated setup()
+      // changes no native counter, so only the Dart guards can drop here.
+      void activate() => activateMirror(state, lifecycleGen: 0);
+
+      NetworkGateEvaluation gates(NetworkCaptureStartSnapshot start) =>
+          state.evaluateGates(
+            start: start,
+            localTimingEnabled: true,
+            localHeadersEnabled: true,
+            localBodiesEnabled: true,
+          );
+
+      void expectTimingOnly(NetworkCaptureStartSnapshot start) {
+        final result = gates(start);
+        expect(result.allowRecord, isTrue);
+        expect(result.allowHeaders, isFalse);
+        expect(result.allowBodies, isFalse);
+        expect(
+          state.isBodyCopyStillAllowed(
+            start: start,
+            localTimingEnabled: true,
+            localBodiesEnabled: true,
+          ),
+          isFalse,
+        );
+      }
+
+      test('keeps its timing across the first setup()', () {
+        final start = state.snapshotAtStart();
+        state.onSetup(optOut: false, holdAfterClose: true);
+        expectTimingOnly(start);
+        activate();
+        expectTimingOnly(start);
+      });
+
+      test('keeps its timing but not its payloads when native was set up first',
+          () {
+        activate();
+        final start = state.snapshotAtStart();
+        expect(gates(start).allowBodies, isTrue);
+
+        state.onSetup(optOut: false, holdAfterClose: true);
+        expectTimingOnly(start);
+        activate();
+        expectTimingOnly(start);
+      });
+
+      late int lastSetup;
+      int setup({bool optOut = false}) =>
+          lastSetup = state.onSetup(optOut: optOut, holdAfterClose: true);
+
+      for (final (name, invalidate) in <(String, void Function())>[
+        (
+          'close() and setup()',
+          () {
+            state.onClose();
+            setup();
+          }
+        ),
+        (
+          'close() and two setup() calls before the first settles',
+          () {
+            state.onClose();
+            setup();
+            setup();
+          }
+        ),
+        (
+          'close() and two setup() calls after the first settled',
+          () {
+            state.onClose();
+            state.onSetupSettled(opSeq: setup());
+            setup();
+          }
+        ),
+        (
+          'setup() with optOut, then setup() without',
+          () {
+            setup(optOut: true);
+            setup();
+          }
+        ),
+        (
+          'setup() with optOut, then optIn()',
+          () {
+            setup(optOut: true);
+            state.onOptIn();
+          }
+        ),
+        (
+          'a stored opt-out that native reports after setup(), then optIn()',
+          () {
+            setup();
+            state.applyNativeState(isActive: false, optedOut: true);
+            state.onOptIn();
+          }
+        ),
+        (
+          'a pending stopSessionRecording()',
+          () {
+            state.onManagedStopSessionRecording();
+            setup();
+          }
+        ),
+        (
+          'a pending reset()',
+          () {
+            state.onReset();
+            setup();
+          }
+        ),
+        (
+          'a pending optOut()',
+          () {
+            state.onOptOut();
+            setup();
+          }
+        ),
+        (
+          'a pending optOut() and optIn()',
+          () {
+            state.onOptOut();
+            state.onOptIn();
+            setup();
+          }
+        ),
+        (
+          'setup() with optOut, then a native state that is not opted out',
+          () {
+            setup(optOut: true);
+            state.applyNativeState(isActive: false, optedOut: false);
+          }
+        ),
+        (
+          'a repeated setup()',
+          () {
+            setup();
+            setup();
+          }
+        ),
+      ]) {
+        for (final startedActive in [false, true]) {
+          test(
+              'is dropped after $name when it started '
+              '${startedActive ? 'active' : 'before the first native state'}',
+              () {
+            if (startedActive) activate();
+            final start = state.snapshotAtStart();
+            invalidate();
+            expect(gates(start).allowRecord, isFalse);
+            state.onSetupSettled(opSeq: lastSetup);
+            activate();
+            expect(state.mirrorState, PostHogNetworkReplayMirrorState.active);
+            expect(gates(start).allowRecord, isFalse);
+          });
+        }
+      }
+
+      test('is dropped when it started between close() and setup()', () {
+        state.onClose();
+        final start = state.snapshotAtStart();
+        state.onSetupSettled(opSeq: setup());
+        activate();
+        expect(gates(start).allowRecord, isFalse);
+      });
+
+      test('is dropped when it started while opted out', () {
+        state.onOptOut();
+        final start = state.snapshotAtStart();
+        setup();
+        activate();
+        expect(gates(start).allowRecord, isFalse);
+      });
+    });
+
     group('a setup() after close() that native has not settled', () {
       const inactive = PostHogNetworkReplayMirrorState.knownInactive;
       const unknown = PostHogNetworkReplayMirrorState.unknown;
