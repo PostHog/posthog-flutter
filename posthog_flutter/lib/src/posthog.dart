@@ -11,10 +11,13 @@ import 'logs/posthog_log_record.dart';
 import 'logs/posthog_log_severity.dart';
 import 'logs/posthog_logger.dart';
 import 'posthog_config.dart';
+import 'posthog_flutter_io.dart';
 import 'posthog_flutter_platform_interface.dart';
 import 'posthog_internal_events.dart';
 import 'posthog_observer.dart';
 import 'replay/mask/posthog_mask_controller.dart';
+import 'replay/network_capture_queue.dart';
+import 'replay/network_capture_state.dart';
 import 'util/logging.dart';
 import 'utils/project_token.dart';
 
@@ -34,6 +37,13 @@ class Posthog {
   /// it to re-arm Flutter capture for the recording native opt-in restarts,
   /// and a replay the caller already stopped is left stopped.
   bool _restartSessionReplayOnEnable = false;
+
+  /// `PosthogFlutterIO` owns mirror updates on mobile; `Posthog` only mirrors
+  /// lifecycle transitions for non-IO test fakes and never on Web/Desktop.
+  static bool get _shouldSyncMirrorInFacade =>
+      !kIsWeb &&
+      _posthog is! PosthogFlutterIO &&
+      _posthog is! UnsupportedNetworkReplayPlatform;
 
   /// Returns the singleton PostHog client instance.
   factory Posthog() {
@@ -102,6 +112,10 @@ class Posthog {
 
     _config = config; // Store the config
     _restartSessionReplayOnEnable = false;
+    if (_shouldSyncMirrorInFacade) {
+      PostHogNetworkCaptureState.instance.onSetup(optOut: config.optOut);
+      PostHogNetworkCaptureQueue.instance.resetCallbackErrorLog();
+    }
 
     // The mask controller singleton may predate this setup() (or a previous
     // setup() built it with different masking flags); without a refresh the
@@ -519,8 +533,17 @@ class Posthog {
     // Bumped before the platform call because native rotates inside that round
     // trip.
     PostHogInternalEvents.requestReplaySessionReset();
+    final syncMirror = _shouldSyncMirrorInFacade;
+    final opSeq =
+        syncMirror ? PostHogNetworkCaptureState.instance.onReset() : null;
     FeatureFlagsListeners.instance.clear();
-    await _posthog.reset();
+    try {
+      await _posthog.reset();
+    } finally {
+      if (syncMirror && opSeq != null) {
+        PostHogNetworkCaptureState.instance.onResetSettled(opSeq: opSeq);
+      }
+    }
   }
 
   /// Opts the current user out of data collection.
@@ -529,6 +552,9 @@ class Posthog {
   ///
   /// Returns a [Future] that completes when the opt-out request has been queued.
   Future<void> optOut() async {
+    final syncMirror = _shouldSyncMirrorInFacade;
+    final opSeq =
+        syncMirror ? PostHogNetworkCaptureState.instance.onOptOut() : null;
     // Uninstall Flutter-specific integrations when opting out
     _uninstallFlutterIntegrations();
     // Skipped on web: posthog-js drops replay while opted out, and restarting
@@ -541,7 +567,13 @@ class Posthog {
     // Native opt-out stops replay itself. A native stopSessionRecording() here
     // would record that the app stopped replay, so native opt-in would not
     // restart it.
-    await _posthog.optOut();
+    try {
+      await _posthog.optOut();
+    } finally {
+      if (syncMirror && opSeq != null) {
+        PostHogNetworkCaptureState.instance.onOptOutSettled(opSeq: opSeq);
+      }
+    }
   }
 
   /// Opts the current user back in to data collection.
@@ -551,6 +583,9 @@ class Posthog {
   ///
   /// Returns a [Future] that completes when the opt-in request has been queued.
   Future<void> optIn() async {
+    if (_shouldSyncMirrorInFacade) {
+      PostHogNetworkCaptureState.instance.onOptIn();
+    }
     final config = _config;
     if (config != null) {
       _installFlutterIntegrations(config);
@@ -1309,6 +1344,10 @@ class Posthog {
     _currentScreen = null;
     _restartSessionReplayOnEnable = false;
     PostHogInternalEvents.sessionRecordingActive.value = false;
+    if (_shouldSyncMirrorInFacade) {
+      PostHogNetworkCaptureState.instance.onClose();
+      PostHogNetworkCaptureQueue.instance.clear();
+    }
     // Forced rather than keyed on observing a new session id, because the
     // platforms disagree on whether close() rotates the session at all — the
     // recording that follows must start clean either way.
@@ -1392,7 +1431,15 @@ class Posthog {
       // previous session's latch, even where the platform keeps the same id.
       PostHogInternalEvents.requestReplaySessionReset();
     }
+    final syncMirror = _shouldSyncMirrorInFacade;
+    final opSeq = syncMirror
+        ? PostHogNetworkCaptureState.instance.onManagedStartSessionRecording()
+        : null;
     await _posthog.startSessionRecording(resumeCurrent: resumeCurrent);
+    if (syncMirror) {
+      PostHogNetworkCaptureState.instance
+          .onManagedStartSessionRecordingSettled(opSeq: opSeq);
+    }
     PostHogInternalEvents.sessionRecordingActive.value = true;
   }
 
@@ -1404,7 +1451,18 @@ class Posthog {
   ///
   /// **Windows/Linux:** not supported.
   Future<void> stopSessionRecording() async {
-    await _posthog.stopSessionRecording();
+    final syncMirror = _shouldSyncMirrorInFacade;
+    final opSeq = syncMirror
+        ? PostHogNetworkCaptureState.instance.onManagedStopSessionRecording()
+        : null;
+    try {
+      await _posthog.stopSessionRecording();
+    } finally {
+      if (syncMirror) {
+        PostHogNetworkCaptureState.instance
+            .onManagedStopSessionRecordingSettled(opSeq: opSeq);
+      }
+    }
     PostHogInternalEvents.sessionRecordingActive.value = false;
   }
 
@@ -1420,14 +1478,32 @@ class Posthog {
   ///
   /// Call it from a network adapter or around your own HTTP client. Pass a null
   /// [statusCode] when there was no response, and a null [transferSize] when
-  /// the size is unknown. Dropped when [PostHogSessionReplayConfig.captureNetworkTelemetry]
-  /// or the project's "Capture network requests" replay setting is off, or when
-  /// session replay is not active. Never throws and does not block the caller.
+  /// the size is unknown. Never throws and does not block the caller.
   ///
-  /// Credentials in the URL (`user:password@`) are removed. The rest is recorded
-  /// as given, query string included, so strip secrets before passing it.
-  /// Before remote config first loads, iOS drops requests
-  /// and Android records them.
+  /// The call is dropped when:
+  /// - [PostHogSessionReplayConfig.captureNetworkTelemetry] is off.
+  /// - The project's "Capture network requests" replay setting is off, or has
+  ///   not loaded yet on a first launch.
+  /// - Session replay is not active.
+  /// - The URL is not `http` or `https`, or is one of PostHog's own ingestion
+  ///   endpoints on [PostHogConfig.host].
+  /// - The request started before a replay stop, [reset], [optOut] or [close],
+  ///   or before replay or the SDK started again after it.
+  ///
+  /// A request that started before replay first became active is recorded
+  /// without headers and bodies.
+  ///
+  /// Optional [requestHeaders], [responseHeaders], [requestBody], and
+  /// [responseBody] are recorded only when the matching local option
+  /// ([PostHogSessionReplayConfig.captureNetworkHeaders] /
+  /// [PostHogSessionReplayConfig.captureNetworkBodies]) is enabled, and the
+  /// remote project setting and session replay have both been on since
+  /// [startTime].
+  ///
+  /// Credentials (`user:password@`, `user@`) and `#fragment` are removed from
+  /// the URL. The rest is recorded as given, query string included, so strip
+  /// secrets before passing it or use
+  /// [PostHogSessionReplayConfig.maskCapturedNetworkRequest].
   ///
   /// **Web, Windows, Linux and macOS:** not supported, the call does nothing.
   void captureNetworkRequest({
@@ -1437,6 +1513,10 @@ class Posthog {
     required DateTime startTime,
     required Duration duration,
     int? transferSize,
+    Map<String, String>? requestHeaders,
+    Map<String, String>? responseHeaders,
+    String? requestBody,
+    String? responseBody,
   }) {
     try {
       _posthog.captureNetworkRequest(
@@ -1446,6 +1526,10 @@ class Posthog {
         startTime: startTime,
         duration: duration,
         transferSize: transferSize,
+        requestHeaders: requestHeaders,
+        responseHeaders: responseHeaders,
+        requestBody: requestBody,
+        responseBody: responseBody,
       );
     } catch (e) {
       printIfDebug('Exception on captureNetworkRequest: $e');

@@ -352,6 +352,10 @@ abstract class PosthogFlutterPlatformInterface extends PlatformInterface {
     required DateTime startTime,
     required Duration duration,
     int? transferSize,
+    Map<String, String>? requestHeaders,
+    Map<String, String>? responseHeaders,
+    String? requestBody,
+    String? responseBody,
   }) {}
 
   // TODO: missing capture with more parameters

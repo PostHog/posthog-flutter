@@ -42,7 +42,12 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     #endif
 
     static var instance: PosthogFlutterPlugin?
-    private var channel: FlutterMethodChannel?
+    var channel: FlutterMethodChannel?
+    #if os(iOS)
+        // Flutter buffers one message per channel until Dart installs a handler, so
+        // on `channel` a replay state push would evict a waiting flags load.
+        private var replayStateChannel: FlutterMethodChannel?
+    #endif
 
     // Events built for the Dart beforeSend callbacks, keyed by uuid, until Dart
     // sends or drops them. Main-thread confined, like the channel callbacks.
@@ -56,6 +61,9 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
     private static let nativeBeforeSendLock = NSLock()
     private static var nativeBeforeSend: [BeforeSendBlock] = []
     private var featureFlagsSubscription: PostHogFeatureFlagsSubscription?
+    #if os(iOS)
+        private var replayNetworkStateUnsubscribe: (@Sendable () -> Void)?
+    #endif
 
     // Dart's feature flags lifecycle, sent with setup, reset and close. Each
     // flags notification carries the one current when it fired, so Dart can
@@ -121,10 +129,19 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         featureFlagsSubscription = PostHogSDK.shared.onFeatureFlags { [weak self] loaded in
             self?.featureFlagsDidUpdate(loaded)
         }
+        #if os(iOS)
+            replayNetworkStateUnsubscribe = PostHogSDK.shared.onSessionReplayNetworkCaptureStateChanged { [weak self] state in
+                self?.pushReplayNetworkState(state)
+            }
+        #endif
     }
 
     deinit {
         featureFlagsSubscription?.unsubscribe()
+        #if os(iOS)
+            replayNetworkStateUnsubscribe?()
+            replayNetworkStateUnsubscribe = nil
+        #endif
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -137,6 +154,12 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         #endif
         let instance = PosthogFlutterPlugin()
         instance.channel = methodChannel
+        #if os(iOS)
+            instance.replayStateChannel = FlutterMethodChannel(
+                name: "posthog_flutter/replay_state",
+                binaryMessenger: registrar.messenger()
+            )
+        #endif
         PosthogFlutterPlugin.instance = instance
         // Setup already ran (an early `initPlugin()` or another engine) and settled the prewarm;
         // prewarming again would hold taps for a user who is opted out or disabled push-open capture.
@@ -145,6 +168,12 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
             initPlugin()
         }
         registrar.addMethodCallDelegate(instance, channel: methodChannel)
+        registrar.publish(instance)
+        #if os(iOS)
+            if !PostHogSDK.shared.getDistinctId().isEmpty {
+                instance.pushCurrentReplayNetworkState()
+            }
+        #endif
     }
 
     func featureFlagsDidUpdate(_ loaded: PostHogFeatureFlagsLoaded) {
@@ -167,9 +196,55 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
                                               target: .global(qos: .utility))
 
     #if os(iOS)
-        var networkCaptureGate: () -> Bool = {
-            PostHogSDK.shared.isSessionReplayNetworkTimingEnabledRemotely()
-                && PostHogSDK.shared.isSessionReplayActive()
+        private var customNetworkCaptureGate: (() -> Bool)?
+        var networkCaptureGate: () -> Bool {
+            get {
+                customNetworkCaptureGate ?? {
+                    PostHogSDK.shared.isSessionReplayNetworkTimingEnabledRemotely()
+                        && PostHogSDK.shared.isSessionReplayActive()
+                }
+            }
+            set {
+                customNetworkCaptureGate = newValue
+            }
+        }
+
+        var sessionReplayNetworkCaptureStateProvider: () -> PostHogSessionReplayNetworkCaptureState = {
+            PostHogSDK.shared.sessionReplayNetworkCaptureState()
+        }
+
+        var wrapperNetworkRecordCapturer: (([String: Any], Date, PostHogWrapperNetworkStartMirrorState, Int?, Int?, Int?, UInt64?, UInt64?) -> Bool)?
+
+        private func replayNetworkStateMap(_ captureState: PostHogSessionReplayNetworkCaptureState) -> [String: Any] {
+            [
+                "isActive": captureState.replayActive,
+                "remoteNetworkTiming": captureState.remoteNetworkTimingEnabled,
+                "remoteNetworkHeaders": captureState.remoteRecordHeaders,
+                "remoteNetworkBodies": captureState.remoteRecordBody,
+                "explicitlyStopped": captureState.explicitlyStopped,
+                "replayActivationGeneration": captureState.replayActivationGeneration,
+                "stopGeneration": captureState.stopGeneration,
+                "lifecycleGeneration": captureState.lifecycleGeneration,
+                "headersDisableGeneration": captureState.headersDisableGeneration,
+                "bodyDisableGeneration": captureState.bodyDisableGeneration,
+                "optedOut": captureState.optedOut,
+            ]
+        }
+
+        private func pushReplayNetworkState(_ captureState: PostHogSessionReplayNetworkCaptureState) {
+            let arguments = replayNetworkStateMap(captureState)
+            DispatchQueue.main.async { [weak self] in
+                self?.replayStateChannel?.invokeMethod("onSessionReplayStateChanged", arguments: arguments)
+            }
+        }
+
+        /// Reads the state only when it is sent, so it can't follow a newer one from the listener.
+        private func pushCurrentReplayNetworkState() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let arguments = self.replayNetworkStateMap(self.sessionReplayNetworkCaptureStateProvider())
+                self.replayStateChannel?.invokeMethod("onSessionReplayStateChanged", arguments: arguments)
+            }
         }
     #endif
 
@@ -1035,7 +1110,21 @@ extension PosthogFlutterPlugin {
                 }
             }
         }
+        let detachingInstance = self
+        if Thread.isMainThread {
+            if PosthogFlutterPlugin.instance === detachingInstance {
+                PosthogFlutterPlugin.instance = nil
+            }
+        } else {
+            DispatchQueue.main.async {
+                if PosthogFlutterPlugin.instance === detachingInstance {
+                    PosthogFlutterPlugin.instance = nil
+                }
+            }
+        }
         #if os(iOS)
+            replayNetworkStateUnsubscribe?()
+            replayNetworkStateUnsubscribe = nil
             DispatchQueue.main.async { [weak self] in
                 self?.stopOcclusionDetector()
             }
@@ -1368,12 +1457,18 @@ extension PosthogFlutterPlugin {
 
             let statusCode = (args["statusCode"] as? NSNumber)?.intValue
             let transferSize = (args["transferSize"] as? NSNumber)?.int64Value
+            let requestHeaders = Self.stringDictionary(args["requestHeaders"])
+            let responseHeaders = Self.stringDictionary(args["responseHeaders"])
+            let requestBody = args["requestBody"] as? String
+            let responseBody = args["responseBody"] as? String
+            let startMirrorState = Self.parseStartMirrorState(args["startMirrorState"] as? String)
+            let replayActivationGeneration = (args["replayActivationGeneration"] as? NSNumber)?.intValue
+            let stopGeneration = (args["stopGeneration"] as? NSNumber)?.intValue
+            let lifecycleGeneration = (args["lifecycleGeneration"] as? NSNumber)?.intValue
+            let headersDisableGeneration = (args["headersDisableGeneration"] as? NSNumber)?.uint64Value
+            let bodyDisableGeneration = (args["bodyDisableGeneration"] as? NSNumber)?.uint64Value
 
             dispatchQueue.async {
-                guard self.networkCaptureGate() else {
-                    return
-                }
-
                 var request: [String: Any] = [
                     "name": url,
                     "method": method,
@@ -1388,14 +1483,58 @@ extension PosthogFlutterPlugin {
                 if let transferSize, transferSize > 0 {
                     request["transferSize"] = transferSize
                 }
+                if let requestHeaders {
+                    request["requestHeaders"] = requestHeaders
+                }
+                if let responseHeaders {
+                    request["responseHeaders"] = responseHeaders
+                }
+                if let requestBody {
+                    request["requestBody"] = requestBody
+                }
+                if let responseBody {
+                    request["responseBody"] = responseBody
+                }
 
-                let snapshotData: [String: Any] = [
-                    "type": 6,
-                    "data": ["plugin": "rrweb/network@1", "payload": ["requests": [request]]],
-                    "timestamp": startMs,
-                ]
+                // Before setup() this call can't record, but it reports an opted-out state
+                // that makes Dart drop other requests in flight.
+                guard !PostHogSDK.shared.getDistinctId().isEmpty else { return }
                 let date = Date(timeIntervalSince1970: TimeInterval(startMs) / 1000)
-                PostHogSDK.shared.capture("$snapshot", properties: ["$snapshot_source": "mobile", "$snapshot_data": [snapshotData]], timestamp: date)
+                if let wrapperCapturer = self.wrapperNetworkRecordCapturer {
+                    _ = wrapperCapturer(
+                        request,
+                        date,
+                        startMirrorState,
+                        replayActivationGeneration,
+                        stopGeneration,
+                        lifecycleGeneration,
+                        headersDisableGeneration,
+                        bodyDisableGeneration
+                    )
+                    return
+                }
+                if let customGate = self.customNetworkCaptureGate {
+                    guard customGate() else {
+                        return
+                    }
+                    let snapshotData: [String: Any] = [
+                        "type": 6,
+                        "data": ["plugin": "rrweb/network@1", "payload": ["requests": [request]]],
+                        "timestamp": startMs,
+                    ]
+                    PostHogSDK.shared.capture("$snapshot", properties: ["$snapshot_source": "mobile", "$snapshot_data": [snapshotData]], timestamp: date)
+                    return
+                }
+                PostHogSDK.shared.captureWrapperReplayNetworkRecord(
+                    request,
+                    timestamp: date,
+                    startMirrorState: startMirrorState,
+                    startReplayActivationGeneration: replayActivationGeneration,
+                    startStopGeneration: stopGeneration,
+                    startLifecycleGeneration: lifecycleGeneration,
+                    startHeadersDisableGeneration: headersDisableGeneration,
+                    startBodyDisableGeneration: bodyDisableGeneration
+                )
             }
 
             result(nil)
@@ -1403,6 +1542,32 @@ extension PosthogFlutterPlugin {
             result(nil)
         #endif
     }
+
+    #if os(iOS)
+        private static func stringDictionary(_ value: Any?) -> [String: String]? {
+            guard let raw = value as? [String: Any], !raw.isEmpty else {
+                return nil
+            }
+            var filtered: [String: String] = [:]
+            for (key, entry) in raw {
+                if let stringValue = entry as? String {
+                    filtered[key] = stringValue
+                }
+            }
+            return filtered.isEmpty ? nil : filtered
+        }
+
+        private static func parseStartMirrorState(_ raw: String?) -> PostHogWrapperNetworkStartMirrorState {
+            switch raw {
+            case "active":
+                return .active
+            case "knownInactive", "known-inactive":
+                return .knownInactive
+            default:
+                return .unknown
+            }
+        }
+    #endif
 
     private func sendFullSnapshot(_ call: FlutterMethodCall,
                                   result: @escaping FlutterResult)
@@ -1479,9 +1644,8 @@ extension PosthogFlutterPlugin {
             // Neither read mutates session state: getSessionId() is hard-wired
             // readOnly: true, matching peekSessionId() on Android. The send still
             // resolves the session and so still applies expiry.
-            var state: [String: Any] = [
-                "isActive": PostHogSDK.shared.isSessionReplayActive(),
-            ]
+            let captureState = sessionReplayNetworkCaptureStateProvider()
+            var state = replayNetworkStateMap(captureState)
             if let sessionId = PostHogSDK.shared.getSessionId() {
                 state["sessionId"] = sessionId
             }
@@ -1549,7 +1713,16 @@ extension PosthogFlutterPlugin {
         if let args = call.arguments as? [String: Any] {
             builtEvents.removeAll()
             PosthogFlutterPlugin.setupPostHog(args, anchor: self)
-            result(nil)
+            #if os(iOS)
+                if !PostHogSDK.shared.getDistinctId().isEmpty {
+                    pushCurrentReplayNetworkState()
+                }
+                // Pushes are queued on main, so an inline reply can overtake them and
+                // Dart's setup() would complete before it knows the replay state.
+                DispatchQueue.main.async { result(nil) }
+            #else
+                result(nil)
+            #endif
         } else {
             _badArgumentError(result)
         }

@@ -7,6 +7,7 @@ import 'posthog.dart';
 import 'posthog_event.dart';
 import 'posthog_flutter_platform_interface.dart';
 import 'replay/mask/posthog_text_mask.dart';
+import 'replay/posthog_captured_network_request.dart';
 
 /// Callback to intercept and modify events before they are sent to PostHog.
 ///
@@ -782,6 +783,57 @@ class PostHogSessionReplayConfig {
   ///
   /// Default: true. Android and iOS only.
   var captureNetworkTelemetry = true;
+
+  /// Record request and response headers into the session replay Network tab.
+  ///
+  /// Both this option and the project's "Header capture" replay setting must
+  /// be enabled, along with [captureNetworkTelemetry] and active session
+  /// replay. Sensitive headers are replaced with `redacted` before
+  /// [maskCapturedNetworkRequest] runs.
+  ///
+  /// Headers added by the underlying platform network stack after Dart HTTP
+  /// hooks (such as `User-Agent`, `Accept-Encoding`, or cookie-jar `Cookie`
+  /// headers) are not visible to Dart adapters and are not captured.
+  ///
+  /// This is a Dart-side gate and is not passed to the native SDK.
+  ///
+  /// Default: false. Android and iOS only.
+  var captureNetworkHeaders = false;
+
+  /// Record request and response bodies into the session replay Network tab.
+  ///
+  /// Both this option and the project's "Capture body" replay setting must
+  /// be enabled, along with [captureNetworkTelemetry] and active session
+  /// replay. Bodies over 1,000,000 bytes, binary payloads, protobuf/gRPC,
+  /// server-sent events, undecoded compressed payloads, and bodies on denied
+  /// hosts are excluded or replaced before [maskCapturedNetworkRequest] runs.
+  ///
+  /// This is a Dart-side gate and is not passed to the native SDK.
+  ///
+  /// Default: false. Android and iOS only.
+  var captureNetworkBodies = false;
+
+  /// Optional callback to modify or drop captured network requests before they
+  /// are queued for session replay.
+  ///
+  /// Mandatory cleaning (URL credential and fragment removal, own-ingestion
+  /// filtering, sensitive header redaction, body eligibility, host deny list,
+  /// and the 1,000,000-byte size cap) runs before this callback and is not
+  /// reapplied after it.
+  ///
+  /// When set, this callback replaces the default body-content scrubber
+  /// (payment cards, US SSNs, and sensitive keywords). Return `null` to drop
+  /// the request. If the callback throws, the error is caught per record and
+  /// the record is dropped without falling back to the default scrubber or
+  /// affecting the application's HTTP request.
+  ///
+  /// Runs asynchronously on a later event-loop task (`Timer.run`) after
+  /// response delivery returns to the caller.
+  ///
+  /// Default: null. Android and iOS only.
+  PostHogCapturedNetworkRequest? Function(
+    PostHogCapturedNetworkRequest request,
+  )? maskCapturedNetworkRequest;
 
   /// Enable masking of all text and text input fields.
   /// Default: true. Wrap known-safe Flutter content in `PostHogUnmaskWidget`

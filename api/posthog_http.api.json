@@ -83,7 +83,7 @@
         "packageDependencies": [
             {
                 "packageName": "http",
-                "packageVersion": ">=1.0.0 <2.0.0"
+                "packageVersion": ">=1.2.0 <2.0.0"
             },
             {
                 "packageName": "posthog_flutter",

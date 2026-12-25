@@ -18,7 +18,7 @@ make analyzeDart
 make checkFormatKotlin
 make checkFormatSwift
 (cd posthog_flutter && flutter test)
-(cd posthog_flutter && flutter test --platform chrome test/posthog_flutter_web_handler_test.dart test/posthog_flutter_web_setup_test.dart test/posthog_widget_web_test.dart test/posthog_widget_test.dart test/web_before_send_test.dart test/web_canvas_mask_provider_test.dart)
+(cd posthog_flutter && flutter test --platform chrome test/posthog_flutter_web_handler_test.dart test/posthog_flutter_web_setup_test.dart test/posthog_widget_web_test.dart test/posthog_widget_test.dart test/web_before_send_test.dart test/web_canvas_mask_provider_test.dart test/posthog_error_tracking_web_test.dart test/network_capture_web_smoke_test.dart)
 (cd posthog_flutter && flutter test --platform chrome --wasm test/posthog_isolate_error_handler_web_test.dart)
 (cd posthog_dio && flutter test)
 (cd posthog_http && flutter test)
