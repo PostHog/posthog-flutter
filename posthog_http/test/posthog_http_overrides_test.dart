@@ -1603,21 +1603,23 @@ void main() {
       expect(platform.calls.single.transferSize, isNull);
     });
 
+    Future<void> dropMidBody(HttpRequest request) async {
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      socket.write(
+        'HTTP/1.1 200 OK\r\n'
+        'Content-Type: text/plain\r\n'
+        'Content-Length: 100\r\n'
+        '\r\n'
+        'partial',
+      );
+      await socket.flush();
+      socket.destroy();
+    }
+
     test('mid-body stream error forwards error unchanged and omits body/size',
         () async {
       await enableReplayPayloads();
-      handler = (request) async {
-        final socket = await request.response.detachSocket(writeHeaders: false);
-        socket.write(
-          'HTTP/1.1 200 OK\r\n'
-          'Content-Type: text/plain\r\n'
-          'Content-Length: 100\r\n'
-          '\r\n'
-          'partial',
-        );
-        await socket.flush();
-        socket.destroy();
-      };
+      handler = dropMidBody;
 
       Object? caught;
       await withHook(() async {
@@ -1638,6 +1640,34 @@ void main() {
       expect(platform.calls.single.statusCode, 200);
       expect(platform.calls.single.responseBody, isNull);
       expect(platform.calls.single.transferSize, isNull);
+    });
+
+    test('mid-body stream error without onError adds no unhandled error',
+        () async {
+      await enableReplayPayloads();
+      handler = dropMidBody;
+
+      final received = <int>[];
+      final uncaught = <Object>[];
+      final done = Completer<void>();
+      await runZonedGuarded(
+        () => withHook(() async {
+          final client = HttpClient();
+          final request = await client.getUrl(url('/err'));
+          final response = await request.close();
+          response.listen(received.addAll, onDone: done.complete);
+          await done.future;
+          client.close(force: true);
+        }),
+        (error, _) => uncaught.add(error),
+      );
+      await flushMacrotasks();
+
+      expect(utf8.decode(received), 'partial');
+      expect(uncaught, isEmpty);
+      expect(platform.calls, hasLength(1));
+      expect(platform.calls.single.statusCode, 200);
+      expect(platform.calls.single.responseBody, isNull);
     });
 
     group('unread response', () {

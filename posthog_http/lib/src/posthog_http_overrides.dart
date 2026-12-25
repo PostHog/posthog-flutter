@@ -1104,7 +1104,8 @@ class _RecordingHttpClientResponse extends Stream<List<int>>
   }) =>
       _body.listen(
         onData,
-        onError: onError,
+        // dart:io drops a body error when the app passes no handler.
+        onError: onError ?? (Object _, StackTrace __) {},
         onDone: onDone,
         cancelOnError: cancelOnError,
       );
