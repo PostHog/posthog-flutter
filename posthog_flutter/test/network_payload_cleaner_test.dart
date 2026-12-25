@@ -769,6 +769,38 @@ void main() {
       }
     });
 
+    test('redacts keywords behind form, percent and JSON escapes', () {
+      final escapedKey = r'{"\u0070assword":"hunter2"}';
+      for (final (body, keyword) in [
+        (escapedKey, 'password'),
+        (r'{"p\u0041SSWORD":"hunter2"}', 'password'),
+        (jsonEncode({'payload': escapedKey}), 'password'),
+        (
+          jsonEncode({
+            'payload': jsonEncode({'payload': escapedKey})
+          }),
+          'password'
+        ),
+        ('p%61ssword=hunter2', 'password'),
+        ('next=%2Fa%3Ft%256Fken%3Dabc', 'token'),
+        (r'{"api\u005fkey":"abc"}', 'api_key'),
+        (r'{"token":"abc","\u0070assword":"hunter2"}', 'token'),
+      ]) {
+        expect(
+          scrubBodyContent(body, isRequest: true),
+          '[SessionRecording] Request body redacted as might contain: $keyword',
+          reason: body,
+        );
+      }
+      expect(
+        scrubBodyContent(
+          r'{"\u0070assword":"x","note":"\n4242424242424242"}',
+          isRequest: false,
+        ),
+        '[SessionRecording] Response body redacted',
+      );
+    });
+
     test('does not redact timestamps or UUIDs', () {
       const timestamp = '{"ts":1760000000008}';
       const uuid = '{"id":"a2086e30-2564-40d2-b260-074641cd3b89"}';

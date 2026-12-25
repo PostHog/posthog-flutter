@@ -713,11 +713,13 @@ int utf8ByteLength(String text, {int? limit}) {
 String scrubBodyContent(String body, {required bool isRequest}) {
   final direction = isRequest ? 'Request' : 'Response';
 
-  if (_containsCardOrSsnAtAnyEncoding(body)) {
-    return '[SessionRecording] $direction body redacted';
+  String? matchedKeyword;
+  for (final text in _decodedTexts(body)) {
+    if (_containsCardOrSsn(text)) {
+      return '[SessionRecording] $direction body redacted';
+    }
+    matchedKeyword ??= _findFirstScrubberKeyword(text);
   }
-
-  final matchedKeyword = _findFirstScrubberKeyword(body);
   if (matchedKeyword != null) {
     return '[SessionRecording] $direction body redacted as might contain: $matchedKeyword';
   }
@@ -729,38 +731,35 @@ String scrubBodyContent(String body, {required bool isRequest}) {
 /// cap bounds the work on inputs like `%252525...`.
 const int _maxDecodePasses = 3;
 
-/// Form, percent and JSON escapes hide separators, so scan each decoded text
-/// too. Form escapes are also decoded on their own, because a decoded JSON
-/// escape can put a letter against a number that was delimited before.
-bool _containsCardOrSsnAtAnyEncoding(String body) {
-  if (_containsCardOrSsn(body)) return true;
+/// Form, percent and JSON escapes hide keywords and separators, so scan [body]
+/// and each decoded text. Form escapes are also decoded on their own, because a
+/// decoded JSON escape can put a letter against a number that was delimited
+/// before.
+Iterable<String> _decodedTexts(String body) sync* {
+  yield body;
   // Without a backslash at any level, the JSON passes repeat the form passes.
   var sawBackslash = body.contains(r'\');
-  final foundInForm = _containsCardOrSsnWhenDecoded(body, (text) {
-    final decoded = _decodeFormEscapes(text);
-    sawBackslash = sawBackslash || decoded.contains(r'\');
-    return decoded;
-  });
-  return foundInForm ||
-      sawBackslash &&
-          _containsCardOrSsnWhenDecoded(body, _decodeJsonAndFormEscapes);
+  for (final text in _decodePasses(body, _decodeFormEscapes)) {
+    sawBackslash = sawBackslash || text.contains(r'\');
+    yield text;
+  }
+  if (sawBackslash) yield* _decodePasses(body, _decodeJsonAndFormEscapes);
 }
 
-bool _containsCardOrSsnWhenDecoded(
+Iterable<String> _decodePasses(
   String body,
   String Function(String) decode,
-) {
+) sync* {
   var text = body;
   for (var pass = 0; pass < _maxDecodePasses; pass++) {
     if (!(text.contains('+') || text.contains('%') || text.contains(r'\'))) {
-      return false;
+      return;
     }
     final decoded = decode(text);
-    if (decoded == text) return false;
-    if (_containsCardOrSsn(decoded)) return true;
+    if (decoded == text) return;
+    yield decoded;
     text = decoded;
   }
-  return false;
 }
 
 bool _containsCardOrSsn(String text) =>
