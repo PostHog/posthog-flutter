@@ -997,7 +997,7 @@ void main() {
         ('https://api.segment.io/x', 'api.segment.io is in deny list'),
         ('//api.segment.io/x', 'api.segment.io is in deny list'),
         ('https://cdn.example.com/x', '{"ok":true}'),
-        ('/relative', '{"ok":true}'),
+        ('/relative', null),
         ('https://api.example.com/r', '{"ok":true}'),
         (null, null),
       ]) {
@@ -1018,6 +1018,78 @@ void main() {
           expect(call.url, Uri.parse('https://api.example.com/r'));
         });
       }
+    });
+
+    test('an unknown final host omits only the response body', () async {
+      await enableReplayPayloads();
+      final client = PostHogHttpClient(
+        inner: _RespondingClient(_UrlResponse(Uri.parse('/relative'))),
+      );
+
+      await client.post(
+        Uri.parse('https://api.example.com/r'),
+        body: 'request body',
+      );
+      await flushMacrotasks();
+
+      final call = platform.calls.single;
+      expect(call.requestBody, 'request body');
+      expect(call.responseHeaders, {'content-type': 'application/json'});
+      expect(call.responseBody, isNull);
+    });
+
+    test('a denied original host keeps its marker after a relative redirect',
+        () async {
+      await enableReplayPayloads();
+      final client = PostHogHttpClient(
+        inner: _RespondingClient(_UrlResponse(Uri.parse('/relative'))),
+      );
+
+      await client.get(Uri.parse('https://api.segment.io/r'));
+      await flushMacrotasks();
+
+      expect(
+        platform.calls.single.responseBody,
+        'api.segment.io is in deny list',
+      );
+    });
+
+    test('a relative redirect on a denied host records no response body',
+        () async {
+      await enableReplayPayloads();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final location = switch (request.uri.path) {
+          '/start' => 'http://api.segment.io/a',
+          '/a' => '/b',
+          _ => null,
+        };
+        if (location == null) {
+          request.response
+            ..headers.contentType = ContentType.text
+            ..write('denied body');
+        } else {
+          request.response
+            ..statusCode = 302
+            ..headers.set('location', location);
+        }
+        await request.response.close();
+      });
+      final ioClient = HttpClient()
+        ..connectionFactory = (url, proxyHost, proxyPort) =>
+            Socket.startConnect(server.address, server.port);
+      final client = PostHogHttpClient(inner: IOClient(ioClient));
+      addTearDown(client.close);
+
+      final response =
+          await client.get(Uri.parse('http://api.example.com/start'));
+      await flushMacrotasks();
+
+      expect(response.body, 'denied body');
+      final call = platform.calls.single;
+      expect(call.statusCode, 200);
+      expect(call.responseBody, isNull);
     });
 
     test('enforces Steps 1-3 precedence and exact 1,000,000-byte boundary',

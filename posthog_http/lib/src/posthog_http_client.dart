@@ -14,7 +14,9 @@ import 'wrapped_streamed_response_stub.dart'
 /// ends when the response headers arrive. When response body capture is active
 /// and the response is eligible, the stream is teed passively and the request
 /// is recorded when the stream completes, errors, or is cancelled. An eligible
-/// response that the app neither reads nor closes is not recorded.
+/// response that the app neither reads nor closes is not recorded. After a
+/// redirect to a relative `Location`, the final host is unknown and the response
+/// body is not recorded.
 ///
 /// While response body capture is active, [send] returns an eligible response as
 /// a new object. [http.BaseResponseWithUrl] and, outside web,
@@ -114,18 +116,23 @@ class PostHogHttpClient extends http.BaseClient {
 
     final BodyEligibility eligibility;
     try {
-      eligibility = session.evaluateResponseBody(
-        // Only the last Location is known, so a relative one after a redirect to
-        // another host resolves to the original host.
-        finalUrl: switch (response) {
-          http.BaseResponseWithUrl(:final url) => request.url.resolveUri(url),
-          _ => null,
-        },
+      final finalUrl = switch (response) {
+        http.BaseResponseWithUrl(:final url) => url,
+        _ => null,
+      };
+      final evaluated = session.evaluateResponseBody(
+        finalUrl: finalUrl,
         statusCode: response.statusCode,
         responseHeaders: resHeaders,
         declaredContentLength: response.contentLength,
         allowGzipResponse: true,
       );
+      // package:http reports only the last Location. When that is relative, an
+      // earlier redirect can have changed the host.
+      final hostUnknown = finalUrl != null && finalUrl.host.isEmpty;
+      eligibility = hostUnknown && evaluated.kind == BodyEligibilityKind.capture
+          ? const BodyEligibility.omit()
+          : evaluated;
     } catch (_) {
       // An unknown final host could be on the deny list, so omit the body.
       _finishSafely(
