@@ -62,7 +62,7 @@ void main() {
       });
 
       final step = buffer.steps.single;
-      expect(step['date'], date.toString());
+      expect(step['date'], '2026-01-02T00:00:00.000Z');
       expect(step['nested'], {'kept': 1});
     });
 

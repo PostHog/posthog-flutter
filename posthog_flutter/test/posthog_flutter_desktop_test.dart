@@ -185,6 +185,25 @@ void main() {
       expect(properties[r'$set_once'], {'signup_channel': 'organic'});
     });
 
+    test('sends DateTime properties as ISO 8601 in UTC', () async {
+      final server = await LocalPostHogServer.start();
+      final platform = await setUpPlatform(configFor(server));
+      final local = DateTime(2023, 1, 1, 12, 30);
+
+      await platform.register('installed_at', local);
+      await platform.capture(
+        eventName: 'dated',
+        properties: {'renews_at': local},
+        userProperties: {'signed_up_at': local},
+      );
+
+      final properties = _propertiesOf(await server.waitForEvent('dated'));
+      final expected = local.toUtc().toIso8601String();
+      expect(properties['installed_at'], expected);
+      expect(properties['renews_at'], expected);
+      expect(properties[r'$set'], {'signed_up_at': expected});
+    });
+
     test('drops an event without a name, also one a callback renames to none',
         () async {
       final server = await LocalPostHogServer.start();

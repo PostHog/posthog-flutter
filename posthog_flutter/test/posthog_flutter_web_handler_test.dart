@@ -309,7 +309,7 @@ void main() {
       expect(capturedProperties.dartify(), {
         'screen': 'cart',
         'count': 3,
-        'at': '2026-01-02 00:00:00.000Z',
+        'at': '2026-01-02T00:00:00.000Z',
       });
     });
   });

@@ -34,6 +34,9 @@ class PropertyNormalizer {
         }
       }
       return result;
+    } else if (value is DateTime) {
+      // Not toString(), which has no UTC offset for a local time.
+      return value.toUtc().toIso8601String();
     } else {
       return value.toString();
     }

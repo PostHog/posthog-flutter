@@ -115,6 +115,20 @@ void main() {
     });
   });
 
+  test('capture sends DateTime properties over the channel as ISO 8601 in UTC',
+      () async {
+    final local = DateTime(2023, 1, 1, 12, 30);
+
+    await posthogFlutterIO.capture(
+      eventName: 'dated',
+      properties: {'renews_at': local},
+    );
+
+    final call = log.lastWhere((call) => call.method == 'capture');
+    expect(((call.arguments as Map)['properties'] as Map)['renews_at'],
+        local.toUtc().toIso8601String());
+  });
+
   group('PosthogFlutterIO exception events', () {
     test('passes AOT debug images and addresses through the native channel',
         () async {

@@ -26,7 +26,7 @@ void main() {
     });
 
     test('converts unsupported types to strings', () {
-      final customObject = DateTime(2023, 1, 1);
+      final customObject = StringBuffer('custom');
       final properties = <String, Object?>{
         'custom_object': customObject,
         'symbol': #test,
@@ -36,6 +36,24 @@ void main() {
 
       expect(result['custom_object'], equals(customObject.toString()));
       expect(result['symbol'], equals('Symbol("test")'));
+    });
+
+    test('converts a DateTime to an ISO 8601 string in UTC', () {
+      final local = DateTime(2023, 1, 1, 12, 30);
+
+      final result = PropertyNormalizer.normalize({
+        'utc': DateTime.utc(2023, 1, 1, 12, 30, 0, 5),
+        'local': local,
+        'nested': {
+          'list': [local],
+        },
+      });
+
+      expect(result['utc'], '2023-01-01T12:30:00.005Z');
+      expect(result['local'], local.toUtc().toIso8601String());
+      expect(result['nested'], {
+        'list': [local.toUtc().toIso8601String()],
+      });
     });
 
     test('normalizes multidimensional lists', () {
