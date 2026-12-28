@@ -188,17 +188,13 @@ void main() {
       ])
         {'value': true, 'reason': reason},
       {'value': true, 'metadata': <Object?>[]},
+      // The contract fixtures cover the other metadata fields.
       for (final metadata in [
         {'id': '1'},
         {'version': 1.5},
         {'description': 1},
         {'has_experiment': 1},
-        {'config_version': '2'},
-        {'rule_type': 1},
-        {'rule_id': 1},
-        {'variant_key': 1},
         {'forced_variant': 'yes'},
-        {'experiment_id': '1'},
       ])
         {'value': true, 'metadata': metadata},
     ]) {

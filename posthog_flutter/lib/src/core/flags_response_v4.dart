@@ -15,72 +15,67 @@ bool isUntypedFlagRecord(Object? raw) =>
 /// JSON payload. The typed value and rule metadata are kept beside them.
 ///
 /// A record with a known field of the wrong JSON type can't be read. It
-/// becomes a disabled flag, and [onUnreadable] gets the reason.
+/// becomes a disabled flag, and [onMalformed] gets the reason.
 Map<String, Object?> readTypedFlagRecord(
   String key,
   Object? raw, {
-  required void Function(Object error) onUnreadable,
+  required void Function(String key, Object error) onMalformed,
 }) {
   try {
     return _readRecord(key, raw);
   } catch (e) {
     // Not only a FormatException: encoding a payload throws an Error for a
     // number beyond the double range or a value nested too deeply.
-    onUnreadable(e);
+    onMalformed(key, e);
     return {'key': key, 'enabled': false};
   }
 }
 
-Map<String, Object?> _readRecord(String key, Object? raw) {
-  final record = _object(raw, 'record');
-  if (record == null) throw const FormatException('record is null');
-
+Map<String, Object?> _readRecord(String key, Object? record) {
+  if (record is! Map<String, Object?>) {
+    throw const FormatException('record is not an object');
+  }
   // The flag key is the record's map key. A string `key` that differs from it
   // is ignored.
   _field<String>(record, 'key');
-  final value = record['value'];
-  if (value != null &&
-      value is! bool &&
-      value is! String &&
-      value is! num &&
-      value is! Map) {
+  // The only JSON type a value can't have.
+  if (record['value'] is List) {
     throw const FormatException('value has the wrong type');
   }
   final failed = _field<bool>(record, 'failed') ?? false;
+  final value = failed ? null : record['value'];
 
-  final reason = _object(record['reason'], 'reason');
-  final metadata = _object(record['metadata'], 'metadata');
+  final reason = _field<Map<String, Object?>>(record, 'reason');
+  final metadata = _field<Map<String, Object?>>(record, 'metadata');
   if (metadata != null) _integer(metadata, 'experiment_id');
 
-  final reasonFields = reason == null
-      ? null
-      : {
-          ..._present('code', _field<String>(reason, 'code')),
-          ..._present('condition_index', _integer(reason, 'condition_index')),
-          ..._present('description', _field<String>(reason, 'description')),
-        };
-  final metadataFields = {
+  final metadataFields = _withoutNulls({
     if (metadata != null) ...{
-      ..._present('id', _integer(metadata, 'id')),
-      ..._present('version', _integer(metadata, 'version')),
-      ..._present('description', _field<String>(metadata, 'description')),
-      ..._present('has_experiment', _field<bool>(metadata, 'has_experiment')),
-      ..._present('config_version', _integer(metadata, 'config_version')),
-      ..._present('rule_type', _field<String>(metadata, 'rule_type')),
-      ..._present('rule_id', _field<String>(metadata, 'rule_id')),
-      ..._present('variant_key', _field<String>(metadata, 'variant_key')),
-      ..._present('forced_variant', _field<bool>(metadata, 'forced_variant')),
+      'id': _integer(metadata, 'id'),
+      'version': _integer(metadata, 'version'),
+      'description': _field<String>(metadata, 'description'),
+      'has_experiment': _field<bool>(metadata, 'has_experiment'),
+      'config_version': _integer(metadata, 'config_version'),
+      'rule_type': _field<String>(metadata, 'rule_type'),
+      'rule_id': _field<String>(metadata, 'rule_id'),
+      'variant_key': _field<String>(metadata, 'variant_key'),
+      'forced_variant': _field<bool>(metadata, 'forced_variant'),
     },
     // A failed record has no value, so it has no payload.
-    if (!failed) ..._present('payload', _payload(value, metadata?['payload'])),
-  };
+    if (!failed) 'payload': _payload(value, metadata?['payload']),
+  });
 
   return {
     'key': key,
-    'enabled': !failed && value != null && value != false,
-    if (!failed && value is String) 'variant': value,
-    'value': failed ? null : value,
-    ..._present('reason', reasonFields),
+    'enabled': value != null && value != false,
+    if (value is String) 'variant': value,
+    'value': value,
+    if (reason != null)
+      'reason': _withoutNulls({
+        'code': _field<String>(reason, 'code'),
+        'condition_index': _integer(reason, 'condition_index'),
+        'description': _field<String>(reason, 'description'),
+      }),
     if (metadata != null || metadataFields.isNotEmpty)
       'metadata': metadataFields,
     if (failed) 'failed': true,
@@ -91,16 +86,12 @@ Map<String, Object?> _readRecord(String key, Object? raw) {
 /// payload, and one sent beside it is ignored.
 String? _payload(Object? value, Object? sent) {
   if (value is num || value is Map) return jsonEncode(value);
-  return sent == null || sent is String ? sent as String? : jsonEncode(sent);
+  if (sent is String?) return sent;
+  return jsonEncode(sent);
 }
 
-Map<String, Object?> _present(String name, Object? value) =>
-    {if (value != null) name: value};
-
-Map<String, Object?>? _object(Object? raw, String name) {
-  if (raw is Map<String, Object?>?) return raw;
-  throw FormatException('$name has the wrong type');
-}
+Map<String, Object?> _withoutNulls(Map<String, Object?> fields) =>
+    fields..removeWhere((_, value) => value == null);
 
 /// The field [name] of [object], or null when it is absent or null.
 T? _field<T extends Object>(Map<String, Object?> object, String name) {

@@ -19,8 +19,7 @@ PostHogFlagsResponse parseFlagsResponse(
         for (final MapEntry(:key, :value) in raw.entries)
           key: isUntypedFlagRecord(value)
               ? value
-              : readTypedFlagRecord(key, value,
-                  onUnreadable: (e) => onMalformedFlag(key, e)),
+              : readTypedFlagRecord(key, value, onMalformed: onMalformedFlag),
       },
       onMalformed: onMalformedFlag,
     );
