@@ -79,7 +79,8 @@
           }
         }
       },
-      "flagsGeneration": 1
+      "flagsGeneration": 1,
+      "restrictsNetworkRecords": false
     }
   }
 ]

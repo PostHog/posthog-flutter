@@ -21,10 +21,19 @@ const int maxPendingNetworkCaptureBodyBytes = 16000000;
 /// scrubbing are offloaded to the background worker isolate.
 const int defaultWorkerOffloadThresholdBytes = 16384;
 
+/// The app's `maskCapturedNetworkRequest` callback.
+typedef NetworkRequestMask = PostHogCapturedNetworkRequest? Function(
+  PostHogCapturedNetworkRequest request,
+);
+
 /// Callback used to emit a finalized, cleaned network request record.
-typedef NetworkRecordEmitter = void Function(
+///
+/// [maskedBy] is the mask that processed the record, or null. A returned future
+/// must complete once the record is handed over or dropped.
+typedef NetworkRecordEmitter = FutureOr<void> Function(
   PostHogCapturedNetworkRequest request,
   NetworkCaptureStartSnapshot startSnapshot,
+  NetworkRequestMask? maskedBy,
 );
 
 /// Pending network capture record awaiting off-path cleaning, decoding,
@@ -76,7 +85,9 @@ class PendingNetworkCaptureItem {
 ///   a microtask (`Timer.run` macrotask only).
 /// - Bounds pending records to [maxPendingRecords] (default 32) and copied
 ///   body bytes to [maxPendingBodyBytes] (default 16,000,000), including any
-///   record currently executing.
+///   record currently executing. An emitted record that is not handed over yet
+///   counts too, with the body bytes it still holds, unless it has neither
+///   headers nor a body.
 /// - Drops the newest record on overflow without blocking or affecting
 ///   already-queued records.
 /// - Offloads pure body decode and default scrubbing for payloads at or above
@@ -116,11 +127,15 @@ class PostHogNetworkCaptureQueue {
   bool _scheduled = false;
   bool _executing = false;
   int _executingBytes = 0;
+  int _emittingRecords = 0;
+  int _emittingBytes = 0;
   bool _awaitingWorker = false;
   int _clearGeneration = 0;
   bool _loggedCallbackError = false;
   bool _loggedOverflowDrop = false;
 
+  /// Records that still need processing here, without the emitted records that
+  /// wait to be handed over.
   int get pendingRecordCount => _queue.length + (_executing ? 1 : 0);
   int get pendingBodyBytes => _queuedBytes + _executingBytes;
 
@@ -138,6 +153,8 @@ class PostHogNetworkCaptureQueue {
     _queuedBytes = 0;
     _executing = false;
     _executingBytes = 0;
+    _emittingRecords = 0;
+    _emittingBytes = 0;
     _awaitingWorker = false;
     _loggedCallbackError = false;
     _loggedOverflowDrop = false;
@@ -150,8 +167,8 @@ class PostHogNetworkCaptureQueue {
   /// [maxPendingRecords] or [maxPendingBodyBytes].
   bool enqueue(PendingNetworkCaptureItem item) {
     final itemBytes = item.copiedBodyBytes;
-    if (pendingRecordCount + 1 > maxPendingRecords ||
-        pendingBodyBytes + itemBytes > maxPendingBodyBytes) {
+    if (pendingRecordCount + _emittingRecords + 1 > maxPendingRecords ||
+        pendingBodyBytes + _emittingBytes + itemBytes > maxPendingBodyBytes) {
       if (!_loggedOverflowDrop) {
         _loggedOverflowDrop = true;
         printIfDebug(
@@ -388,9 +405,7 @@ class PostHogNetworkCaptureQueue {
   void _completeItem({
     required PendingNetworkCaptureItem item,
     required NetworkGateEvaluation gates,
-    required PostHogCapturedNetworkRequest? Function(
-      PostHogCapturedNetworkRequest,
-    )? callback,
+    required NetworkRequestMask? callback,
     required String? finalReqBody,
     required String? finalResBody,
   }) {
@@ -468,7 +483,32 @@ class PostHogNetworkCaptureQueue {
     }
 
     // 9. Emit cleaned record.
-    item.emitter(record, item.startSnapshot);
+    final emitted = item.emitter(record, item.startSnapshot, callback);
+    final hasPayload = (record.requestHeaders?.isNotEmpty ?? false) ||
+        (record.responseHeaders?.isNotEmpty ?? false) ||
+        record.requestBody != null ||
+        record.responseBody != null;
+    if (hasPayload && emitted is Future<void>) {
+      _countUntilHandedOver(
+        emitted,
+        bytes: utf8ByteLength(record.requestBody ?? '') +
+            utf8ByteLength(record.responseBody ?? ''),
+      );
+    }
+  }
+
+  /// The record can wait behind an event with its payload still in memory.
+  void _countUntilHandedOver(Future<void> emitted, {required int bytes}) {
+    final generation = _clearGeneration;
+    _emittingRecords++;
+    _emittingBytes += bytes;
+    void release() {
+      if (generation != _clearGeneration) return;
+      _emittingRecords--;
+      _emittingBytes -= bytes;
+    }
+
+    emitted.then((_) => release(), onError: (Object _) => release());
   }
 
   String? _placeholderText(CapturedBodyPayload? payload) {

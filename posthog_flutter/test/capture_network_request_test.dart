@@ -14,6 +14,7 @@ import 'package:posthog_flutter/src/replay/network_capture_queue.dart';
 import 'package:posthog_flutter/src/replay/network_capture_session.dart';
 import 'package:posthog_flutter/src/replay/network_capture_state.dart';
 import 'package:posthog_flutter/src/replay/network_payload_cleaner.dart';
+import 'package:posthog_flutter/src/replay/posthog_captured_network_request.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -103,6 +104,7 @@ void main() {
         'durationMs': 250,
         'transferSize': 1024,
         'startMirrorState': 'unknown',
+        'hasConfig': true,
       });
     });
 
@@ -344,6 +346,7 @@ void main() {
         'replayActivationGeneration': 3,
         'stopGeneration': 4,
         'lifecycleGeneration': 5,
+        'hasConfig': true,
       });
     });
 
@@ -382,6 +385,7 @@ void main() {
         statusCode: 200,
         startTime: start,
         duration: const Duration(milliseconds: 5),
+        responseBody: '{"ok":true}',
       );
 
       final stopFuture = io.stopSessionRecording();
@@ -486,6 +490,7 @@ void main() {
         statusCode: 200,
         startTime: start,
         duration: const Duration(milliseconds: 10),
+        responseBody: '{"ok":true}',
       );
 
       await io.optOut();
@@ -519,6 +524,7 @@ void main() {
         statusCode: 200,
         startTime: start,
         duration: const Duration(milliseconds: 10),
+        responseBody: '{"ok":true}',
       );
 
       await io.close();
@@ -618,6 +624,7 @@ void main() {
         'replayActivationGeneration': 2,
         'stopGeneration': 1,
         'lifecycleGeneration': 1,
+        'hasConfig': true,
       });
     });
 
@@ -1096,6 +1103,38 @@ void main() {
       expect(callbackCalls, 0);
       expect(networkCalls(), isEmpty);
     });
+
+    for (final (rawUrl, sent) in [
+      ('https://us.i.posthog.com/s/', false),
+      ('https://us.i.posthog.com/batch', false),
+      ('https://us.i.posthog.com/e/', false),
+      ('https://us.i.posthog.com/i/v0/e/', false),
+      ('data:text/plain,hello', false),
+      ('file:///tmp/secret.txt', false),
+      ('https://us.i.posthog.com/api/conversations/v1/widget/123', true),
+    ]) {
+      test('without a mask, $rawUrl is ${sent ? 'sent' : 'dropped'}', () async {
+        await io.setup(PostHogConfig('test_project_token')
+          ..host = 'https://us.i.posthog.com');
+        await pushReplayState({
+          'isActive': true,
+          'replayActivationGeneration': 1,
+          'stopGeneration': 0,
+          'lifecycleGeneration': 1,
+          'remoteNetworkTiming': true,
+        });
+        io.captureNetworkRequest(
+          url: Uri.parse(rawUrl),
+          method: 'POST',
+          startTime: start,
+          duration: const Duration(milliseconds: 10),
+        );
+        await flush();
+
+        expect(networkCalls().map((c) => (c.arguments as Map)['url']),
+            sent ? [rawUrl] : isEmpty);
+      });
+    }
 
     test(
         'drops own-ingestion URLs and non-http(s) URLs before maskCapturedNetworkRequest',
@@ -1940,6 +1979,269 @@ void main() {
       });
     }
 
+    void captureBodies({
+      String url = 'https://example.com/api',
+      int statusCode = 200,
+      String contentType = 'application/json',
+      String? responseContentType,
+      String requestBody = '{"hello":"world"}',
+      String responseBody = '{"ok":true}',
+    }) =>
+        io.captureNetworkRequest(
+          url: Uri.parse(url),
+          method: 'POST',
+          statusCode: statusCode,
+          startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+          duration: const Duration(milliseconds: 10),
+          requestHeaders: {'Content-Type': contentType},
+          responseHeaders: {'Content-Type': responseContentType ?? contentType},
+          requestBody: requestBody,
+          responseBody: responseBody,
+        );
+
+    for (final withMask in [false, true]) {
+      test(
+          'nothing is recorded while the project turned timing off (mask: $withMask)',
+          () async {
+        var callbackCalls = 0;
+        await io.setup(payloadConfig()
+          ..sessionReplayConfig.maskCapturedNetworkRequest = withMask
+              ? (request) {
+                  callbackCalls++;
+                  return request;
+                }
+              : null);
+        await pushReplayState({...active, 'remoteNetworkTiming': false});
+        capture(nowMs);
+        await flush();
+        expect(callbackCalls, 0);
+        expect(networkCalls(), isEmpty);
+
+        await pushReplayState(active);
+        capture(nowMs);
+        await flush();
+        expect(callbackCalls, withMask ? 1 : 0);
+        expect(networkCalls(), hasLength(1));
+      });
+    }
+
+    test('manual bodies to a denied host are replaced with a marker', () async {
+      await pushReplayState(active);
+      captureBodies(url: 'https://api.segment.io/x');
+      await flush();
+
+      expect(onlyRecord()['requestBody'], 'api.segment.io is in deny list');
+      expect(onlyRecord()['responseBody'], 'api.segment.io is in deny list');
+    });
+
+    for (final (name, send, keepsRequest) in [
+      (
+        'with a protobuf content type',
+        () => captureBodies(contentType: 'application/x-protobuf'),
+        false,
+      ),
+      (
+        'of an event stream response',
+        () => captureBodies(responseContentType: 'text/event-stream'),
+        true,
+      ),
+      ('of a 204 response', () => captureBodies(statusCode: 204), true),
+    ]) {
+      test('manual bodies $name are omitted', () async {
+        await pushReplayState(active);
+        send();
+        await flush();
+
+        expect(onlyRecord().containsKey('requestHeaders'), isTrue);
+        expect(onlyRecord().containsKey('requestBody'), keepsRequest);
+        expect(onlyRecord().containsKey('responseBody'), isFalse);
+      });
+    }
+
+    test('manual bodies are capped at 1,000,000 UTF-8 bytes', () async {
+      await pushReplayState(active);
+      final atLimit = 'é' * 500000;
+      captureBodies(requestBody: atLimit, responseBody: atLimit);
+      await flush();
+      expect(onlyRecord()['requestBody'], atLimit);
+      expect(onlyRecord()['responseBody'], atLimit);
+
+      calls.clear();
+      final overLimit = 'é' * 500001;
+      captureBodies(requestBody: overLimit, responseBody: overLimit);
+      await flush();
+      expect(onlyRecord()['requestBody'], bodyTooLargeMarker);
+      expect(onlyRecord()['responseBody'], bodyTooLargeMarker);
+    });
+
+    test('bodies are recorded without headers when only bodies are on',
+        () async {
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      PosthogFlutterPlatformInterface.instance = io;
+      addTearDown(() async {
+        await Posthog().close();
+        PosthogFlutterPlatformInterface.instance = previousPlatform;
+      });
+      await Posthog().setup(
+          payloadConfig()..sessionReplayConfig.captureNetworkHeaders = false);
+      await pushReplayState(active);
+      captureBodies();
+      await flush();
+
+      expect(onlyRecord()['requestBody'], '{"hello":"world"}');
+      expect(onlyRecord()['responseBody'], '{"ok":true}');
+      expect(onlyRecord().containsKey('requestHeaders'), isFalse);
+      expect(onlyRecord().containsKey('responseHeaders'), isFalse);
+
+      final session = PostHogNetworkCaptureSession.start(
+        url: Uri.parse('https://example.com/api'),
+        method: 'GET',
+      );
+      expect(session.shouldCaptureHeaders, isFalse);
+      expect(session.shouldCaptureBodies, isTrue);
+    });
+
+    test('an automatic request that started while inactive is timing only',
+        () async {
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      PosthogFlutterPlatformInterface.instance = io;
+      addTearDown(() async {
+        await Posthog().close();
+        PosthogFlutterPlatformInterface.instance = previousPlatform;
+      });
+      await Posthog().setup(payloadConfig());
+      await pushReplayState(inactive);
+      final session = PostHogNetworkCaptureSession.start(
+        url: Uri.parse('https://example.com/api'),
+        method: 'POST',
+      );
+      expect(session.shouldRecord, isTrue);
+      expect(session.shouldCaptureHeaders, isFalse);
+      expect(session.shouldCaptureBodies, isFalse);
+
+      await pushReplayState(active);
+      session.finish(
+        statusCode: 200,
+        requestHeaders: {
+          'content-type': ['application/json'],
+        },
+        responseHeaders: {
+          'content-type': ['application/json'],
+        },
+        requestBody: const CapturedBodyPayload.text('{"hello":"world"}'),
+        responseBody: const CapturedBodyPayload.text('{"ok":true}'),
+      );
+      await flush();
+
+      expectPayloads(headers: false, body: false);
+      expect(onlyRecord().containsKey('responseHeaders'), isFalse);
+      expect(onlyRecord().containsKey('responseBody'), isFalse);
+    });
+
+    group('and the 32-record queue', () {
+      void captureMany(
+        int count, {
+        String url = 'https://example.com/api',
+        Map<String, String>? requestHeaders,
+        Map<String, String>? responseHeaders,
+        String? requestBody,
+        String? responseBody,
+      }) {
+        for (var i = 0; i < count; i++) {
+          io.captureNetworkRequest(
+            url: Uri.parse(url),
+            method: 'GET',
+            statusCode: 200,
+            startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+            duration: const Duration(milliseconds: 10),
+            requestHeaders: requestHeaders,
+            responseHeaders: responseHeaders,
+            requestBody: requestBody,
+            responseBody: responseBody,
+          );
+        }
+      }
+
+      test('calls without a payload are all sent', () async {
+        await pushReplayState(active);
+        captureMany(45);
+        captureMany(
+          45,
+          requestHeaders: {},
+          responseHeaders: {},
+          requestBody: '',
+          responseBody: '',
+        );
+        expect(PostHogNetworkCaptureQueue.instance.pendingRecordCount, 0);
+        await flush();
+
+        expect(networkCalls(), hasLength(90));
+      });
+
+      for (final (name, local, remote) in [
+        ('app', false, true),
+        ('project', true, false),
+      ]) {
+        test('headers that the $name turned off do not use the queue',
+            () async {
+          await io.setup(payloadConfig()
+            ..sessionReplayConfig.captureNetworkHeaders = local);
+          await pushReplayState({...active, 'remoteNetworkHeaders': remote});
+          captureMany(45, requestHeaders: {'accept': '*/*'});
+          expect(PostHogNetworkCaptureQueue.instance.pendingRecordCount, 0);
+          await flush();
+
+          expect(networkCalls(), hasLength(45));
+        });
+      }
+
+      for (final (key, send) in [
+        (
+          'requestHeaders',
+          () => captureMany(33, requestHeaders: {'accept': '*/*'}),
+        ),
+        (
+          'responseHeaders',
+          () => captureMany(33, responseHeaders: {'accept': '*/*'}),
+        ),
+        (
+          'requestBody',
+          () => captureMany(33,
+              url: 'https://api.segment.io/x', requestBody: '{"a":1}'),
+        ),
+        (
+          'responseBody',
+          () => captureMany(33,
+              url: 'https://api.segment.io/x', responseBody: '{"a":1}'),
+        ),
+      ]) {
+        test('calls that record $key keep the cap', () async {
+          await pushReplayState(active);
+          send();
+          await flush();
+
+          expect(networkCalls(), hasLength(32));
+          expect(networkCalls().map((c) => (c.arguments as Map).keys),
+              everyElement(contains(key)));
+        });
+      }
+
+      test('with a mask callback every call goes through the queue', () async {
+        var callbackCalls = 0;
+        await io.setup(payloadConfig()
+          ..sessionReplayConfig.maskCapturedNetworkRequest = (request) {
+            callbackCalls++;
+            return request;
+          });
+        await pushReplayState(active);
+        captureMany(33);
+        await flush();
+
+        expect(callbackCalls, 32);
+        expect(networkCalls(), hasLength(32));
+      });
+    });
+
     test('gzip bytes forced into a String are still omitted', () async {
       await pushReplayState(active);
       final compressed = latin1.decode(gzip.encode(utf8.encode('{"ok":true}')));
@@ -1963,6 +2265,576 @@ void main() {
       expect(onlyRecord().containsKey('requestHeaders'), isTrue);
       expect(onlyRecord().containsKey('requestBody'), isFalse);
       expect(onlyRecord().containsKey('responseBody'), isFalse);
+    });
+
+    group('a record held behind a beforeSend event', () {
+      late PostHogConfig config;
+      late Completer<Object?> built;
+
+      Future<void> holdCalls() async {
+        built = Completer<Object?>();
+        onMethodCall = (call) async =>
+            call.method == 'buildEvent' ? await built.future : null;
+        unawaited(io.capture(eventName: 'event'));
+        await pumpEventQueue();
+      }
+
+      Future<void> release() async {
+        built.complete({'uuid': 'u', 'event': 'event', 'properties': {}});
+        await pumpEventQueue();
+      }
+
+      void captureTiming() => io.captureNetworkRequest(
+            url: Uri.parse('https://example.com/api'),
+            method: 'GET',
+            startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+            duration: const Duration(milliseconds: 10),
+          );
+
+      List<String> sentMethods() => calls.map((c) => c.method).toList();
+
+      setUp(() async {
+        config = payloadConfig()..beforeSend = [(event) => event];
+        await io.setup(config);
+      });
+
+      for (final (kind, send) in [
+        ('full', () => capture(nowMs)),
+        ('timing-only', captureTiming),
+      ]) {
+        for (final (method, call) in <(String, Future<void> Function())>[
+          ('disable', () => io.optOut()),
+          ('stopSessionRecording', () => io.stopSessionRecording()),
+          ('reset', () => io.reset()),
+          ('close', () => io.close()),
+        ]) {
+          test('is dropped when it is $kind and $method is called', () async {
+            await pushReplayState(active);
+            await holdCalls();
+            send();
+            await flush();
+            expect(networkCalls(), isEmpty);
+
+            unawaited(call());
+            await release();
+
+            expect(
+                sentMethods(), containsAllInOrder(['sendBuiltEvent', method]));
+            expect(networkCalls(), isEmpty);
+          });
+        }
+      }
+
+      for (final (option, keepsHeaders, keepsBody, turnOff) in [
+        (
+          'captureNetworkHeaders',
+          false,
+          true,
+          () => config.sessionReplayConfig.captureNetworkHeaders = false,
+        ),
+        (
+          'captureNetworkBodies',
+          true,
+          false,
+          () => config.sessionReplayConfig.captureNetworkBodies = false,
+        ),
+      ]) {
+        test('loses only what $option off removes', () async {
+          await pushReplayState(active);
+          await holdCalls();
+          io.captureNetworkRequest(
+            url: Uri.parse('https://example.com/api'),
+            method: 'POST',
+            startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+            duration: const Duration(milliseconds: 10),
+            requestHeaders: {'x-request-id': '1'},
+            responseHeaders: {'x-request-id': '2'},
+            requestBody: '{"hello":"world"}',
+            responseBody: '{"ok":true}',
+          );
+          await flush();
+          turnOff();
+          await release();
+
+          final record = onlyRecord();
+          expect(record.containsKey('requestHeaders'), keepsHeaders);
+          expect(record.containsKey('responseHeaders'), keepsHeaders);
+          expect(record.containsKey('requestBody'), keepsBody);
+          expect(record.containsKey('responseBody'), keepsBody);
+        });
+      }
+
+      test('is dropped when captureNetworkTelemetry is turned off', () async {
+        await pushReplayState(active);
+        await holdCalls();
+        capture(nowMs);
+        await flush();
+        config.sessionReplayConfig.captureNetworkTelemetry = false;
+        await release();
+
+        expect(networkCalls(), isEmpty);
+      });
+
+      test('keeps its payload and its place when nothing changed', () async {
+        await pushReplayState(active);
+        await holdCalls();
+        capture(nowMs);
+        await flush();
+        unawaited(io.identify(userId: 'user'));
+        await release();
+
+        expect(sentMethods(), [
+          'setup',
+          'setup',
+          'buildEvent',
+          'sendBuiltEvent',
+          'sendNetworkEvent',
+          'identify',
+        ]);
+        expectPayloads(headers: true, body: true);
+      });
+
+      for (final (name, push) in <(String, Future<void> Function())>[
+        ('the replay state is still unknown', () async {}),
+        ('replay becomes active', () => pushReplayState(active)),
+      ]) {
+        test('keeps cold-start timing when $name', () async {
+          await holdCalls();
+          capture(nowMs);
+          await flush();
+          await push();
+          await release();
+
+          expectPayloads(headers: false, body: false);
+        });
+      }
+
+      test('is not kept when replay was inactive as the request finished',
+          () async {
+        await pushReplayState(inactive);
+        await holdCalls();
+        captureTiming();
+        await pushReplayState(active);
+        await release();
+
+        expect(networkCalls(), isEmpty);
+      });
+
+      test('is dropped when a mask is set while the state is unknown',
+          () async {
+        await holdCalls();
+        capture(nowMs);
+        await flush();
+        config.sessionReplayConfig.maskCapturedNetworkRequest =
+            (request) => request;
+        await release();
+
+        expect(networkCalls(), isEmpty);
+      });
+
+      group('and the queue limits', () {
+        Future<void> captureOneByOne(int count) async {
+          for (var i = 0; i < count; i++) {
+            capture(nowMs);
+            await flush();
+          }
+        }
+
+        test('counts toward the 32 records until it is sent', () async {
+          await pushReplayState(active);
+          await holdCalls();
+          await captureOneByOne(40);
+          for (var i = 0; i < 5; i++) {
+            captureTiming();
+          }
+          await release();
+          final records = networkCalls().map((c) => c.arguments as Map);
+          expect(records.where((r) => r['requestBody'] != null), hasLength(32));
+          expect(records.where((r) => r['requestBody'] == null), hasLength(5));
+
+          calls.clear();
+          await captureOneByOne(33);
+          expect(networkCalls(), hasLength(33));
+        });
+
+        test('does not count without headers and body', () async {
+          config.sessionReplayConfig.maskCapturedNetworkRequest =
+              (request) => request;
+          await pushReplayState(active);
+          await holdCalls();
+          for (var i = 0; i < 40; i++) {
+            captureTiming();
+            await flush();
+          }
+          await captureOneByOne(33);
+          await release();
+
+          final records = networkCalls().map((c) => c.arguments as Map);
+          expect(records.where((r) => r['requestBody'] == null), hasLength(40));
+          expect(records.where((r) => r['requestBody'] != null), hasLength(32));
+        });
+
+        test('frees its place when the gate drops it', () async {
+          await pushReplayState(active);
+          await holdCalls();
+          await captureOneByOne(32);
+          config.sessionReplayConfig.captureNetworkTelemetry = false;
+          await release();
+          expect(networkCalls(), isEmpty);
+
+          config.sessionReplayConfig.captureNetworkTelemetry = true;
+          await captureOneByOne(1);
+          expect(networkCalls(), hasLength(1));
+        });
+
+        test('frees its place when the channel call fails', () async {
+          await pushReplayState(active);
+          await holdCalls();
+          await captureOneByOne(32);
+          onMethodCall = (call) async => call.method == 'sendNetworkEvent'
+              ? throw PlatformException(code: 'boom')
+              : null;
+          await release();
+          expect(networkCalls(), hasLength(32));
+
+          await captureOneByOne(1);
+          expect(networkCalls(), hasLength(33));
+        });
+
+        test('does not use up the limits after close()', () async {
+          await pushReplayState(active);
+          await holdCalls();
+          await captureOneByOne(32);
+          unawaited(io.close());
+          final setup = io.setup(config);
+          await release();
+          await setup;
+          expect(networkCalls(), isEmpty);
+
+          await holdCalls();
+          await pushReplayState({...active, 'lifecycleGeneration': 2});
+          await captureOneByOne(33);
+          await release();
+          expect(networkCalls(), hasLength(32));
+        });
+
+        test('counts when it comes from an HTTP adapter', () async {
+          final previousPlatform = PosthogFlutterPlatformInterface.instance;
+          PosthogFlutterPlatformInterface.instance = io;
+          try {
+            await Posthog().setup(config);
+            await pushReplayState(active);
+            await holdCalls();
+            for (var i = 0; i < 33; i++) {
+              PostHogNetworkCaptureSession.start(
+                url: Uri.parse('https://example.com/api'),
+                method: 'POST',
+              ).finish(
+                statusCode: 200,
+                requestBody:
+                    const CapturedBodyPayload.text('{"hello":"world"}'),
+              );
+              await flush();
+            }
+            await release();
+
+            expect(networkCalls(), hasLength(32));
+          } finally {
+            await Posthog().close();
+            PosthogFlutterPlatformInterface.instance = previousPlatform;
+          }
+        });
+      });
+
+      group('and work started by beforeSend', () {
+        late PosthogFlutterPlatformInterface previousPlatform;
+
+        Map<String, Object?> builtEvent() =>
+            {'uuid': 'u', 'event': 'event', 'properties': {}};
+
+        PostHogNetworkCaptureSession startRequest() =>
+            PostHogNetworkCaptureSession.start(
+              url: Uri.parse('https://example.com/api'),
+              method: 'POST',
+            );
+
+        setUp(() {
+          previousPlatform = PosthogFlutterPlatformInterface.instance;
+          PosthogFlutterPlatformInterface.instance = io;
+        });
+
+        tearDown(() async {
+          await Posthog().close();
+          PosthogFlutterPlatformInterface.instance = previousPlatform;
+        });
+
+        for (final (kind, body) in [
+          ('full', const CapturedBodyPayload.text('{"hello":"world"}')),
+          ('timing-only', null),
+        ]) {
+          test('waits behind reset() when it is $kind', () async {
+            late void Function(void Function()) runInHookZone;
+            config.beforeSend = [
+              (event) {
+                runInHookZone = Zone.current.bindUnaryCallback((f) => f());
+                return event;
+              }
+            ];
+            await Posthog().setup(config);
+            await pushReplayState(active);
+            onMethodCall = (call) async =>
+                call.method == 'buildEvent' ? builtEvent() : null;
+            await io.capture(eventName: 'first');
+            final hookRequest = startRequest();
+
+            await holdCalls();
+            calls.clear();
+            // Schedules the queue drain that the next request then joins.
+            runInHookZone(() => hookRequest.finish(
+                  requestBody: const CapturedBodyPayload.text('from the hook'),
+                ));
+            unawaited(io.reset());
+            if (body != null) {
+              startRequest().finish(requestBody: body);
+            } else {
+              runInHookZone(() => startRequest().finish());
+            }
+            await flush();
+            expect(networkCalls(), isEmpty);
+            await release();
+
+            expect(
+              sentMethods().where((m) => m != 'getSessionReplayState'),
+              ['sendBuiltEvent', 'reset', 'sendNetworkEvent'],
+            );
+          });
+        }
+
+        test('waits for the event, unlike calls made in beforeSend', () async {
+          var nested = false;
+          config.beforeSend = [
+            (event) {
+              if (!nested) {
+                nested = true;
+                startRequest().finish();
+                unawaited(io.identify(userId: 'user'));
+                unawaited(io.capture(eventName: 'nested'));
+              }
+              return event;
+            }
+          ];
+          await Posthog().setup(config);
+          await pushReplayState(active);
+          onMethodCall =
+              (call) async => call.method == 'buildEvent' ? builtEvent() : null;
+          calls.clear();
+          await io.capture(eventName: 'outer');
+          await pumpEventQueue();
+
+          expect(sentMethods(), [
+            'buildEvent',
+            'identify',
+            'buildEvent',
+            'sendBuiltEvent',
+            anyOf('sendBuiltEvent', 'sendNetworkEvent'),
+            anyOf('sendBuiltEvent', 'sendNetworkEvent'),
+          ]);
+          expect(networkCalls(), hasLength(1));
+        });
+      });
+
+      group('and a changed mask', () {
+        PostHogCapturedNetworkRequest? mask(PostHogCapturedNetworkRequest r) =>
+            r..url = 'https://example.com/masked';
+        PostHogCapturedNetworkRequest? otherMask(
+                PostHogCapturedNetworkRequest r) =>
+            r;
+        PostHogNetworkCaptureSession adapterSession() =>
+            PostHogNetworkCaptureSession.start(
+              url: Uri.parse('https://example.com/api'),
+              method: 'POST',
+            );
+
+        for (final (source, send) in [
+          ('a manual call with a payload', () => capture(nowMs)),
+          ('a manual timing-only call', captureTiming),
+          (
+            'an HTTP adapter with a payload',
+            () => adapterSession().finish(
+                  requestBody:
+                      const CapturedBodyPayload.text('{"hello":"world"}'),
+                ),
+          ),
+          ('a timing-only HTTP adapter', () => adapterSession().finish()),
+        ]) {
+          for (final (change, before, after, sent) in [
+            ('set', null, mask, false),
+            ('replaced', mask, otherMask, false),
+            ('kept', mask, mask, true),
+            ('removed', mask, null, true),
+          ]) {
+            test('of $source is ${sent ? 'sent' : 'dropped'} when $change',
+                () async {
+              final previousPlatform = PosthogFlutterPlatformInterface.instance;
+              PosthogFlutterPlatformInterface.instance = io;
+              try {
+                config.sessionReplayConfig.maskCapturedNetworkRequest = before;
+                await Posthog().setup(config);
+                await pushReplayState(active);
+                await holdCalls();
+                send();
+                await flush();
+                config.sessionReplayConfig.maskCapturedNetworkRequest = after;
+                await release();
+
+                expect(networkCalls().map((c) => (c.arguments as Map)['url']),
+                    sent ? ['https://example.com/masked'] : isEmpty);
+              } finally {
+                await Posthog().close();
+                PosthogFlutterPlatformInterface.instance = previousPlatform;
+              }
+            });
+          }
+        }
+
+        test('is sent when the same method is torn off again', () async {
+          final masker = _Masker();
+          config.sessionReplayConfig.maskCapturedNetworkRequest = masker.mask;
+          await pushReplayState(active);
+          await holdCalls();
+          capture(nowMs);
+          await flush();
+          config.sessionReplayConfig.maskCapturedNetworkRequest = masker.mask;
+          await release();
+
+          expect(onlyRecord()['url'], 'https://example.com/masked');
+        });
+      });
+
+      test('of an HTTP adapter is not kept when it finished while inactive',
+          () async {
+        final previousPlatform = PosthogFlutterPlatformInterface.instance;
+        PosthogFlutterPlatformInterface.instance = io;
+        try {
+          await Posthog().setup(config);
+          await pushReplayState(inactive);
+          await holdCalls();
+          PostHogNetworkCaptureSession.start(
+            url: Uri.parse('https://example.com/api'),
+            method: 'GET',
+          ).finish(statusCode: 200);
+          await pushReplayState(active);
+          await release();
+
+          expect(networkCalls(), isEmpty);
+        } finally {
+          await Posthog().close();
+          PosthogFlutterPlatformInterface.instance = previousPlatform;
+        }
+      });
+
+      test('of an HTTP adapter is dropped by optOut()', () async {
+        final previousPlatform = PosthogFlutterPlatformInterface.instance;
+        PosthogFlutterPlatformInterface.instance = io;
+        try {
+          await Posthog().setup(config);
+          await pushReplayState(active);
+          await holdCalls();
+          for (final body in [
+            null,
+            const CapturedBodyPayload.text('{"hello":"world"}'),
+          ]) {
+            PostHogNetworkCaptureSession.start(
+              url: Uri.parse('https://example.com/api'),
+              method: 'POST',
+            ).finish(statusCode: 200, requestBody: body);
+          }
+          await flush();
+          unawaited(Posthog().optOut());
+          await release();
+
+          expect(sentMethods(), contains('disable'));
+          expect(networkCalls(), isEmpty);
+        } finally {
+          await Posthog().close();
+          PosthogFlutterPlatformInterface.instance = previousPlatform;
+        }
+      });
+    });
+  });
+
+  group('an engine without setup()', () {
+    PostHogConfig config({bool telemetry = true, bool mask = false}) =>
+        PostHogConfig('test_project_token')
+          ..sessionReplayConfig.captureNetworkTelemetry = telemetry
+          ..sessionReplayConfig.maskCapturedNetworkRequest =
+              mask ? (request) => request : null;
+
+    for (final (name, replayConfig, restricts) in [
+      ('nothing', config(), false),
+      ('a mask callback', config(mask: true), true),
+      ('telemetry off', config(telemetry: false), true),
+      ('both', config(telemetry: false, mask: true), true),
+    ]) {
+      test('setup() with $name sends restrictsNetworkRecords $restricts',
+          () async {
+        await PosthogFlutterIO().setup(replayConfig);
+
+        final setup = calls.singleWhere((c) => c.method == 'setup');
+        expect((setup.arguments as Map)['restrictsNetworkRecords'], restricts);
+      });
+    }
+
+    test('hasConfig tells whether this isolate called setup()', () async {
+      final previousPlatform = PosthogFlutterPlatformInterface.instance;
+      final io = PosthogFlutterIO();
+      PosthogFlutterPlatformInterface.instance = io;
+      addTearDown(() async {
+        await Posthog().close();
+        PosthogFlutterPlatformInterface.instance = previousPlatform;
+      });
+      const active = {
+        'isActive': true,
+        'replayActivationGeneration': 1,
+        'stopGeneration': 0,
+        'lifecycleGeneration': 0,
+        'remoteNetworkTiming': true,
+      };
+      final url = Uri.parse('https://example.com/bootstrap?token=abc');
+      Future<List<Object?>> sendBoth() async {
+        calls.clear();
+        io.captureNetworkRequest(
+          url: url,
+          method: 'GET',
+          startTime: start,
+          duration: const Duration(milliseconds: 10),
+        );
+        PostHogNetworkCaptureSession.start(url: url, method: 'GET')
+            .finish(statusCode: 200);
+        await flush();
+        return [
+          for (final call in networkCalls())
+            (call.arguments as Map)['hasConfig'],
+        ];
+      }
+
+      await Posthog().close();
+      PostHogNetworkCaptureState.instance.resetForTesting();
+      PostHogNetworkCaptureState.instance.clockForTesting =
+          () => start.millisecondsSinceEpoch;
+      await pushReplayState(active);
+      expect(Posthog().config, isNull);
+      expect(await sendBoth(), [false, false]);
+
+      var callbackCalls = 0;
+      await Posthog().setup(PostHogConfig('test_project_token')
+        ..sessionReplayConfig.maskCapturedNetworkRequest = (request) {
+          callbackCalls++;
+          return request;
+        });
+      await pushReplayState(active);
+      expect(await sendBoth(), [true, true]);
+      expect(callbackCalls, 2);
     });
   });
 
@@ -2089,6 +2961,11 @@ void main() {
       );
     });
   });
+}
+
+class _Masker {
+  PostHogCapturedNetworkRequest? mask(PostHogCapturedNetworkRequest request) =>
+      request..url = 'https://example.com/masked';
 }
 
 class _NetworkCall {

@@ -301,6 +301,13 @@ void main() {
     );
   });
 
+  test('does not record URL credentials', () async {
+    await newDio(_FakeAdapter())
+        .get<Object?>('https://user:secret@example.com/a?b=1');
+
+    expect(platform.calls.single.url.toString(), 'https://example.com/a?b=1');
+  });
+
   test('records a 404', () async {
     final dio = newDio(_FakeAdapter(status: 404));
 
@@ -2214,7 +2221,7 @@ void main() {
     });
 
     test(
-        'omits raw undecoded gzip response bodies including Content-Length > 1MB',
+        'omits a small raw gzip response body and marks one that declares over 1MB',
         () async {
       await configureReplay();
       final rawGzip = Uint8List.fromList([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
@@ -2243,7 +2250,64 @@ void main() {
       expect(bigRes.data, rawGzip);
       expect(platform.calls, hasLength(2));
       expect(platform.calls[0].responseBody, isNull);
-      expect(platform.calls[1].responseBody, isNull);
+      expect(platform.calls[1].responseBody, bodyTooLargeMarker);
+    });
+
+    test('bodies are decoded with their declared charset', () async {
+      await configureReplay();
+      const contentType = 'text/plain; charset=iso-8859-1';
+      final result = await newDio(
+        _FakeAdapter(
+          body: ResponseBody(
+            Stream.value(Uint8List.fromList(latin1.encode('café'))),
+            200,
+            headers: {
+              'content-type': [contentType],
+            },
+          ),
+        ),
+      ).httpClientAdapter.fetch(
+            RequestOptions(
+              path: 'https://example.com/latin1',
+              method: 'POST',
+              contentType: contentType,
+            ),
+            Stream.value(Uint8List.fromList(latin1.encode('thé'))),
+            null,
+          );
+      await result.stream.drain<void>();
+      await _drainMacrotasks();
+
+      expect(platform.calls.single.requestBody, 'thé');
+      expect(platform.calls.single.responseBody, 'café');
+    });
+
+    test('an unread gzip response that declares over 1MB is recorded at once',
+        () async {
+      await configureReplay();
+      final stream = Stream.value(utf8.encode('{"ok":true}'));
+      final result = await newDio(
+        _FakeAdapter(
+          body: ResponseBody(
+            stream,
+            200,
+            headers: {
+              'content-type': ['application/json'],
+              'content-encoding': ['gzip'],
+              'content-length': ['1000001'],
+            },
+          ),
+        ),
+      ).httpClientAdapter.fetch(
+            RequestOptions(path: 'https://example.com/gz-big'),
+            null,
+            null,
+          );
+      await _drainMacrotasks();
+
+      expect(result.stream, same(stream));
+      expect(platform.calls.single.responseBody, bodyTooLargeMarker);
+      expect(platform.calls.single.transferSize, 1000001);
     });
 
     test(

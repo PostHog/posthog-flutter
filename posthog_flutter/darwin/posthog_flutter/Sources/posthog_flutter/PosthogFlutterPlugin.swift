@@ -196,16 +196,20 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
                                               target: .global(qos: .utility))
 
     #if os(iOS)
-        private var customNetworkCaptureGate: (() -> Bool)?
-        var networkCaptureGate: () -> Bool {
+        // An engine that never ran Dart setup() can't know that another one masks or turns off
+        // network records, so the plugins share it. Kept until close.
+        private static let restrictsNetworkRecordsLock = NSLock()
+        private static var restrictsNetworkRecordsValue = false
+        private static var restrictsNetworkRecords: Bool {
             get {
-                customNetworkCaptureGate ?? {
-                    PostHogSDK.shared.isSessionReplayNetworkTimingEnabledRemotely()
-                        && PostHogSDK.shared.isSessionReplayActive()
-                }
+                restrictsNetworkRecordsLock.lock()
+                defer { restrictsNetworkRecordsLock.unlock() }
+                return restrictsNetworkRecordsValue
             }
             set {
-                customNetworkCaptureGate = newValue
+                restrictsNetworkRecordsLock.lock()
+                restrictsNetworkRecordsValue = newValue
+                restrictsNetworkRecordsLock.unlock()
             }
         }
 
@@ -1467,8 +1471,14 @@ extension PosthogFlutterPlugin {
             let lifecycleGeneration = (args["lifecycleGeneration"] as? NSNumber)?.intValue
             let headersDisableGeneration = (args["headersDisableGeneration"] as? NSNumber)?.uint64Value
             let bodyDisableGeneration = (args["bodyDisableGeneration"] as? NSNumber)?.uint64Value
+            let hasConfig = args["hasConfig"] as? Bool ?? true
 
             dispatchQueue.async {
+                // Dart counts the bodies against its budget until the reply, so reply after the work.
+                defer { DispatchQueue.main.async { result(nil) } }
+                // Checked here and not on arrival, so a setup() that ran while the record was
+                // queued applies. After a close(), the SDK rejects the older generations.
+                guard hasConfig || !Self.restrictsNetworkRecords else { return }
                 var request: [String: Any] = [
                     "name": url,
                     "method": method,
@@ -1500,44 +1510,37 @@ extension PosthogFlutterPlugin {
                 // that makes Dart drop other requests in flight.
                 guard !PostHogSDK.shared.getDistinctId().isEmpty else { return }
                 let date = Date(timeIntervalSince1970: TimeInterval(startMs) / 1000)
-                if let wrapperCapturer = self.wrapperNetworkRecordCapturer {
-                    _ = wrapperCapturer(
-                        request,
-                        date,
-                        startMirrorState,
-                        replayActivationGeneration,
-                        stopGeneration,
-                        lifecycleGeneration,
-                        headersDisableGeneration,
-                        bodyDisableGeneration
-                    )
-                    return
-                }
-                if let customGate = self.customNetworkCaptureGate {
-                    guard customGate() else {
-                        return
+                let capture: ([String: Any]) -> Bool = { request in
+                    if let wrapperCapturer = self.wrapperNetworkRecordCapturer {
+                        return wrapperCapturer(
+                            request,
+                            date,
+                            startMirrorState,
+                            replayActivationGeneration,
+                            stopGeneration,
+                            lifecycleGeneration,
+                            headersDisableGeneration,
+                            bodyDisableGeneration
+                        )
                     }
-                    let snapshotData: [String: Any] = [
-                        "type": 6,
-                        "data": ["plugin": "rrweb/network@1", "payload": ["requests": [request]]],
-                        "timestamp": startMs,
-                    ]
-                    PostHogSDK.shared.capture("$snapshot", properties: ["$snapshot_source": "mobile", "$snapshot_data": [snapshotData]], timestamp: date)
-                    return
+                    return PostHogSDK.shared.captureWrapperReplayNetworkRecord(
+                        request,
+                        timestamp: date,
+                        startMirrorState: startMirrorState,
+                        startReplayActivationGeneration: replayActivationGeneration,
+                        startStopGeneration: stopGeneration,
+                        startLifecycleGeneration: lifecycleGeneration,
+                        startHeadersDisableGeneration: headersDisableGeneration,
+                        startBodyDisableGeneration: bodyDisableGeneration
+                    )
                 }
-                PostHogSDK.shared.captureWrapperReplayNetworkRecord(
-                    request,
-                    timestamp: date,
-                    startMirrorState: startMirrorState,
-                    startReplayActivationGeneration: replayActivationGeneration,
-                    startStopGeneration: stopGeneration,
-                    startLifecycleGeneration: lifecycleGeneration,
-                    startHeadersDisableGeneration: headersDisableGeneration,
-                    startBodyDisableGeneration: bodyDisableGeneration
-                )
+                guard !capture(request), requestBody != nil || responseBody != nil else { return }
+                // The SDK sends nothing for a record whose bodies exceed its pending limit. The start
+                // generations stay, so a record it rejected for a stop or reset is rejected again.
+                request["requestBody"] = nil
+                request["responseBody"] = nil
+                _ = capture(request)
             }
-
-            result(nil)
         #else
             result(nil)
         #endif
@@ -1642,8 +1645,8 @@ extension PosthogFlutterPlugin {
     private func getSessionReplayState(result: @escaping FlutterResult) {
         #if os(iOS)
             // Neither read mutates session state: getSessionId() is hard-wired
-            // readOnly: true, matching peekSessionId() on Android. The send still
-            // resolves the session and so still applies expiry.
+            // readOnly: true, matching peekSessionId() on Android. Sending a frame still
+            // applies expiry, but the SDK reads the session of a network record readOnly too.
             let captureState = sessionReplayNetworkCaptureStateProvider()
             var state = replayNetworkStateMap(captureState)
             if let sessionId = PostHogSDK.shared.getSessionId() {
@@ -1712,6 +1715,11 @@ extension PosthogFlutterPlugin {
     ) {
         if let args = call.arguments as? [String: Any] {
             builtEvents.removeAll()
+            #if os(iOS)
+                if args["restrictsNetworkRecords"] as? Bool == true {
+                    Self.restrictsNetworkRecords = true
+                }
+            #endif
             PosthogFlutterPlugin.setupPostHog(args, anchor: self)
             #if os(iOS)
                 if !PostHogSDK.shared.getDistinctId().isEmpty {
@@ -2363,6 +2371,9 @@ extension PosthogFlutterPlugin {
     private func close(_ result: @escaping FlutterResult) {
         builtEvents.removeAll()
         PostHogSDK.shared.close()
+        #if os(iOS)
+            Self.restrictsNetworkRecords = false
+        #endif
         result(nil)
     }
 

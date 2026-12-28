@@ -292,20 +292,25 @@ class PostHogNetworkCaptureSession {
     final replayConfig = config?.sessionReplayConfig;
     final hasCallback = replayConfig?.maskCapturedNetworkRequest != null;
 
-    // Plain timing-only records (no headers, no bodies, no callback) bypass
-    // the 32-record post-copy queue so ordinary concurrent request bursts do
-    // not drop timing entries.
-    final needsPostCopyQueue =
-        shouldCaptureHeaders || shouldCaptureBodies || hasCallback;
+    final gates = _state.evaluateGates(
+      start: startSnapshot,
+      localTimingEnabled: replayConfig?.captureNetworkTelemetry ?? true,
+      localHeadersEnabled: shouldCaptureHeaders &&
+          (replayConfig?.captureNetworkHeaders ?? false),
+      localBodiesEnabled:
+          shouldCaptureBodies && (replayConfig?.captureNetworkBodies ?? false),
+      hasMaskCallback: hasCallback,
+    );
+    final hasHeaders = gates.allowHeaders &&
+        ((requestHeaders?.isNotEmpty ?? false) ||
+            (responseHeaders?.isNotEmpty ?? false));
+    final hasBody =
+        gates.allowBodies && (requestBody != null || responseBody != null);
 
-    if (!needsPostCopyQueue) {
-      final gates = _state.evaluateGates(
-        start: startSnapshot,
-        localTimingEnabled: replayConfig?.captureNetworkTelemetry ?? true,
-        localHeadersEnabled: false,
-        localBodiesEnabled: false,
-        hasMaskCallback: false,
-      );
+    // Timing-only records (no headers, no bodies, no callback) bypass the
+    // 32-record post-copy queue so ordinary concurrent request bursts do not
+    // drop timing entries.
+    if (!hasHeaders && !hasBody && !hasCallback) {
       if (!gates.allowRecord) return;
 
       final cleanedUrl = stripUrlCredentialsAndFragment(effectiveUrl);
@@ -354,11 +359,15 @@ class PostHogNetworkCaptureSession {
         rawResponseHeaders: shouldCaptureHeaders ? responseHeaders : null,
         requestBody: shouldCaptureBodies ? requestBody : null,
         responseBody: shouldCaptureBodies ? responseBody : null,
-        emitter: (record, snapshot) {
+        emitter: (record, snapshot, maskedBy) {
           try {
             final currentPlatform = PosthogFlutterPlatformInterface.instance;
             if (currentPlatform is PosthogFlutterIO) {
-              currentPlatform.sendCleanedNetworkRequest(record, snapshot);
+              return currentPlatform.sendCleanedNetworkRequest(
+                record,
+                snapshot,
+                maskedBy,
+              );
             } else {
               currentPlatform.captureNetworkRequest(
                 url: Uri.tryParse(record.url) ??

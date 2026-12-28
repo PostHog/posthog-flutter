@@ -69,13 +69,16 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
 
   final _order = CallOrder();
 
-  Future<dynamic> _invoke(String method, [Object? arguments]) {
+  Future<dynamic> _invoke(String method, [Object? arguments]) =>
+      _inOrder(method, () => _methodChannel.invokeMethod(method, arguments));
+
+  Future<dynamic> _inOrder(String method, Future<dynamic> Function() call) {
     if (!_installMethodCallHandler()) {
       // Callers already fall back on a PlatformException. Waiting for the
       // binding instead would hang an app awaiting setup() before creating it.
       return Future<dynamic>.error(_bindingNotInitialized(method));
     }
-    return _order.run(() => _methodChannel.invokeMethod(method, arguments));
+    return _order.run(call);
   }
 
   static PlatformException _bindingNotInitialized(String method) =>
@@ -414,6 +417,10 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
         ...config.toMap(),
         ...flutterVersionSetupArguments(),
         ..._flagsGenerationArguments(),
+        // Native drops the records of engines without a config while this is set.
+        'restrictsNetworkRecords':
+            config.sessionReplayConfig.maskCapturedNetworkRequest != null ||
+                !config.sessionReplayConfig.captureNetworkTelemetry,
       });
     } on PlatformException catch (exception) {
       printIfDebug('Exeption on setup: $exception');
@@ -1485,9 +1492,33 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
             .isManualBodyCaptureAllowed(startTime);
     final hasCallback = replayConfig?.maskCapturedNetworkRequest != null;
 
-    // Plain timing-only calls (no headers, no bodies, no callback) bypass the
+    final requestPayload = allowBodiesAtStart
+        ? _cleanDirectPayload(
+            body: requestBody,
+            headers: requestHeaders,
+            url: url,
+            method: method,
+            isResponse: false,
+          )
+        : null;
+    final responsePayload = allowBodiesAtStart
+        ? _cleanDirectPayload(
+            body: responseBody,
+            headers: responseHeaders,
+            url: url,
+            method: method,
+            isResponse: true,
+            statusCode: statusCode,
+          )
+        : null;
+    final hasHeaders = allowHeadersAtStart &&
+        ((requestHeaders?.isNotEmpty ?? false) ||
+            (responseHeaders?.isNotEmpty ?? false));
+    final hasBody = requestPayload != null || responsePayload != null;
+
+    // Timing-only calls (no headers, no bodies, no callback) bypass the
     // 32-record post-copy queue so ordinary bursts do not drop timing records.
-    if (!allowHeadersAtStart && !allowBodiesAtStart && !hasCallback) {
+    if (!hasHeaders && !hasBody && !hasCallback) {
       final gates = PostHogNetworkCaptureState.instance.evaluateGates(
         start: startSnapshot,
         localTimingEnabled: replayConfig?.captureNetworkTelemetry ?? true,
@@ -1510,26 +1541,6 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       );
       return;
     }
-
-    final requestPayload = allowBodiesAtStart
-        ? _cleanDirectPayload(
-            body: requestBody,
-            headers: requestHeaders,
-            url: url,
-            method: method,
-            isResponse: false,
-          )
-        : null;
-    final responsePayload = allowBodiesAtStart
-        ? _cleanDirectPayload(
-            body: responseBody,
-            headers: responseHeaders,
-            url: url,
-            method: method,
-            isResponse: true,
-            statusCode: statusCode,
-          )
-        : null;
 
     PostHogNetworkCaptureQueue.instance.enqueue(
       PendingNetworkCaptureItem(
@@ -1559,16 +1570,20 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
   /// Sends a cleaned network request across `MethodChannel('sendNetworkEvent')`
   /// along with its start mirror & lifecycle tokens for synchronous native
   /// gate validation.
+  ///
+  /// [maskedBy] is the mask that processed [record], if any. Completes, never
+  /// with an error, once the call is settled or dropped.
   @internal
-  void sendCleanedNetworkRequest(
+  Future<void> sendCleanedNetworkRequest(
     PostHogCapturedNetworkRequest record,
-    NetworkCaptureStartSnapshot startSnapshot,
-  ) {
+    NetworkCaptureStartSnapshot startSnapshot, [
+    NetworkRequestMask? maskedBy,
+  ]) {
     if (!isSupportedPlatform() || isMacOS()) {
-      return;
+      return Future<void>.value();
     }
 
-    _invoke('sendNetworkEvent', {
+    final arguments = <String, Object?>{
       'url': record.url,
       'method': record.method,
       if (record.statusCode != null) 'statusCode': record.statusCode,
@@ -1595,7 +1610,41 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
             startSnapshot.nativeHeadersDisableGeneration,
       if (startSnapshot.nativeBodyDisableGeneration != null)
         'bodyDisableGeneration': startSnapshot.nativeBodyDisableGeneration,
-    }).catchError((Object e) {
+      'hasConfig': (_config ?? Posthog().config) != null,
+    };
+
+    Future<void> send() async {
+      // An event can hold this call back while the app opts out, stops replay,
+      // turns an option off or sets a mask that never saw this record.
+      final replayConfig = (_config ?? Posthog().config)?.sessionReplayConfig;
+      final mask = replayConfig?.maskCapturedNetworkRequest;
+      // Not identical(): each tear-off of a method can be a new object.
+      if (mask != null && mask != maskedBy) return;
+      final gates = PostHogNetworkCaptureState.instance.evaluateGates(
+        start: startSnapshot,
+        localTimingEnabled: replayConfig?.captureNetworkTelemetry ?? true,
+        localHeadersEnabled: replayConfig?.captureNetworkHeaders ?? false,
+        localBodiesEnabled: replayConfig?.captureNetworkBodies ?? false,
+      );
+      if (!gates.allowRecord) return;
+      if (!gates.allowHeaders) {
+        arguments
+          ..remove('requestHeaders')
+          ..remove('responseHeaders');
+      }
+      if (!gates.allowBodies) {
+        arguments
+          ..remove('requestBody')
+          ..remove('responseBody');
+      }
+      await _methodChannel.invokeMethod<Object?>('sendNetworkEvent', arguments);
+    }
+
+    // A request started in beforeSend keeps the turn marker, and so does the
+    // queue drain that it schedules, which also sends unrelated records.
+    return _order
+        .outsideTurn(() => _inOrder('sendNetworkEvent', send))
+        .catchError((Object e) {
       printIfDebug('Exception on captureNetworkRequest: $e');
     });
   }

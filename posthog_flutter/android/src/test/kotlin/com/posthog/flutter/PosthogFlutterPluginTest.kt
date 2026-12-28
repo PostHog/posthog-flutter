@@ -57,6 +57,7 @@ internal class PosthogFlutterPluginTest {
     fun resetSharedRoute() {
         PostHog.close()
         PostHog.resetSharedInstance()
+        closeFromDart()
         PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
         PosthogFlutterPlugin.resetPushIdentityRouteForTesting()
         PosthogFlutterPlugin.resetNativeBeforeSendForTesting()
@@ -129,6 +130,38 @@ internal class PosthogFlutterPluginTest {
     }
 
     @Test
+    fun networkCaptureGate_staysOpenDuringASessionRotationAndClosesOnStopAndOptOut() {
+        val plugin = PosthogFlutterPlugin()
+        listOf({ PostHog.stopSessionReplay() }, { PostHog.optOut() }).forEach { turnOff ->
+            val handler = setUpNativeReplaySdk(recordHeaders = false, recordBody = false)
+            val mirror = PostHog.getReplayNetworkMirrorState()
+            assertTrue(plugin.isNetworkCaptureEnabled())
+
+            // The SDK turns the handler off for a rotation until the main thread restarts it.
+            assertNotNull(PostHog.getConfig<PostHogConfig>()).replayNetworkState.beginSessionRotation()
+            handler.stop()
+            assertFalse(PostHog.isSessionReplayActive())
+            assertTrue(plugin.isNetworkCaptureEnabled())
+            val args =
+                networkArgs(System.currentTimeMillis(), 20, 512) +
+                    mapOf(
+                        "startMirrorState" to "active",
+                        "replayActivationGeneration" to mirror.replayActivationGeneration,
+                        "stopGeneration" to mirror.stopGeneration,
+                        "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+                    )
+            plugin.onMethodCall(MethodCall("sendNetworkEvent", args), Mockito.mock(MethodChannel.Result::class.java))
+            plugin.awaitSnapshotWork()
+            assertEquals(1, capturedNetworkRequests(handler).size)
+
+            turnOff()
+            assertFalse(plugin.isNetworkCaptureEnabled())
+            handler.start(resumeCurrent = true)
+            assertFalse(plugin.isNetworkCaptureEnabled())
+        }
+    }
+
+    @Test
     fun onMethodCall_sendNetworkEvent_missingArguments_returnsError() {
         val mockResult: MethodChannel.Result = Mockito.mock(MethodChannel.Result::class.java)
 
@@ -181,7 +214,6 @@ internal class PosthogFlutterPluginTest {
 
             plugin.onMethodCall(MethodCall("sendNetworkEvent", args), mockResult)
 
-            Mockito.verify(mockResult).success(null)
             assertTrue(calls.done.await(5, TimeUnit.SECONDS))
             assertEquals(listOf(expected), calls.sent.toList())
         }
@@ -194,7 +226,6 @@ internal class PosthogFlutterPluginTest {
 
         plugin.onMethodCall(MethodCall("sendNetworkEvent", networkArgs(1000, 250, 512)), mockResult)
 
-        Mockito.verify(mockResult).success(null)
         assertTrue(calls.gateChecked.await(5, TimeUnit.SECONDS))
         plugin.awaitSnapshotWork()
         assertTrue(calls.sent.isEmpty())
@@ -283,7 +314,6 @@ internal class PosthogFlutterPluginTest {
             val result = Mockito.mock(MethodChannel.Result::class.java)
             plugin.onMethodCall(MethodCall("sendNetworkEvent", args), result)
 
-            Mockito.verify(result).success(null)
             assertTrue(done.await(5, TimeUnit.SECONDS))
             assertEquals(
                 listOf<Any?>(
@@ -798,7 +828,6 @@ internal class PosthogFlutterPluginTest {
                     ),
                     result,
                 )
-                Mockito.verify(result).success(null)
                 plugin.awaitSnapshotWork()
             }
 
@@ -871,6 +900,159 @@ internal class PosthogFlutterPluginTest {
             assertEquals(mapOf("x-res" to "2"), fullReq["responseHeaders"])
             assertEquals("req-secret", fullReq["requestBody"])
             assertEquals("res-secret", fullReq["responseBody"])
+        } finally {
+            PostHog.close()
+            PostHog.resetSharedInstance()
+        }
+    }
+
+    private fun setUpFromDart(restrictsNetworkRecords: Boolean?): MethodChannel.Result {
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        val args = mapOf("projectToken" to "test-token", "restrictsNetworkRecords" to restrictsNetworkRecords)
+        val plugin = PosthogFlutterPlugin()
+        val binding = attach(plugin, Mockito.mock(BinaryMessenger::class.java))
+        plugin.onMethodCall(MethodCall("setup", args.filterValues { it != null }), result)
+        plugin.onDetachedFromEngine(binding)
+        return result
+    }
+
+    private fun closeFromDart() {
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        PosthogFlutterPlugin().onMethodCall(MethodCall("close", null), result)
+        Mockito.verify(result).success(null)
+    }
+
+    /** Sends a record from another engine than the one that ran setup. */
+    private fun sentRecordCount(hasConfig: Boolean?): Int {
+        val (plugin, calls) = pluginWithNetworkSeams(gateOpen = true)
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        val args = networkArgs(1000, 250, 512) + ("hasConfig" to hasConfig)
+        plugin.onMethodCall(MethodCall("sendNetworkEvent", args.filterValues { it != null }), result)
+        plugin.awaitSnapshotWork()
+        return calls.sent.size
+    }
+
+    @Test
+    fun sendNetworkEvent_afterRestrictedSetup_dropsOnlyRecordsWithoutConfig() {
+        setUpNativeSdk()
+        setUpFromDart(restrictsNetworkRecords = true)
+
+        assertEquals(0, sentRecordCount(hasConfig = false))
+        assertEquals(1, sentRecordCount(hasConfig = true))
+        assertEquals(1, sentRecordCount(hasConfig = null))
+    }
+
+    @Test
+    fun sendNetworkEvent_withoutConfig_isSentWhenNoSetupRestrictsRecords() {
+        setUpNativeSdk()
+        listOf(false, null).forEach { restricts ->
+            setUpFromDart(restrictsNetworkRecords = restricts)
+
+            assertEquals(1, sentRecordCount(hasConfig = false))
+        }
+    }
+
+    @Test
+    fun networkRecordRestriction_outlivesALaterUnrestrictedSetup() {
+        setUpNativeSdk()
+        setUpFromDart(restrictsNetworkRecords = true)
+        setUpFromDart(restrictsNetworkRecords = false)
+
+        assertEquals(0, sentRecordCount(hasConfig = false))
+    }
+
+    @Test
+    fun close_clearsTheNetworkRecordRestriction() {
+        setUpNativeSdk()
+        setUpFromDart(restrictsNetworkRecords = true)
+        closeFromDart()
+
+        assertEquals(1, sentRecordCount(hasConfig = false))
+    }
+
+    @Test
+    fun setup_restrictsNetworkRecordsWhenTheSdkIsAlreadySetUp() {
+        setUpNativeSdk()
+        assertEquals(1, sentRecordCount(hasConfig = false))
+
+        Mockito.verify(setUpFromDart(restrictsNetworkRecords = true)).success(null)
+
+        assertEquals(0, sentRecordCount(hasConfig = false))
+    }
+
+    /** Holds the plugin's snapshot executor inside a first record until the returned latch opens. */
+    private fun blockSnapshotExecutor(plugin: PosthogFlutterPlugin): CountDownLatch {
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gate = plugin.networkCaptureGate
+        plugin.networkCaptureGate = {
+            if (release.count > 0) {
+                blocked.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                false
+            } else {
+                gate()
+            }
+        }
+        plugin.onMethodCall(
+            MethodCall("sendNetworkEvent", networkArgs(1000, 250, 512)),
+            Mockito.mock(MethodChannel.Result::class.java),
+        )
+        assertTrue(blocked.await(5, TimeUnit.SECONDS))
+        return release
+    }
+
+    @Test
+    fun setup_restricted_dropsRecordsWithoutConfigThatAreAlreadyQueued() {
+        setUpNativeSdk()
+        val (plugin, calls) = pluginWithNetworkSeams(gateOpen = true)
+        val release = blockSnapshotExecutor(plugin)
+        plugin.onMethodCall(
+            MethodCall("sendNetworkEvent", networkArgs(1000, 250, 512) + ("hasConfig" to false)),
+            Mockito.mock(MethodChannel.Result::class.java),
+        )
+
+        setUpFromDart(restrictsNetworkRecords = true)
+        release.countDown()
+        plugin.awaitSnapshotWork()
+
+        assertTrue(calls.sent.isEmpty())
+    }
+
+    @Test
+    fun close_doesNotLetQueuedRestrictedRecordsReachTheNextSetup() {
+        try {
+            setUpNativeReplaySdk(recordHeaders = true, recordBody = true, freshSharedInstance = true)
+            setUpFromDart(restrictsNetworkRecords = true)
+            val plugin = PosthogFlutterPlugin()
+            val release = blockSnapshotExecutor(plugin)
+
+            fun send(
+                url: String,
+                hasConfig: Boolean,
+            ) {
+                val mirror = PostHog.getReplayNetworkMirrorState()
+                val args =
+                    networkArgs(System.currentTimeMillis(), 20, 512) +
+                        mapOf(
+                            "url" to url,
+                            "hasConfig" to hasConfig,
+                            "startMirrorState" to "active",
+                            "replayActivationGeneration" to mirror.replayActivationGeneration,
+                            "stopGeneration" to mirror.stopGeneration,
+                            "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+                        )
+                plugin.onMethodCall(MethodCall("sendNetworkEvent", args), Mockito.mock(MethodChannel.Result::class.java))
+            }
+            send("https://x.test/queued", hasConfig = false)
+
+            closeFromDart()
+            val nextHandler = setUpNativeReplaySdk(recordHeaders = true, recordBody = true)
+            send("https://x.test/fresh", hasConfig = true)
+            release.countDown()
+            plugin.awaitSnapshotWork()
+
+            assertEquals(listOf<Any?>("https://x.test/fresh"), capturedNetworkRequests(nextHandler).map { it["name"] })
         } finally {
             PostHog.close()
             PostHog.resetSharedInstance()

@@ -652,7 +652,9 @@ class PosthogFlutterPlugin :
     @VisibleForTesting
     internal fun isNetworkCaptureEnabled(
         remoteEnabled: Boolean? = PostHog.getConfig<PostHogConfig>()?.remoteConfigHolder?.isCaptureNetworkTimingEnabled(),
-        replayActive: Boolean = isSessionReplayActive(),
+        // The mirror also counts a session rotation, which turns the replay handler off until the
+        // main thread restarts it. The SDK keeps the records of that window.
+        replayActive: Boolean = replayNetworkMirrorState().replayActive,
     ): Boolean = (remoteEnabled == true) && replayActive
 
     private fun parseStringMap(raw: Any?): Map<String, String>? {
@@ -696,43 +698,41 @@ class PosthogFlutterPlugin :
             val replayActivationGeneration = (call.argument<Any?>("replayActivationGeneration") as? Number)?.toLong()
             val stopGeneration = (call.argument<Any?>("stopGeneration") as? Number)?.toLong()
             val lifecycleGeneration = (call.argument<Any?>("lifecycleGeneration") as? Number)?.toLong()
+            val hasConfig = call.argument<Any?>("hasConfig") != false
 
-            // Dart doesn't await the reply; the work runs on the snapshot executor so it
-            // stays ordered after queued meta and full-snapshot work.
-            result.success(null)
-            try {
-                snapshotSendExecutor.execute {
-                    try {
-                        if (networkCaptureGate()) {
-                            val legacySender = networkEventSender
-                            if (legacySender != null) {
-                                legacySender(url, method, statusCode, startMs, durationMs, transferSize)
-                            } else {
-                                wrapperNetworkEventSender(
-                                    url,
-                                    method,
-                                    statusCode,
-                                    startMs,
-                                    durationMs,
-                                    transferSize,
-                                    parseStringMap(rawRequestHeaders),
-                                    parseStringMap(rawResponseHeaders),
-                                    requestBody,
-                                    responseBody,
-                                    startMirrorState,
-                                    replayActivationGeneration,
-                                    stopGeneration,
-                                    lifecycleGeneration,
-                                )
-                            }
+            // Dart counts the bodies against its budget until the reply. The snapshot executor
+            // keeps the record ordered after queued meta and full-snapshot work.
+            submitSnapshotWork(result) {
+                try {
+                    // Checked here and not on arrival, so a setup() that ran while the record was
+                    // queued applies. After a close(), the SDK rejects the older generations.
+                    val isAllowed = hasConfig || !restrictsNetworkRecords
+                    if (isAllowed && networkCaptureGate()) {
+                        val legacySender = networkEventSender
+                        if (legacySender != null) {
+                            legacySender(url, method, statusCode, startMs, durationMs, transferSize)
+                        } else {
+                            wrapperNetworkEventSender(
+                                url,
+                                method,
+                                statusCode,
+                                startMs,
+                                durationMs,
+                                transferSize,
+                                parseStringMap(rawRequestHeaders),
+                                parseStringMap(rawResponseHeaders),
+                                requestBody,
+                                responseBody,
+                                startMirrorState,
+                                replayActivationGeneration,
+                                stopGeneration,
+                                lifecycleGeneration,
+                            )
                         }
-                    } catch (e: Throwable) {
-                        Log.w("PostHog", "Network request dropped: $e")
                     }
+                } catch (e: Throwable) {
+                    Log.w("PostHog", "Network request dropped: $e")
                 }
-            } catch (e: Throwable) {
-                // Already replied above, so a submit failure must not reach the outer result.error.
-                Log.w("PostHog", "Network request dropped, executor is shut down: $e")
             }
         } catch (e: Throwable) {
             result.error("PosthogFlutterException", e.localizedMessage, null)
@@ -758,7 +758,7 @@ class PosthogFlutterPlugin :
                 }
             }
         } catch (e: RejectedExecutionException) {
-            Log.w("PostHog", "Replay snapshot dropped, executor is shut down: $e")
+            Log.w("PostHog", "Replay data dropped, executor is shut down: $e")
             result.success(null)
         }
     }
@@ -788,6 +788,9 @@ class PosthogFlutterPlugin :
 
             builtEvents.clear()
             updateFlagsGeneration(call)
+            if (args["restrictsNetworkRecords"] == true) {
+                restrictsNetworkRecords = true
+            }
             setupPostHog(args)
             pushReplayNetworkState(replayNetworkMirrorState())
 
@@ -2430,6 +2433,7 @@ class PosthogFlutterPlugin :
         try {
             builtEvents.clear()
             PostHog.close()
+            restrictsNetworkRecords = false
             flutterSurveysDelegate?.detachFromEngine()
             flutterSurveysDelegate = null
             result.success(null)
@@ -2611,6 +2615,11 @@ class PosthogFlutterPlugin :
             pushChannelCandidates.clear()
             activeChannel = null
         }
+
+        // An engine that never ran Dart setup() can't know that another one masks or turns off
+        // network records, so the plugins share it. Kept until close.
+        @Volatile
+        private var restrictsNetworkRecords = false
 
         private val replayMirrorLock = Any()
         private val replayMirrorPlugins = CopyOnWriteArraySet<PosthogFlutterPlugin>()

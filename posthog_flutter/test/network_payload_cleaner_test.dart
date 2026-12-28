@@ -601,6 +601,7 @@ void main() {
         () {
       const cards = [
         ('Visa', '4242 4242 4242 4242'),
+        ('Visa 13-digit', '4222222222222'),
         ('Visa 19-digit compact', '4479667352342682672'),
         ('Visa 19-digit spaced', '4479 6673 5234 2682 672'),
         ('Visa 19-digit hyphenated', '4479-6673-5234-2682-672'),
@@ -608,12 +609,16 @@ void main() {
         ('Mastercard 2-series compact', '2223003122003222'),
         ('Mastercard 2-series spaced', '2223 0031 2200 3222'),
         ('Discover', '6011 1111 1111 1117'),
+        ('Discover 65', '6500000000000002'),
         ('Amex', '3782 822463 10005'),
+        ('Amex 34', '340000000000009'),
         ('Diners 300', '30000000000004'),
         ('Diners 305', '3056 9309 0259 04'),
         ('Diners 36', '36000000000008'),
         ('Diners 38', '38000000000006'),
         ('JCB', '3530 1113 3330 0000'),
+        ('JCB 2131', '213100000000001'),
+        ('JCB 1800', '180000000000002'),
       ];
       for (final (label, number) in cards) {
         expect(
@@ -649,6 +654,19 @@ void main() {
             isRequest: true),
         '[SessionRecording] Request body redacted',
       );
+    });
+
+    test('redacts a card inside a longer digit run', () {
+      for (final body in [
+        'order 12 4242 4242 4242 4242',
+        '4242 4242 4242 4242 123',
+      ]) {
+        expect(
+          scrubBodyContent(body, isRequest: true),
+          '[SessionRecording] Request body redacted',
+          reason: body,
+        );
+      }
     });
 
     test('redacts valid US SSNs and ignores invalid prefixes/segments', () {

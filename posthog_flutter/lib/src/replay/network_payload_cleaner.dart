@@ -446,8 +446,8 @@ bool isExcludedContentType(String? contentType, {required bool isResponse}) {
 /// the hook are already decoded and are NOT excluded. When [allowGzip] is
 /// `true` (used by higher-level adapters wrapping `dart:io` `HttpClient`, which
 /// transparently decompresses `gzip` while retaining `Content-Encoding: gzip`),
-/// `gzip` proceeds to Step 4 where raw undecoded gzip bytes are still rejected
-/// by strict UTF-8 / control-character decoding.
+/// `gzip` passes this step, and Step 4 still rejects raw undecoded gzip bytes by
+/// strict UTF-8 / control-character decoding.
 bool isUndecodedContentEncoding(
   String? contentEncoding, {
   bool transparentlyDecompressed = false,
@@ -494,7 +494,7 @@ String? extractCharset(String? contentType) {
 ///    or undecoded `Content-Encoding` -> [BodyEligibility.omit].
 /// 2. Host deny list, on `finalUrl` (after redirects) then `url` ->
 ///    [BodyEligibility.placeholder].
-/// 3. Valid uncompressed `Content-Length > 1,000,000` -> [BodyEligibility.placeholder].
+/// 3. Valid `Content-Length > 1,000,000` -> [BodyEligibility.placeholder].
 /// 4. Otherwise -> [BodyEligibility.capture].
 BodyEligibility evaluateBodyEligibility({
   required Uri url,
@@ -543,30 +543,16 @@ BodyEligibility evaluateBodyEligibility({
     return BodyEligibility.placeholder(denyMarker);
   }
 
-  // Step 3: declared uncompressed Content-Length > 1,000,000.
-  // When allowGzipResponse is true and Content-Encoding is gzip, defer to
-  // Step 4 so chunk-1 magic-byte sniffing can omit undecoded gzip payloads
-  // rather than emitting a size marker for raw compressed bytes.
-  final deferGzipToSniff = isResponse &&
-      allowGzipResponse &&
-      !transparentlyDecompressed &&
-      _hasGzipEncoding(contentEncoding);
-  if (!deferGzipToSniff &&
-      declaredContentLength != null &&
+  // Step 3: declared Content-Length > 1,000,000. With allowGzipResponse this
+  // also marks a gzip response that nothing decoded: only its bytes would tell,
+  // and the marker holds none of them.
+  if (declaredContentLength != null &&
       declaredContentLength > maxNetworkBodyBytes) {
     return const BodyEligibility.placeholder(bodyTooLargeMarker);
   }
 
   // Step 4: eligible for bounded copy & strict decoding.
   return BodyEligibility.capture(charset: extractCharset(contentType));
-}
-
-bool _hasGzipEncoding(String? contentEncoding) {
-  if (contentEncoding == null || contentEncoding.isEmpty) return false;
-  for (final part in contentEncoding.split(',')) {
-    if (part.trim().toLowerCase() == 'gzip') return true;
-  }
-  return false;
 }
 
 /// Strictly decodes [bytes] using [charset] (default UTF-8) with

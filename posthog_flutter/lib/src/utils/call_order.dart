@@ -76,6 +76,11 @@ class CallOrder {
     }
   }
 
+  /// Runs [body] so that its calls wait like any other call, even when it runs
+  /// in a turn or in work that a hook started and that outlives the turn.
+  R outsideTurn<R>(R Function() body) =>
+      runZoned(body, zoneValues: {_inTurn: false});
+
   bool get _isInTurn => Zone.current[_inTurn] == true;
 
   R _inZone<R>(R Function() body) =>

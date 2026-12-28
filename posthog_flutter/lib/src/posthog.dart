@@ -1489,8 +1489,19 @@ class Posthog {
   ///   endpoints on [PostHogConfig.host].
   /// - The request started before a replay stop, [reset], [optOut] or [close],
   ///   or before replay or the SDK started again after it.
+  /// - The record has headers or a body, or
+  ///   [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set, and too
+  ///   many records already wait to be processed, or to be sent with headers or a
+  ///   body.
+  /// - [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set, or
+  ///   replaced by a different function, while the request waits to be sent.
+  /// - [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set and the SDK
+  ///   does not know yet whether session replay is active.
+  /// - This Flutter engine did not call [setup], and another engine called it with
+  ///   [PostHogSessionReplayConfig.captureNetworkTelemetry] off or
+  ///   [PostHogSessionReplayConfig.maskCapturedNetworkRequest] set.
   ///
-  /// A request that started before replay first became active is recorded
+  /// Any other request that started before replay first became active is recorded
   /// without headers and bodies.
   ///
   /// Optional [requestHeaders], [responseHeaders], [requestBody], and

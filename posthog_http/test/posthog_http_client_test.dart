@@ -232,6 +232,13 @@ void main() {
     expect(sent, url);
   });
 
+  test('does not record URL credentials', () async {
+    await clientReturning(200)
+        .get(Uri.parse('https://user:secret@example.com/a?b=1'));
+
+    expect(platform.calls.single.url.toString(), 'https://example.com/a?b=1');
+  });
+
   test('records a 500 response', () async {
     final response =
         await clientReturning(500).post(Uri.parse('https://example.com'));
@@ -1314,7 +1321,7 @@ void main() {
     });
 
     test(
-        'omits raw undecoded gzip response bodies including Content-Length > 1MB',
+        'omits a small raw gzip response body and marks one that declares over 1MB',
         () async {
       await enableReplayPayloads();
       final rawGzip = Uint8List.fromList([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
@@ -1347,7 +1354,52 @@ void main() {
       expect(bigBytes, rawGzip);
       expect(platform.calls, hasLength(2));
       expect(platform.calls[0].responseBody, isNull);
-      expect(platform.calls[1].responseBody, isNull);
+      expect(platform.calls[1].responseBody, bodyTooLargeMarker);
+    });
+
+    test('bodies are decoded with their declared charset', () async {
+      await enableReplayPayloads();
+      const headers = {'content-type': 'text/plain; charset=iso-8859-1'};
+      final response = await PostHogHttpClient(
+        inner: _RespondingClient(
+          http.StreamedResponse(
+            Stream.value(latin1.encode('café')),
+            200,
+            headers: headers,
+          ),
+        ),
+      ).send(
+        http.Request('POST', Uri.parse('https://example.com/latin1'))
+          ..headers.addAll(headers)
+          ..bodyBytes = latin1.encode('thé'),
+      );
+      await response.stream.drain<void>();
+      await flushMacrotasks();
+
+      expect(platform.calls.single.requestBody, 'thé');
+      expect(platform.calls.single.responseBody, 'café');
+    });
+
+    test('an unread gzip response that declares over 1MB is recorded at once',
+        () async {
+      await enableReplayPayloads();
+      final response = http.StreamedResponse(
+        Stream.value(utf8.encode('{"ok":true}')),
+        200,
+        contentLength: 1000001,
+        headers: {
+          'content-type': 'application/json',
+          'content-encoding': 'gzip',
+        },
+      );
+
+      final result = await PostHogHttpClient(inner: _RespondingClient(response))
+          .send(http.Request('GET', Uri.parse('https://example.com/gz-big')));
+      await flushMacrotasks();
+
+      expect(result, same(response));
+      expect(platform.calls.single.responseBody, bodyTooLargeMarker);
+      expect(platform.calls.single.transferSize, 1000001);
     });
 
     test('skips WebSocket upgrade and own-ingestion URLs', () async {

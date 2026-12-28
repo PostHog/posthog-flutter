@@ -59,7 +59,10 @@ void main() {
   PendingNetworkCaptureItem makeItem({
     required NetworkCaptureStartSnapshot snapshot,
     required PostHogConfig? Function() configProvider,
-    required NetworkRecordEmitter emitter,
+    required FutureOr<void> Function(
+      PostHogCapturedNetworkRequest request,
+      NetworkCaptureStartSnapshot startSnapshot,
+    ) emitter,
     String url = 'https://example.com/api',
     String method = 'POST',
     int? statusCode = 200,
@@ -77,7 +80,7 @@ void main() {
       transferSize: 128,
       startSnapshot: snapshot,
       configProvider: configProvider,
-      emitter: emitter,
+      emitter: (request, snapshot, _) => emitter(request, snapshot),
       rawRequestHeaders: rawRequestHeaders,
       rawResponseHeaders: rawResponseHeaders,
       requestBody: requestBody,
@@ -126,6 +129,44 @@ void main() {
       expect(activeSnap.stopGeneration, 1);
       expect(activeSnap.nativeLifecycleGeneration, 1);
     });
+
+    for (final (stopGen, allowed) in [(0, true), (1, false)]) {
+      test(
+          'a request started while inactive is ${allowed ? 'timing only' : 'dropped'} once active at stopGeneration $stopGen',
+          () {
+        state.applyNativeState(
+          isActive: false,
+          explicitlyStopped: false,
+          optedOut: false,
+          replayActivationGeneration: 0,
+          stopGeneration: 0,
+          lifecycleGeneration: 1,
+          remoteNetworkTiming: true,
+          remoteNetworkHeaders: true,
+          remoteNetworkBodies: true,
+        );
+        final start = state.snapshotAtStart();
+        activateMirror(state, stopGen: stopGen);
+
+        final gates = state.evaluateGates(
+          start: start,
+          localTimingEnabled: true,
+          localHeadersEnabled: true,
+          localBodiesEnabled: true,
+        );
+        expect(gates.allowRecord, allowed);
+        expect(gates.allowHeaders, isFalse);
+        expect(gates.allowBodies, isFalse);
+        expect(
+          state.isBodyCopyStillAllowed(
+            start: start,
+            localTimingEnabled: true,
+            localBodiesEnabled: true,
+          ),
+          isFalse,
+        );
+      });
+    }
 
     test('ignores stale pre-stop active push during pending managed stop', () {
       activateMirror(state, activationGen: 2, stopGen: 3, lifecycleGen: 1);
@@ -1548,6 +1589,216 @@ void main() {
       expect(emitted.last, 'https://example.com/blob/15');
     });
 
+    group('an emitted record that is not handed over yet', () {
+      late List<Completer<void>> handovers;
+      late PostHogNetworkCaptureQueue testQueue;
+      late _FakeNetworkBodyWorker fakeWorker;
+
+      setUp(() {
+        handovers = [];
+        fakeWorker = _FakeNetworkBodyWorker();
+        testQueue = PostHogNetworkCaptureQueue(
+          state: state,
+          maxPendingRecords: 3,
+          maxPendingBodyBytes: 10,
+          workerOffloadThresholdBytes: 9,
+          bodyWorker: fakeWorker,
+        );
+        addTearDown(testQueue.clear);
+      });
+
+      const headers = {
+        'accept': ['*/*'],
+      };
+
+      bool enqueue({
+        String? body,
+        Map<String, List<String>>? requestHeaders,
+        Map<String, List<String>>? responseHeaders,
+        PostHogConfig? config,
+      }) =>
+          testQueue.enqueue(
+            makeItem(
+              snapshot: state.snapshotAtStart(),
+              configProvider: () => config ?? makeConfig(),
+              rawRequestHeaders: requestHeaders,
+              rawResponseHeaders: responseHeaders,
+              responseBody:
+                  body == null ? null : CapturedBodyPayload.text(body),
+              emitter: (_, __) {
+                handovers.add(Completer<void>());
+                return handovers.last.future;
+              },
+            ),
+          );
+
+      test('keeps its record and its bytes in the limits', () async {
+        expect(enqueue(body: 'a' * 6), isTrue);
+        await drainQueue(testQueue);
+        expect(handovers, hasLength(1));
+        expect(testQueue.pendingRecordCount, 0);
+        expect(testQueue.pendingBodyBytes, 0);
+
+        expect(enqueue(body: 'a' * 5), isFalse);
+        expect(enqueue(body: 'a' * 4), isTrue);
+        expect(enqueue(requestHeaders: headers), isTrue);
+        await drainQueue(testQueue);
+        expect(handovers, hasLength(3));
+        expect(enqueue(), isFalse);
+
+        handovers.first.complete();
+        await pumpEventQueue();
+        expect(enqueue(body: 'a' * 7), isFalse);
+        expect(enqueue(body: 'a' * 6), isTrue);
+        expect(enqueue(), isFalse);
+      });
+
+      for (final (name, send) in [
+        ('request headers', () => enqueue(requestHeaders: headers)),
+        ('response headers', () => enqueue(responseHeaders: headers)),
+        ('a body', () => enqueue(body: 'a')),
+      ]) {
+        test('counts as a record while it has $name', () async {
+          for (var i = 0; i < 3; i++) {
+            expect(send(), isTrue);
+            await drainQueue(testQueue);
+          }
+          expect(send(), isFalse);
+        });
+      }
+
+      test('does not count when the mask removed its headers and body',
+          () async {
+        final config = makeConfig(
+          maskCallback: (request) => request
+            ..requestHeaders = {}
+            ..responseHeaders = null
+            ..responseBody = null,
+        );
+        for (var i = 0; i < 4; i++) {
+          expect(
+            enqueue(
+              body: 'a' * 8,
+              requestHeaders: headers,
+              responseHeaders: headers,
+              config: config,
+            ),
+            isTrue,
+          );
+          await drainQueue(testQueue);
+        }
+        expect(handovers, hasLength(4));
+      });
+
+      group('counts the bytes that it still holds', () {
+        setUp(() {
+          testQueue = PostHogNetworkCaptureQueue(
+            state: state,
+            maxPendingBodyBytes: 1000,
+            bodyWorker: fakeWorker,
+          );
+          addTearDown(testQueue.clear);
+        });
+
+        test('when the scrubber replaced the body', () async {
+          expect(enqueue(body: 'token'.padRight(900)), isTrue);
+          await drainQueue(testQueue);
+
+          expect(enqueue(body: 'a' * 200), isTrue);
+        });
+
+        test('when the mask removed the body but not the headers', () async {
+          final config = makeConfig(
+            maskCallback: (request) => request..responseBody = null,
+          );
+          expect(
+            enqueue(body: 'a' * 900, requestHeaders: headers, config: config),
+            isTrue,
+          );
+          await drainQueue(testQueue);
+
+          expect(enqueue(body: 'a' * 1000), isTrue);
+        });
+
+        test('when the mask made the bodies larger', () async {
+          final config = makeConfig(
+            maskCallback: (request) => request
+              ..requestBody = 'é' * 200
+              ..responseBody = 'é' * 250,
+          );
+          expect(enqueue(body: 'a', config: config), isTrue);
+          await drainQueue(testQueue);
+
+          expect(enqueue(body: 'a' * 101), isFalse);
+          expect(enqueue(body: 'a' * 100), isTrue);
+          testQueue.clear();
+        });
+
+        test('and frees the same number', () async {
+          expect(enqueue(body: 'token'.padRight(900)), isTrue);
+          await drainQueue(testQueue);
+          handovers.single.complete();
+          await pumpEventQueue();
+
+          expect(enqueue(body: 'a' * 1000), isTrue);
+          expect(enqueue(body: 'a'), isFalse);
+        });
+      });
+
+      test('frees its place when the handover fails', () async {
+        expect(enqueue(body: 'a' * 8), isTrue);
+        await drainQueue(testQueue);
+        expect(enqueue(body: 'a' * 8), isFalse);
+
+        handovers.single.completeError(StateError('boom'));
+        await pumpEventQueue();
+        expect(enqueue(body: 'a' * 8), isTrue);
+      });
+
+      test('counts after the worker processed its body', () async {
+        expect(enqueue(body: 'a' * 9), isTrue);
+        await Future<void>.delayed(Duration.zero);
+        fakeWorker.requests.single.completer.complete((
+          requestText: null,
+          requestIsPlaceholder: false,
+          responseText: 'a' * 9,
+          responseIsPlaceholder: false,
+          scrubbed: true,
+        ));
+        await drainQueue(testQueue);
+        expect(handovers, hasLength(1));
+        expect(enqueue(body: 'aa'), isFalse);
+
+        handovers.single.complete();
+        await pumpEventQueue();
+        expect(enqueue(body: 'aa'), isTrue);
+      });
+
+      test('is forgotten by clear(), and so is its late completion', () async {
+        for (var i = 0; i < 3; i++) {
+          enqueue(body: 'aaa');
+        }
+        await drainQueue(testQueue);
+        final old = [...handovers];
+        testQueue.clear();
+        for (var i = 0; i < 3; i++) {
+          expect(enqueue(body: 'aaa'), isTrue);
+        }
+        await drainQueue(testQueue);
+
+        for (final handover in old) {
+          handover.complete();
+        }
+        await pumpEventQueue();
+        expect(enqueue(), isFalse);
+
+        handovers.last.complete();
+        await pumpEventQueue();
+        expect(enqueue(body: 'aaaaa'), isFalse);
+        expect(enqueue(body: 'aaaa'), isTrue);
+      });
+    });
+
     test(
         'logs overflow drop at most once per session without record contents and resets on clear/resetCallbackErrorLog',
         () async {
@@ -1971,6 +2222,84 @@ void main() {
       expect(emitted.single.responseBody, isNull);
     });
 
+    test('headers turned off during the callback are stripped', () async {
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      Map<String, String>? seenRequestHeaders;
+      Map<String, String>? seenResponseHeaders;
+      final config = makeConfig(
+        maskCallback: (request) {
+          seenRequestHeaders = request.requestHeaders;
+          seenResponseHeaders = request.responseHeaders;
+          activateMirror(state, remoteHeaders: false);
+          return request;
+        },
+      );
+      queue.enqueue(
+        makeItem(
+          snapshot: state.snapshotAtStart(),
+          configProvider: () => config,
+          rawRequestHeaders: const {
+            'Accept': ['application/json'],
+          },
+          rawResponseHeaders: const {
+            'X-Test': ['1'],
+          },
+          requestBody: const CapturedBodyPayload.text('req-body'),
+          responseBody: const CapturedBodyPayload.text('res-body'),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      await drainQueue(queue);
+
+      expect(seenRequestHeaders, {'accept': 'application/json'});
+      expect(seenResponseHeaders, {'x-test': '1'});
+      expect(emitted, hasLength(1));
+      expect(emitted.single.requestHeaders, isNull);
+      expect(emitted.single.responseHeaders, isNull);
+      expect(emitted.single.requestBody, 'req-body');
+      expect(emitted.single.responseBody, 'res-body');
+    });
+
+    test('the callback sees bodies but no headers when only bodies are on',
+        () async {
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      final seen = <(Object?, Object?, Object?, Object?)>[];
+      final config = makeConfig(
+        headers: false,
+        maskCallback: (request) {
+          seen.add((
+            request.requestHeaders,
+            request.responseHeaders,
+            request.requestBody,
+            request.responseBody,
+          ));
+          return request;
+        },
+      );
+      queue.enqueue(
+        makeItem(
+          snapshot: state.snapshotAtStart(),
+          configProvider: () => config,
+          rawRequestHeaders: const {
+            'Accept': ['application/json'],
+          },
+          rawResponseHeaders: const {
+            'X-Test': ['1'],
+          },
+          requestBody: const CapturedBodyPayload.text('req-body'),
+          responseBody: const CapturedBodyPayload.text('res-body'),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
+      await drainQueue(queue);
+
+      expect(seen, [(null, null, 'req-body', 'res-body')]);
+      expect(emitted.single.requestHeaders, isNull);
+      expect(emitted.single.responseHeaders, isNull);
+      expect(emitted.single.requestBody, 'req-body');
+      expect(emitted.single.responseBody, 'res-body');
+    });
+
     test('stop or stop+restart before or during callback drops entire record',
         () async {
       final emitted = <PostHogCapturedNetworkRequest>[];
@@ -2254,6 +2583,15 @@ void main() {
           emitter: (r, _) => emitted.add(r),
         ),
       );
+      queue.enqueue(
+        makeItem(
+          url: 'https://example.com/6-request-keyword',
+          snapshot: snapshot,
+          configProvider: () => config,
+          requestBody: CapturedBodyPayload.bytes(keywordBody),
+          emitter: (r, _) => emitted.add(r),
+        ),
+      );
 
       await drainQueue(queue);
 
@@ -2263,6 +2601,7 @@ void main() {
         'https://example.com/3-card',
         'https://example.com/4-ssn',
         'https://example.com/5-control',
+        'https://example.com/6-request-keyword',
       ]);
       expect(emitted[0].requestBody, bodyTooLargeMarker);
       expect(
@@ -2279,7 +2618,38 @@ void main() {
         '[SessionRecording] Response body redacted',
       );
       expect(emitted[4].responseBody, isNull);
+      expect(
+        emitted[5].requestBody,
+        '[SessionRecording] Request body redacted as might contain: password',
+      );
     });
+
+    for (final (name, padding) in [
+      ('on the main isolate', ''),
+      ('in the worker', 'a' * defaultWorkerOffloadThresholdBytes),
+    ]) {
+      test('decodes bodies with their declared charset $name', () async {
+        final emitted = <PostHogCapturedNetworkRequest>[];
+        CapturedBodyPayload latin1Body(String text) =>
+            CapturedBodyPayload.bytes(
+              Uint8List.fromList(latin1.encode(text)),
+              charset: 'iso-8859-1',
+            );
+        queue.enqueue(
+          makeItem(
+            snapshot: state.snapshotAtStart(),
+            configProvider: makeConfig,
+            requestBody: latin1Body('${padding}thé'),
+            responseBody: latin1Body('${padding}café'),
+            emitter: (r, _) => emitted.add(r),
+          ),
+        );
+        await drainQueue(queue);
+
+        expect(emitted.single.requestBody, '${padding}thé');
+        expect(emitted.single.responseBody, '${padding}café');
+      });
+    }
 
     test(
         'offloads >= 16 KB body with maskCapturedNetworkRequest without default scrubbing',
@@ -2453,16 +2823,20 @@ void main() {
             url: 'https://example.com/midflight',
             snapshot: snapshot,
             configProvider: () => config,
+            requestBody: CapturedBodyPayload.bytes(largeBytes),
             responseBody: CapturedBodyPayload.bytes(largeBytes),
             emitter: (r, _) => emitted.add(r),
           ),
         );
         await Future<void>.delayed(Duration.zero);
         expect(fakeWorker.requests, hasLength(1));
+        expect(fakeWorker.requests.single.scrub, !initialCallback);
 
         mutateMidFlight(config);
         fakeWorker.requests.single.completer.complete((
-          requestText: null,
+          requestText: workerScrubbedResult
+              ? '[SessionRecording] Request body redacted as might contain: password'
+              : utf8.decode(largeBytes),
           requestIsPlaceholder: false,
           responseText: workerResponseText ??
               (workerScrubbedResult
@@ -2524,6 +2898,7 @@ void main() {
       expect(remoteBodyOffRes.callbackCalls, 1);
       expect(remoteBodyOffRes.seenInCallback, isNull);
       expect(remoteBodyOffRes.emitted, hasLength(1));
+      expect(remoteBodyOffRes.emitted.single.requestBody, isNull);
       expect(remoteBodyOffRes.emitted.single.responseBody, isNull);
 
       // Callback removed while worker in flight: must still default-scrub.
@@ -2537,23 +2912,30 @@ void main() {
       expect(callbackRemovedRes.callbackCalls, 0);
       expect(callbackRemovedRes.emitted, hasLength(1));
       expect(
+        callbackRemovedRes.emitted.single.requestBody,
+        '[SessionRecording] Request body redacted as might contain: password',
+      );
+      expect(
         callbackRemovedRes.emitted.single.responseBody,
         '[SessionRecording] Response body redacted as might contain: password',
       );
 
       // Callback attached while worker in flight: must receive un-scrubbed body.
       String? attachedSeen;
+      String? attachedSeenRequest;
       final callbackAddedRes = await runCase(
         initialCallback: false,
         workerScrubbedResult: true,
         mutateMidFlight: (config) {
           config.sessionReplayConfig.maskCapturedNetworkRequest = (req) {
             attachedSeen = req.responseBody;
+            attachedSeenRequest = req.requestBody;
             return req;
           };
         },
       );
       expect(attachedSeen, utf8.decode(largeBytes));
+      expect(attachedSeenRequest, utf8.decode(largeBytes));
       expect(callbackAddedRes.emitted, hasLength(1));
 
       // clear() while worker in flight drops stale item and does not clobber a
@@ -3032,6 +3414,226 @@ void main() {
       parentIsolate.kill(priority: Isolate.immediate);
 
       await workerExitedPort.first.timeout(const Duration(seconds: 5));
+    });
+  });
+
+  group('PostHogNetworkCaptureSession and the 32-record queue', () {
+    const channel = MethodChannel('posthog_flutter');
+    late PostHogNetworkCaptureState state;
+    late _FakeNetworkBodyWorker worker;
+    late PostHogNetworkCaptureQueue queue;
+    late PosthogFlutterPlatformInterface previousPlatform;
+    late List<Map<Object?, Object?>> sent;
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      sent = [];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'sendNetworkEvent') {
+          sent.add(call.arguments as Map<Object?, Object?>);
+        }
+        return null;
+      });
+      previousPlatform = PosthogFlutterPlatformInterface.instance;
+      PosthogFlutterPlatformInterface.instance = PosthogFlutterIO();
+      state = PostHogNetworkCaptureState.instance..resetForTesting();
+      worker = _FakeNetworkBodyWorker();
+      queue = PostHogNetworkCaptureQueue(state: state, bodyWorker: worker);
+    });
+
+    tearDown(() async {
+      queue.clear();
+      await Posthog().close();
+      PosthogFlutterPlatformInterface.instance = previousPlatform;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      state.resetForTesting();
+    });
+
+    Future<void> setUpSdk(PostHogConfig config) async {
+      await Posthog().setup(config);
+      activateMirror(state);
+    }
+
+    PostHogNetworkCaptureSession startSession() =>
+        PostHogNetworkCaptureSession.start(
+          url: Uri.parse('https://example.com/api'),
+          method: 'GET',
+          state: state,
+          queue: queue,
+        );
+
+    test('requests without a body are sent while the worker is busy', () async {
+      await setUpSdk(makeConfig(headers: false));
+      startSession().finish(
+        statusCode: 200,
+        responseBody: CapturedBodyPayload.bytes(
+          Uint8List(maxNetworkBodyBytes)..fillRange(0, maxNetworkBodyBytes, 97),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(worker.requests, hasLength(1));
+
+      for (var i = 0; i < 100; i++) {
+        startSession().finish(statusCode: 204);
+      }
+      await pumpEventQueue();
+
+      expect(sent, hasLength(100));
+      expect(sent.map((record) => record['statusCode']), everyElement(204));
+    });
+
+    test('timing-only records have no credentials or fragment in the URL',
+        () async {
+      await setUpSdk(PostHogConfig('test_project_token'));
+      PostHogNetworkCaptureSession.start(
+        url: Uri.parse('https://user:secret@example.com/api?q=1#top'),
+        method: 'GET',
+        state: state,
+        queue: queue,
+      ).finish(statusCode: 200);
+      expect(queue.pendingRecordCount, 0);
+      await pumpEventQueue();
+
+      expect(sent.single['url'], 'https://example.com/api?q=1');
+    });
+
+    test('empty header maps do not use the queue', () async {
+      await setUpSdk(makeConfig(bodies: false));
+      for (var i = 0; i < 45; i++) {
+        startSession().finish(
+          statusCode: 200,
+          requestHeaders: const {},
+          responseHeaders: const {},
+        );
+      }
+      expect(queue.pendingRecordCount, 0);
+      await pumpEventQueue();
+
+      expect(sent, hasLength(45));
+    });
+
+    test('payloads of options turned off after the start do not use the queue',
+        () async {
+      final config = makeConfig();
+      await setUpSdk(config);
+      final sessions = [for (var i = 0; i < 45; i++) startSession()];
+      config.sessionReplayConfig
+        ..captureNetworkHeaders = false
+        ..captureNetworkBodies = false;
+      for (final session in sessions) {
+        session.finish(
+          statusCode: 200,
+          requestHeaders: const {
+            'accept': ['*/*'],
+          },
+          responseBody: const CapturedBodyPayload.text('{"ok":true}'),
+        );
+      }
+      expect(queue.pendingRecordCount, 0);
+      await pumpEventQueue();
+
+      expect(sent, hasLength(45));
+      expect(sent.first.keys, isNot(contains('requestHeaders')));
+      expect(sent.first.keys, isNot(contains('responseBody')));
+    });
+
+    test('payloads of settings turned on after the start do not use the queue',
+        () async {
+      await Posthog().setup(makeConfig());
+      activateMirror(state, remoteHeaders: false, remoteBodies: false);
+      final sessions = [for (var i = 0; i < 45; i++) startSession()];
+      activateMirror(state);
+      for (final (i, session) in sessions.indexed) {
+        session.finish(
+          statusCode: 200,
+          requestHeaders: i.isEven
+              ? const {
+                  'accept': ['*/*'],
+                }
+              : null,
+          responseBody:
+              i.isOdd ? const CapturedBodyPayload.text('{"ok":true}') : null,
+        );
+      }
+      expect(queue.pendingRecordCount, 0);
+      await pumpEventQueue();
+
+      expect(sent, hasLength(45));
+    });
+
+    for (final (name, key, finish) in [
+      (
+        'request headers',
+        'requestHeaders',
+        (PostHogNetworkCaptureSession session) => session.finish(
+              requestHeaders: const {
+                'accept': ['*/*'],
+              },
+            ),
+      ),
+      (
+        'response headers',
+        'responseHeaders',
+        (PostHogNetworkCaptureSession session) => session.finish(
+              responseHeaders: const {
+                'x-trace': ['1'],
+              },
+            ),
+      ),
+      (
+        'a request placeholder',
+        'requestBody',
+        (PostHogNetworkCaptureSession session) => session.finish(
+              requestBody:
+                  const CapturedBodyPayload.placeholder(bodyTooLargeMarker),
+            ),
+      ),
+      (
+        'a response placeholder',
+        'responseBody',
+        (PostHogNetworkCaptureSession session) => session.finish(
+              responseBody:
+                  const CapturedBodyPayload.placeholder(bodyTooLargeMarker),
+            ),
+      ),
+    ]) {
+      test('records with $name keep the cap', () async {
+        await setUpSdk(makeConfig());
+        for (var i = 0; i < 33; i++) {
+          finish(startSession());
+        }
+        await drainQueue(queue);
+
+        expect(sent, hasLength(32));
+        expect(sent.map((record) => record.keys), everyElement(contains(key)));
+      });
+    }
+
+    test('with a mask callback every record goes through the queue', () async {
+      var callbackCalls = 0;
+      await setUpSdk(makeConfig(maskCallback: (request) {
+        callbackCalls++;
+        return request;
+      }));
+      for (var i = 0; i < 33; i++) {
+        startSession().finish(statusCode: 204);
+      }
+      await drainQueue(queue);
+
+      expect(callbackCalls, 32);
+      expect(sent, hasLength(32));
+    });
+
+    test('a request without a body is dropped after a stop', () async {
+      await setUpSdk(makeConfig());
+      final session = startSession();
+      state.onManagedStopSessionRecording();
+      session.finish(statusCode: 204);
+      await pumpEventQueue();
+
+      expect(sent, isEmpty);
     });
   });
 }
