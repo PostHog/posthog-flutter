@@ -156,7 +156,7 @@ Future<Map<String, Object?>> _postJson(
   }
 }
 
-/// Serves `/flags/?v=2` with [flagsResponse] and records events posted to
+/// Serves `/flags/?v=4` with [flagsResponse] and records events posted to
 /// the capture v1 endpoint.
 class _MockPostHogServer {
   _MockPostHogServer._(this._server, this._flagsResponse);
@@ -183,7 +183,7 @@ class _MockPostHogServer {
       final body = await utf8.decoder.bind(request).join();
       if (request.method == 'POST' &&
           request.uri.path == '/flags/' &&
-          request.uri.queryParameters['v'] == '2') {
+          request.uri.queryParameters['v'] == '4') {
         request.response.headers.contentType = ContentType.json;
         request.response.write(jsonEncode(_flagsResponse));
         await request.response.close();

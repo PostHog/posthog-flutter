@@ -1,16 +1,33 @@
 import 'feature_flags.dart';
+import 'flags_response_v4.dart';
 
 /// Converts rich and legacy responses to [PostHogFlagsResponse].
+///
+/// [onUntypedFlags] is called when a flag came without the typed value of a
+/// `/flags/?v=4` record, which a server that does not serve `v=4` sends.
 PostHogFlagsResponse parseFlagsResponse(
   Map<String, Object?> response, {
   required void Function(String key, Object error) onMalformedFlag,
+  required void Function() onUntypedFlags,
 }) {
-  final flags = response.containsKey('flags')
-      ? PostHogFeatureFlagDetail.parseAll(
-          response['flags'] as Map<String, Object?>? ?? {},
-          onMalformed: onMalformedFlag,
-        )
-      : _parseLegacyFlags(response, onMalformedFlag: onMalformedFlag);
+  final Map<String, PostHogFeatureFlagDetail> flags;
+  if (response.containsKey('flags')) {
+    final raw = response['flags'] as Map<String, Object?>? ?? {};
+    if (raw.values.any(isUntypedFlagRecord)) onUntypedFlags();
+    flags = PostHogFeatureFlagDetail.parseAll(
+      {
+        for (final MapEntry(:key, :value) in raw.entries)
+          key: isUntypedFlagRecord(value)
+              ? value
+              : readTypedFlagRecord(key, value,
+                  onUnreadable: (e) => onMalformedFlag(key, e)),
+      },
+      onMalformed: onMalformedFlag,
+    );
+  } else {
+    flags = _parseLegacyFlags(response, onMalformedFlag: onMalformedFlag);
+    if (flags.isNotEmpty) onUntypedFlags();
+  }
 
   return PostHogFlagsResponse(
     flags: flags,
@@ -26,8 +43,8 @@ PostHogFlagsResponse parseFlagsResponse(
   );
 }
 
-/// The v1 shape, without `flags`. PostHog answers `/flags/?v=2` with `flags`;
-/// this keeps servers that ignore `v=2` working, as the other PostHog SDKs do.
+/// The v1 shape, without `flags`. PostHog answers `/flags/?v=4` with `flags`;
+/// this keeps servers that ignore `v` working, as the other PostHog SDKs do.
 Map<String, PostHogFeatureFlagDetail> _parseLegacyFlags(
   Map<String, Object?> response, {
   required void Function(String key, Object error) onMalformedFlag,
