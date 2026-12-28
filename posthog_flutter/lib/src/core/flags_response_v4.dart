@@ -23,7 +23,9 @@ Map<String, Object?> readTypedFlagRecord(
 }) {
   try {
     return _readRecord(key, raw);
-  } on FormatException catch (e) {
+  } catch (e) {
+    // Not only a FormatException: encoding a payload throws an Error for a
+    // number beyond the double range or a value nested too deeply.
     onUnreadable(e);
     return {'key': key, 'enabled': false};
   }

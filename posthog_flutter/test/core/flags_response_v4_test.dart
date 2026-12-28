@@ -172,6 +172,11 @@ void main() {
       {
         'value': [1]
       },
+      // What jsonDecode returns for a number such as 1e400.
+      {'value': double.infinity},
+      {
+        'value': {'a': double.infinity}
+      },
       {'value': true, 'key': 1},
       {'value': true, 'failed': 'no'},
       {'value': true, 'reason': 'text'},
