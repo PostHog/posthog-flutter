@@ -1061,7 +1061,7 @@ void main() {
       );
     });
 
-    test('a relative redirect on a denied host records no response body',
+    test('a relative redirect on a denied host records the deny-list marker',
         () async {
       await enableReplayPayloads();
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -1096,7 +1096,37 @@ void main() {
       expect(response.body, 'denied body');
       final call = platform.calls.single;
       expect(call.statusCode, 200);
-      expect(call.responseBody, isNull);
+      expect(call.responseBody, 'api.segment.io is in deny list');
+    });
+
+    test('a relative redirect on an allowed host records the response body',
+        () async {
+      await enableReplayPayloads();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        if (request.uri.path == '/old') {
+          request.response
+            ..statusCode = 302
+            ..headers.set('location', '/new');
+        } else {
+          request.response
+            ..headers.contentType = ContentType.json
+            ..write('{"ok":true}');
+        }
+        await request.response.close();
+      });
+      final client = PostHogHttpClient(inner: IOClient());
+      addTearDown(client.close);
+
+      final response = await client
+          .get(Uri.parse('http://${server.address.host}:${server.port}/old'));
+      await flushMacrotasks();
+
+      expect(response.body, '{"ok":true}');
+      final call = platform.calls.single;
+      expect(call.statusCode, 200);
+      expect(call.responseBody, '{"ok":true}');
     });
 
     for (final (name, url, body, recorded) in [

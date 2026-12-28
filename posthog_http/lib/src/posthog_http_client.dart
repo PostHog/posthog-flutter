@@ -14,9 +14,9 @@ import 'wrapped_streamed_response_stub.dart'
 /// ends when the response headers arrive. When response body capture is active
 /// and the response is eligible, the stream is teed passively and the request
 /// is recorded when the stream completes, errors, or is cancelled. An eligible
-/// response that the app neither reads nor closes is not recorded. After a
-/// redirect to a relative `Location`, the final host is unknown and the response
-/// body is not recorded.
+/// response that the app neither reads nor closes is not recorded. When [inner]
+/// reports a relative final URL, the final host is unknown and the response body
+/// is not recorded.
 ///
 /// While response body capture is active, [send] returns an eligible response as
 /// a new object. [http.BaseResponseWithUrl] and, outside web,
@@ -127,8 +127,8 @@ class PostHogHttpClient extends http.BaseClient {
         declaredContentLength: response.contentLength,
         allowGzipResponse: true,
       );
-      // package:http reports only the last Location. When that is relative, an
-      // earlier redirect can have changed the host.
+      // A relative final URL from the inner client doesn't say which host
+      // answered after redirects.
       final hostUnknown = finalUrl != null && finalUrl.host.isEmpty;
       eligibility = hostUnknown && evaluated.kind == BodyEligibilityKind.capture
           ? const BodyEligibility.omit()
