@@ -276,6 +276,40 @@ class _FailingFlushRequest implements HttpClientRequest {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _FailingUploadRequest implements HttpClientRequest {
+  @override
+  final HttpHeaders headers = _MemoryHttpHeaders()
+    ..set('content-type', 'text/plain');
+
+  @override
+  Uri get uri => Uri.parse('http://fake/upload');
+
+  @override
+  String get method => 'POST';
+
+  @override
+  int get contentLength => 8;
+
+  @override
+  Encoding get encoding => utf8;
+
+  @override
+  void write(Object? object) {}
+
+  @override
+  Future<Object?> flush() => Future<Object?>.error(StateError('flush'));
+
+  @override
+  Future<Object?> addStream(Stream<List<int>> stream) =>
+      Future<Object?>.error(StateError('addStream'));
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) {}
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _SplitRequest implements HttpClientRequest {
   _SplitRequest(this.closeError);
 
@@ -701,6 +735,57 @@ void main() {
     expect(platform.calls.single.method, 'GET');
     expect(platform.calls.single.statusCode, isNull);
     expect(platform.calls.single.transferSize, isNull);
+  });
+
+  group('a WebSocket.connect that fails to open records nothing', () {
+    for (final target in [
+      'ws://host/socket?token=secret',
+      'ws://host/socket',
+      'wss://host/socket?token=secret',
+    ]) {
+      test(target, () async {
+        final refused = Uri.parse(target).replace(
+          host: server.address.host,
+          port: server.port,
+        );
+        await server.close(force: true);
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+
+        await withHook(
+          () => expectLater(
+            // dart:io caches its static client, so pass one from this zone.
+            WebSocket.connect('$refused', customClient: HttpClient()),
+            throwsA(isA<SocketException>()),
+          ),
+        );
+
+        expect(platform.calls, isEmpty);
+      });
+    }
+  });
+
+  group('a refused openUrl that is not a WebSocket is still recorded', () {
+    for (final (method, path) in [
+      ('GET', '/refused?x=1'),
+      ('GET', '/refused#section'),
+      ('POST', '/refused#'),
+    ]) {
+      test('$method $path', () async {
+        final refused = url(path);
+        await server.close(force: true);
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+
+        await withHook(
+          () => expectLater(
+            HttpClient().openUrl(method, refused),
+            throwsA(isA<SocketException>()),
+          ),
+        );
+
+        expect(platform.calls.single.url, refused.removeFragment());
+        expect(platform.calls.single.statusCode, isNull);
+      });
+    }
   });
 
   test('a failed open by URL records no fragment', () async {
@@ -2782,6 +2867,7 @@ void main() {
         final client = HttpClient();
         final request = await client.postUrl(url('/abort-before-response'));
         request.headers.set('content-type', 'text/plain');
+        request.contentLength = 8;
         request.write('req-body');
         request.abort();
         await expectLater(request.done, throwsA(isA<HttpException>()));
@@ -2798,6 +2884,82 @@ void main() {
       expect(call.responseBody, isNull);
       expect(call.transferSize, isNull);
     });
+
+    test('request.abort() before close() omits a request body placeholder',
+        () async {
+      await enableReplayPayloads();
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.postUrl(url('/abort-too-large'));
+        request.headers.set('content-type', 'text/plain');
+        // Over the size limit, so the record would carry a placeholder.
+        request.contentLength = 2000000;
+        request.write('req-body');
+        request.abort();
+        await expectLater(request.done, throwsA(isA<HttpException>()));
+        client.close(force: true);
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls.single.requestBody, isNull);
+    });
+
+    test('request.abort() after close() keeps the complete request body',
+        () async {
+      await enableReplayPayloads();
+      final release = Completer<void>();
+      handler = (request) => release.future;
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.postUrl(url('/abort-after-close'));
+        request.headers.set('content-type', 'text/plain');
+        request.contentLength = 8;
+        request.write('req-body');
+        final failed = expectLater(request.close(), throwsA(anything));
+        request.abort();
+        await failed;
+        client.close(force: true);
+      });
+      release.complete();
+      await flushMacrotasks();
+
+      expect(platform.calls, hasLength(1));
+      final call = platform.calls.single;
+      expect(call.requestBody, 'req-body');
+      expect(call.statusCode, isNull);
+      expect(call.responseBody, isNull);
+      expect(call.transferSize, isNull);
+    });
+
+    final failedUploads =
+        <String, Future<Object?> Function(HttpClientRequest request)>{
+      'flush()': (request) => request.flush(),
+      'addStream()': (request) => request.addStream(const Stream.empty()),
+    };
+    for (final MapEntry(key: name, value: upload) in failedUploads.entries) {
+      test('a failed $name omits the request body', () async {
+        await enableReplayPayloads();
+        final inner = _FakeClient(
+          (_) => Future<HttpClientRequest>.value(_FailingUploadRequest()),
+        );
+
+        await withHook(
+          () async {
+            final request = await HttpClient().postUrl(url('/upload'));
+            request.write('req-body');
+            await expectLater(upload(request), throwsA(isA<StateError>()));
+            request.abort();
+          },
+          previous: _ClientOverrides(inner),
+        );
+        await flushMacrotasks();
+
+        expect(platform.calls, hasLength(1));
+        expect(platform.calls.single.requestBody, isNull);
+        expect(platform.calls.single.transferSize, isNull);
+      });
+    }
 
     test(
         'write, writeln, and writeAll do not stringify objects when body capture is disabled',

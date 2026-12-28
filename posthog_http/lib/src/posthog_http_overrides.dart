@@ -16,6 +16,10 @@ import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 /// the response headers arrive (or until the response body finishes, closes,
 /// cancels, or fails when body capture is active for an eligible response), and
 /// the transfer size when the content lengths are known.
+/// When [PostHogSessionReplayConfig.captureNetworkHeaders] or
+/// [PostHogSessionReplayConfig.captureNetworkBodies] and the matching project
+/// setting are enabled, it also holds the request and response headers or the
+/// eligible bodies.
 ///
 /// While response body capture is active, an eligible response that the app does
 /// not start to read before [HttpClientRequest.abort] is recorded without its
@@ -42,6 +46,9 @@ import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 /// * Does not record request bodies sent via [HttpClientRequest.addStream],
 ///   which includes default `package:http` and Dio clients. To capture their
 ///   request bodies, use `PostHogHttpClient` or `dio.addPostHog()` instead.
+/// * When a connection fails to open, a WebSocket whose URL has a non-empty
+///   fragment is recorded as a GET, and a GET made with
+///   [HttpClient.openUrl] whose URL ends in an empty `#` is not recorded.
 ///
 /// Use this hook or a client adapter such as `PostHogHttpClient`, not both:
 /// with both, a request is recorded twice. The exception is an adapter over a
@@ -95,8 +102,9 @@ class _RecordingHttpClient implements HttpClient {
   Future<HttpClientRequest> _track(
     String method,
     Uri Function() url,
-    Future<HttpClientRequest> Function() open,
-  ) {
+    Future<HttpClientRequest> Function() open, {
+    bool isWebSocketConnect = false,
+  }) {
     PostHogNetworkCaptureSession? session;
     try {
       session = PostHogNetworkCaptureSession.start(
@@ -106,11 +114,17 @@ class _RecordingHttpClient implements HttpClient {
       );
     } catch (_) {}
     final sample = _Sample(session);
+    // A WebSocket that fails to open never gets the Upgrade header that marks
+    // it, so it has to be told apart by its URL.
+    void recordFailedOpen() {
+      if (!isWebSocketConnect) sample.record(_failedOpen(method, url));
+    }
+
     final Future<HttpClientRequest> opened;
     try {
       opened = open();
     } catch (_) {
-      sample.record(_failedOpen(method, url));
+      recordFailedOpen();
       rethrow;
     }
     // Runs during the connect, so it adds nothing to the recorded duration.
@@ -123,7 +137,7 @@ class _RecordingHttpClient implements HttpClient {
         await tracingHeaders,
       ),
       onError: (Object error, StackTrace stackTrace) {
-        sample.record(_failedOpen(method, url));
+        recordFailedOpen();
         Error.throwWithStackTrace(error, stackTrace);
       },
     );
@@ -166,8 +180,16 @@ class _RecordingHttpClient implements HttpClient {
       );
 
   @override
-  Future<HttpClientRequest> openUrl(String method, Uri url) =>
-      _track(method, () => url, () => _inner.openUrl(method, url));
+  Future<HttpClientRequest> openUrl(String method, Uri url) => _track(
+        method,
+        () => url,
+        () => _inner.openUrl(method, url),
+        // WebSocket.connect always passes a fragment, empty when the ws URL
+        // has none. A ws URL with a non-empty fragment is still recorded, and
+        // another GET whose URL ends in an empty '#' is not.
+        isWebSocketConnect:
+            method == 'GET' && url.hasFragment && url.fragment.isEmpty,
+      );
 
   @override
   Future<HttpClientRequest> get(String host, int port, String path) =>
@@ -406,6 +428,7 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   BoundedByteCollector? _requestBodyCollector;
   _RequestSnapshot? _requestSnapshot;
   _RecordingHttpClientResponse? _recordingResponse;
+  bool _closed = false;
 
   // Applied on first write, so they also replace headers the app set after
   // open().
@@ -752,25 +775,30 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
         (value) => value,
         onError: (Object error, StackTrace stackTrace) {
           _discardRequestBody();
-          _recordFailureSample(omitRequestBody: true);
+          _recordFailureSample(uploadUnfinished: true);
           Error.throwWithStackTrace(error, stackTrace);
         },
       );
 
-  void _recordFailureSample({bool omitRequestBody = false}) {
+  // An unfinished upload has a partial body and an unknown sent byte count.
+  void _recordFailureSample({
+    bool uploadUnfinished = false,
+    bool bodyComplete = false,
+  }) {
     final reqSnapshot = _snapshotFinalRequest();
     _sample.record(
       () => (
         url: reqSnapshot.url,
         method: reqSnapshot.method,
         statusCode: null,
-        transferSize: omitRequestBody
+        transferSize: uploadUnfinished
             ? null
             : _transferSize(
                 reqSnapshot.contentLength, reqSnapshot.method, null),
         requestHeaders: reqSnapshot.headers,
         responseHeaders: null,
-        requestBody: omitRequestBody ? null : reqSnapshot.body,
+        requestBody:
+            uploadUnfinished && !bodyComplete ? null : reqSnapshot.body,
         responseBody: null,
       ),
     );
@@ -850,7 +878,9 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   Future<HttpClientResponse> close() {
     _setTracingHeaders();
     _snapshotFinalRequest();
-    return _observe(_inner.close());
+    final response = _inner.close();
+    _closed = true;
+    return _observe(response);
   }
 
   @override
@@ -866,7 +896,8 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
       _inner.abort(exception, stackTrace);
     } finally {
       if (response == null) {
-        _recordFailureSample(omitRequestBody: true);
+        // After close() the body is complete, but it may not all be sent.
+        _recordFailureSample(uploadUnfinished: true, bodyComplete: _closed);
       } else {
         // A response being read can still complete after abort().
         response._body.finishIfUnread();
