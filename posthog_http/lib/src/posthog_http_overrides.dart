@@ -466,6 +466,8 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   void _discardRequestBody() {
     _requestBodyOverflowed = false;
     _requestBodyCollector?.discard();
+    // Without a collector yet, a later write would start one with only the tail.
+    _requestBodyPrecheckSkipped = true;
   }
 
   void _markRequestBodyOverflowed() {
@@ -618,9 +620,8 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
         }
       } catch (_) {}
     }
-    _requestBodyCollector?.discard();
+    _discardRequestBody();
     _requestBodyCollector = null;
-    _requestBodyOverflowed = false;
 
     return _requestSnapshot = (
       url: reqUri,

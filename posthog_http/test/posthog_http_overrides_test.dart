@@ -1368,7 +1368,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     }
 
-    Future<void> enableReplayPayloads({
+    Future<PostHogConfig> enableReplayPayloads({
       bool captureHeaders = true,
       bool captureBodies = true,
       bool remoteTiming = true,
@@ -1398,6 +1398,7 @@ void main() {
         remoteNetworkHeaders: remoteHeaders,
         remoteNetworkBodies: remoteBodies,
       );
+      return config;
     }
 
     tearDown(() async {
@@ -3014,6 +3015,77 @@ void main() {
         expect(platform.calls, hasLength(1));
         expect(platform.calls.single.requestBody, isNull);
         expect(platform.calls.single.transferSize, isNull);
+      });
+    }
+
+    final bodyWriters = <String, void Function(HttpClientRequest, String)>{
+      'write()': (request, text) => request.write(text),
+      'add()': (request, text) => request.add(utf8.encode(text)),
+      'writeAll()': (request, text) => request.writeAll([text]),
+    };
+    final captureSwitches =
+        <String, void Function(PostHogSessionReplayConfig, bool)>{
+      'captureNetworkBodies': (config, value) =>
+          config.captureNetworkBodies = value,
+      'captureNetworkTelemetry': (config, value) =>
+          config.captureNetworkTelemetry = value,
+    };
+
+    // Turns [setCapture] off for the first write only. Returns the sent body.
+    Future<String> postWithSkippedStart(
+      void Function(HttpClientRequest, String) writeBody,
+      void Function(PostHogSessionReplayConfig, bool) setCapture, {
+      int? contentLength,
+    }) async {
+      final config = (await enableReplayPayloads()).sessionReplayConfig;
+      final received = Completer<String>();
+      handler = (request) async {
+        received.complete(await utf8.decodeStream(request));
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.postUrl(url('/skipped-start'));
+        request.headers.set('content-type', 'application/json');
+        if (contentLength != null) request.contentLength = contentLength;
+        setCapture(config, false);
+        writeBody(request, '{"password":');
+        setCapture(config, true);
+        writeBody(request, '"hunter2"}'.padRight((contentLength ?? 0) - 12));
+        await readBody(await request.close());
+        client.close();
+      });
+      await flushMacrotasks();
+      return received.future;
+    }
+
+    for (final MapEntry(key: writer, value: writeBody) in bodyWriters.entries) {
+      for (final MapEntry(key: option, value: setCapture)
+          in captureSwitches.entries) {
+        test(
+            'omits the request body when $option was off for the first $writer',
+            () async {
+          final received = await postWithSkippedStart(writeBody, setCapture);
+
+          expect(received, '{"password":"hunter2"}');
+          expect(platform.calls, hasLength(1));
+          expect(platform.calls.single.statusCode, 200);
+          expect(platform.calls.single.requestBody, isNull);
+        });
+      }
+
+      test('keeps the size placeholder when the first $writer was skipped',
+          () async {
+        const length = maxNetworkBodyBytes + 1;
+        final received = await postWithSkippedStart(
+          writeBody,
+          captureSwitches['captureNetworkBodies']!,
+          contentLength: length,
+        );
+
+        expect(received, hasLength(length));
+        expect(platform.calls.single.requestBody, bodyTooLargeMarker);
       });
     }
 
