@@ -844,7 +844,8 @@ class PostHogSessionReplayConfig {
   /// the ones that wait to be sent is limited too. In a large burst of requests,
   /// or with many large bodies, the ones that do not fit are dropped completely,
   /// timing included. On iOS, a request can also be recorded without its bodies,
-  /// when the native SDK still has too many records with bodies to process.
+  /// when the native SDK still has too many records with bodies, or too many
+  /// bytes of bodies, to process.
   ///
   /// This is a Dart-side gate and is not passed to the native SDK.
   ///

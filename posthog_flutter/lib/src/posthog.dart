@@ -1489,6 +1489,7 @@ class Posthog {
   ///   endpoints on [PostHogConfig.host].
   /// - The request started before a replay stop, [reset], [optOut] or [close],
   ///   or before replay or the SDK started again after it.
+  /// - [setup] is called again while the record waits to be processed or sent.
   /// - The record has headers or a body, or
   ///   [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set, and too
   ///   many records or too many bytes of bodies already wait to be processed, or
