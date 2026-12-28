@@ -14,9 +14,11 @@ import 'wrapped_streamed_response_stub.dart'
 /// ends when the response headers arrive. When response body capture is active
 /// and the response is eligible, the stream is teed passively and the request
 /// is recorded when the stream completes, errors, or is cancelled. An eligible
-/// response that the app neither reads nor closes is not recorded. When [inner]
-/// reports a relative final URL, the final host is unknown and the response body
-/// is not recorded.
+/// response that the app does not start to read before
+/// [http.Abortable.abortTrigger] completes is recorded without its body, and one
+/// that the app neither reads nor closes is not recorded. When [inner] reports a
+/// relative final URL, the final host is unknown and the response body is not
+/// recorded.
 ///
 /// While response body capture is active, [send] returns an eligible response as
 /// a new object. [http.BaseResponseWithUrl] and, outside web,
@@ -178,6 +180,7 @@ class PostHogHttpClient extends http.BaseClient {
             sniffUndecodedGzip: _hasGzipContentEncoding(resHeaders),
           );
           final capturedSession = session;
+          final pending = _PendingBody();
           // Capture scalars only so `request` (and its bodyBytes) can be GC'd
           // while the response stream is open.
           final body = RecordedBodyStream(
@@ -188,22 +191,29 @@ class PostHogHttpClient extends http.BaseClient {
             transferSize: transferSize,
             expectedBytes:
                 unencodedContentLength(resHeaders, response.contentLength),
-            record: ({required transferSize, required responseBody}) =>
-                _finishSafely(
-              capturedSession,
-              statusCode: statusCode,
-              transferSize: transferSize,
-              requestHeaders: reqHeaders,
-              responseHeaders: recordedResHeaders,
-              requestBody: reqBody,
-              responseBody: responseBody,
-            ),
+            record: ({required transferSize, required responseBody}) {
+              pending.body = null;
+              _finishSafely(
+                capturedSession,
+                statusCode: statusCode,
+                transferSize: transferSize,
+                requestHeaders: reqHeaders,
+                responseHeaders: recordedResHeaders,
+                requestBody: reqBody,
+                responseBody: responseBody,
+              );
+            },
           );
-          return wrapStreamedResponse(
+          final wrapped = wrapStreamedResponse(
             response,
             body,
             onDetach: body.finishIncomplete,
           );
+          if (request case http.Abortable(:final abortTrigger?)) {
+            pending.body = body;
+            abortTrigger.then(pending.onAbort, onError: pending.onAbort);
+          }
+          return wrapped;
         } catch (_) {
           _finishSafely(
             session,
@@ -308,4 +318,14 @@ class PostHogHttpClient extends http.BaseClient {
     if (sent == null && received == null) return null;
     return (sent ?? 0) + (received ?? 0);
   }
+}
+
+/// The body that an abort records if the app has not started to read it.
+///
+/// An abort trigger can outlive many requests, so its callbacks hold only this
+/// object, which drops the body once the request is recorded.
+class _PendingBody {
+  RecordedBodyStream? body;
+
+  void onAbort(Object? _) => body?.finishIfUnread();
 }

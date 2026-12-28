@@ -93,6 +93,13 @@ class _UnsizedRequest extends http.BaseRequest {
   int? get contentLength => throw StateError('contentLength');
 }
 
+class _ThrowingTriggerRequest extends http.BaseRequest with http.Abortable {
+  _ThrowingTriggerRequest() : super('GET', Uri.parse('https://example.com'));
+
+  @override
+  Future<void>? get abortTrigger => throw StateError('abortTrigger');
+}
+
 class _ThrowingGetterResponse extends http.StreamedResponse {
   _ThrowingGetterResponse() : super(const Stream.empty(), 200);
 
@@ -1127,6 +1134,144 @@ void main() {
       final call = platform.calls.single;
       expect(call.statusCode, 200);
       expect(call.responseBody, '{"ok":true}');
+    });
+
+    group('abort trigger', () {
+      late Completer<void> trigger;
+      setUp(() => trigger = Completer<void>());
+
+      Future<http.StreamedResponse> sendToServer({
+        bool endResponse = true,
+      }) async {
+        await enableReplayPayloads();
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) async {
+          request.response
+            ..statusCode = 500
+            ..headers.contentType = ContentType.json
+            ..bufferOutput = false
+            ..write('{"error":true}');
+          await (endResponse
+              ? request.response.close()
+              : request.response.flush());
+        });
+        final client = PostHogHttpClient(inner: IOClient());
+        addTearDown(client.close);
+        return client.send(
+          http.AbortableRequest(
+            'POST',
+            Uri.parse('http://${server.address.host}:${server.port}/x'),
+            abortTrigger: trigger.future,
+          )..body = 'req-body',
+        );
+      }
+
+      Future<http.StreamedResponse> sendToStub(http.BaseRequest request) async {
+        await enableReplayPayloads();
+        return PostHogHttpClient(
+          inner: _RespondingClient(
+            http.StreamedResponse(
+              Stream.value(utf8.encode('{"error":true}')),
+              500,
+              headers: {'content-type': 'application/json'},
+            ),
+          ),
+        ).send(request);
+      }
+
+      void expectOneRecord({required String? responseBody}) {
+        final call = platform.calls.single;
+        expect(call.statusCode, 500);
+        expect(call.responseHeaders?['content-type'], contains('json'));
+        expect(call.responseBody, responseBody);
+        if (responseBody == null) expect(call.transferSize, isNull);
+      }
+
+      test('before reading records the response without its body', () async {
+        await sendToServer();
+        await flushMacrotasks();
+        expect(platform.calls, isEmpty);
+
+        trigger.complete();
+        await flushMacrotasks();
+
+        expectOneRecord(responseBody: null);
+        expect(platform.calls.single.requestBody, 'req-body');
+      });
+
+      test('while reading records the response once without its body',
+          () async {
+        final response = await sendToServer(endResponse: false);
+        final firstChunk = Completer<void>();
+        final done = Completer<void>();
+        final errors = <Object>[];
+        response.stream.listen(
+          (_) => firstChunk.complete(),
+          onError: errors.add,
+          onDone: done.complete,
+        );
+        await firstChunk.future;
+
+        trigger.complete();
+        await done.future;
+        await flushMacrotasks();
+
+        expect(errors.single, isA<http.RequestAbortedException>());
+        expectOneRecord(responseBody: null);
+      });
+
+      test('after reading keeps the one record with its body', () async {
+        final response = await sendToServer();
+        await response.stream.drain<void>();
+
+        trigger.complete();
+        await flushMacrotasks();
+
+        expectOneRecord(responseBody: '{"error":true}');
+      });
+
+      // IOClient itself leaks the error of a trigger, so this uses a stub.
+      test('that fails before reading records once and leaks no error',
+          () async {
+        await sendToStub(
+          http.AbortableRequest(
+            'GET',
+            Uri.parse('https://example.com/x'),
+            abortTrigger: trigger.future,
+          ),
+        );
+
+        trigger.completeError(StateError('trigger'));
+        await flushMacrotasks();
+
+        expectOneRecord(responseBody: null);
+      });
+
+      test('that the inner client ignores keeps a body being read', () async {
+        final response = await sendToStub(
+          http.AbortableRequest(
+            'GET',
+            Uri.parse('https://example.com/x'),
+            abortTrigger: trigger.future,
+          ),
+        );
+        final body = response.stream.bytesToString();
+
+        trigger.complete();
+
+        expect(await body, '{"error":true}');
+        await flushMacrotasks();
+        expectOneRecord(responseBody: '{"error":true}');
+      });
+
+      test('whose getter throws still returns a readable response', () async {
+        final response = await sendToStub(_ThrowingTriggerRequest());
+
+        expect(await response.stream.bytesToString(), '{"error":true}');
+        await flushMacrotasks();
+        expectOneRecord(responseBody: null);
+      });
     });
 
     for (final (name, url, body, recorded) in [
