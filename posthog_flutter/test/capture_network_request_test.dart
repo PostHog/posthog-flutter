@@ -2535,8 +2535,12 @@ void main() {
           await setup;
           expect(networkCalls(), isEmpty);
 
-          await holdCalls();
           await pushReplayState({...active, 'lifecycleGeneration': 2});
+          await captureOneByOne(1);
+          expect(sentUrls(), ['https://example.com/api']);
+
+          calls.clear();
+          await holdCalls();
           await fillByteLimit();
           await captureOneByOne(1);
           await release();

@@ -14,7 +14,9 @@ import com.posthog.PostHogConfig
 import com.posthog.PostHogEvent
 import com.posthog.PostHogIntegration
 import com.posthog.PostHogInterface
+import com.posthog.android.PostHogAndroidConfig
 import com.posthog.android.replay.PostHogScreenshotColorMode
+import com.posthog.internal.PostHogDateProvider
 import com.posthog.internal.PostHogMemoryPreferences
 import com.posthog.internal.replay.PostHogReplayNetworkMirrorState
 import com.posthog.internal.replay.PostHogSessionReplayHandler
@@ -32,6 +34,7 @@ import io.flutter.plugin.common.StandardMethodCodec
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito
 import java.nio.ByteBuffer
+import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
@@ -373,6 +376,7 @@ internal class PosthogFlutterPluginTest {
         recordBody: Boolean,
         networkTimingEnabled: Boolean = true,
         freshSharedInstance: Boolean = false,
+        config: PostHogConfig = PostHogConfig("test-token", "http://127.0.0.1:1"),
     ): FakeReplayHandler {
         PostHog.close()
         val handler = FakeReplayHandler(active = true)
@@ -391,14 +395,13 @@ internal class PosthogFlutterPluginTest {
                     ),
                 )
             }
-        val config =
-            PostHogConfig("test-token", "http://127.0.0.1:1").apply {
-                preloadFeatureFlags = false
-                sendFeatureFlagEvent = false
-                cachePreferences = prefs
-                sessionReplay = true
-                addIntegration(handler)
-            }
+        config.apply {
+            preloadFeatureFlags = false
+            sendFeatureFlagEvent = false
+            cachePreferences = prefs
+            sessionReplay = true
+            addIntegration(handler)
+        }
         if (freshSharedInstance) {
             PostHog.overrideSharedInstance(PostHog.with(config))
         } else {
@@ -903,6 +906,60 @@ internal class PosthogFlutterPluginTest {
         } finally {
             PostHog.close()
             PostHog.resetSharedInstance()
+        }
+    }
+
+    private class ShiftedClock(
+        private val offsetMs: Long,
+    ) : PostHogDateProvider {
+        override fun currentDate() = Date(currentTimeMillis())
+
+        override fun addSecondsToCurrentDate(seconds: Int) = Date(currentTimeMillis() + seconds * 1000L)
+
+        override fun currentTimeMillis() = System.currentTimeMillis() + offsetMs
+
+        override fun nanoTime() = System.nanoTime()
+    }
+
+    @Test
+    fun sendNetworkEvent_productionSender_sendsTimingFieldsOnTheReplayClock() {
+        val offsetMs = 3_600_000L
+        val config = PostHogAndroidConfig("test-token", "http://127.0.0.1:1").apply { dateProvider = ShiftedClock(offsetMs) }
+        val handler = setUpNativeReplaySdk(recordHeaders = false, recordBody = false, config = config)
+        val plugin = PosthogFlutterPlugin()
+        val binding = attach(plugin, Mockito.mock(BinaryMessenger::class.java))
+        try {
+            // The plugin takes the replay clock from the config of the SDK that is already set up.
+            plugin.onMethodCall(
+                MethodCall("setup", mapOf("projectToken" to "test-token")),
+                Mockito.mock(MethodChannel.Result::class.java),
+            )
+            val mirror = PostHog.getReplayNetworkMirrorState()
+            val start = System.currentTimeMillis()
+            val args =
+                networkArgs(start, 250, 512) +
+                    mapOf(
+                        "startMirrorState" to "active",
+                        "replayActivationGeneration" to mirror.replayActivationGeneration,
+                        "stopGeneration" to mirror.stopGeneration,
+                        "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+                    )
+
+            plugin.onMethodCall(MethodCall("sendNetworkEvent", args), Mockito.mock(MethodChannel.Result::class.java))
+            plugin.awaitSnapshotWork()
+
+            val request = capturedNetworkRequests(handler).single()
+            assertEquals(201, request["responseStatus"])
+            assertEquals(250L, request["duration"])
+            assertEquals(512L, request["transferSize"])
+            val requestStart = request["timestamp"] as Long
+            // The two clocks are read one after the other, so the shift can be slightly smaller.
+            assertTrue(requestStart - start in offsetMs - 5_000..offsetMs, "shift: ${requestStart - start}")
+            val event = handler.capturedEvents.filterIsInstance<RRPluginEvent>().single()
+            assertEquals(requestStart + 250L, event.timestamp)
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PostHog.close()
         }
     }
 

@@ -130,6 +130,45 @@ void main() {
       expect(activeSnap.nativeLifecycleGeneration, 1);
     });
 
+    for (final (name, activationGen, stopGen, lifecycleGen, allowed) in [
+      ('the same state', 1, 0, 1, true),
+      ('a new activation generation', 2, 0, 1, false),
+      ('a new stop generation', 1, 1, 1, false),
+      ('a new lifecycle generation', 1, 0, 2, false),
+    ]) {
+      test(
+          'a request started while active is ${allowed ? 'kept' : 'dropped'} when native pushes $name',
+          () {
+        activateMirror(state);
+        final start = state.snapshotAtStart();
+        activateMirror(
+          state,
+          activationGen: activationGen,
+          stopGen: stopGen,
+          lifecycleGen: lifecycleGen,
+        );
+
+        final gates = state.evaluateGates(
+          start: start,
+          localTimingEnabled: true,
+          localHeadersEnabled: true,
+          localBodiesEnabled: true,
+        );
+        expect(gates.allowRecord, allowed, reason: 'evaluateGates');
+        expect(gates.allowHeaders, allowed);
+        expect(gates.allowBodies, allowed);
+        expect(
+          state.isBodyCopyStillAllowed(
+            start: start,
+            localTimingEnabled: true,
+            localBodiesEnabled: true,
+          ),
+          allowed,
+          reason: 'isBodyCopyStillAllowed',
+        );
+      });
+    }
+
     for (final (stopGen, allowed) in [(0, true), (1, false)]) {
       test(
           'a request started while inactive is ${allowed ? 'timing only' : 'dropped'} once active at stopGeneration $stopGen',

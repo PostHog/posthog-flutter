@@ -847,6 +847,30 @@ class RunnerTests: XCTestCase {
         }
     }
 
+    func testSendNetworkEventStripsThePayloadWhoseDisableGenerationIsStale() throws {
+        let captured = SynchronizedNetworkRequests()
+        let state = try startActiveReplay(capturing: captured)
+
+        for (staleHeaders, staleBodies) in [(true, false), (false, true), (false, false)] {
+            let requestCaptured = expectation(description: "record captured")
+            captured.setOnRequest { _ in requestCaptured.fulfill() }
+            var arguments = payloadArguments(state: state)
+            arguments["headersDisableGeneration"] = state.headersDisableGeneration + (staleHeaders ? 1 : 0)
+            arguments["bodyDisableGeneration"] = state.bodyDisableGeneration + (staleBodies ? 1 : 0)
+
+            XCTAssertNil(networkEventReply(from: PosthogFlutterPlugin(), arguments))
+            wait(for: [requestCaptured], timeout: 5)
+
+            let request = try XCTUnwrap(captured.all.last)
+            for key in ["requestHeaders", "responseHeaders"] {
+                XCTAssertEqual(request[key] == nil, staleHeaders, "\(key), stale: \(staleHeaders), \(staleBodies)")
+            }
+            for key in ["requestBody", "responseBody"] {
+                XCTAssertEqual(request[key] == nil, staleBodies, "\(key), stale: \(staleHeaders), \(staleBodies)")
+            }
+        }
+    }
+
     func testSendNetworkEventRepliesOnlyAfterTheQueuedWorkHasRun() {
         _ = startCapturingSnapshots()
         defer { PostHogSDK.shared.close() }

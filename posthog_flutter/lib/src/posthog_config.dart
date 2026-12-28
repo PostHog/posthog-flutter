@@ -843,7 +843,8 @@ class PostHogSessionReplayConfig {
   /// Records with bodies wait in a limited queue to be processed, and the size of
   /// the ones that wait to be sent is limited too. In a large burst of requests,
   /// or with many large bodies, the ones that do not fit are dropped completely,
-  /// timing included.
+  /// timing included. On iOS, a request can also be recorded without its bodies,
+  /// when the native SDK still has too many records with bodies to process.
   ///
   /// This is a Dart-side gate and is not passed to the native SDK.
   ///
@@ -870,8 +871,9 @@ class PostHogSessionReplayConfig {
   /// With a callback set, a request is also dropped, timing included, when:
   /// - It finishes before the SDK knows whether session replay is active, for
   ///   example right after [Posthog.setup].
-  /// - Too many requests already wait for the callback, or too many bytes of
-  ///   headers and bodies wait to be sent, as in a large burst.
+  /// - Too many requests or too many bytes of bodies already wait for the
+  ///   callback, or too many bytes of headers and bodies wait to be sent, as in a
+  ///   large burst.
   /// - The callback is set, or replaced by a different function, while the
   ///   request waits to be sent. Assign one function before [Posthog.setup] and
   ///   keep it.

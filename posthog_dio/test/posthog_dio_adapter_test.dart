@@ -2024,6 +2024,120 @@ void main() {
       expect(platform.calls.single.responseBody, bodyTooLargeMarker);
     });
 
+    group('a request body', () {
+      const denied = 'https://api.segment.io/x';
+      const allowed = 'https://example.com/x';
+      const deniedMarker = 'api.segment.io is in deny list';
+      final exact = 'a' * maxNetworkBodyBytes;
+      final over = 'a' * (maxNetworkBodyBytes + 1);
+      final exactForm = {'a': 'a' * (maxNetworkBodyBytes - 2)};
+      final overForm = {'a': 'a' * (maxNetworkBodyBytes - 1)};
+
+      for (final (name, url, body, recorded) in [
+        ('to a denied host', denied, '{"a":1}', deniedMarker),
+        ('over the size limit', allowed, over, bodyTooLargeMarker),
+        ('at the size limit', allowed, exact, exact),
+      ]) {
+        test('$name that Dio sends is recorded as expected', () async {
+          await configureReplay();
+          final adapter = _FakeAdapter();
+          await newDio(adapter).post<Object?>(url, data: body);
+          await _drainMacrotasks();
+
+          expect(utf8.decode(adapter.requestBodiesSeen.single), body);
+          expect(platform.calls.single.requestBody, recorded);
+        });
+      }
+
+      for (final (name, url, length, marker) in [
+        ('to a denied host', denied, 7, deniedMarker),
+        ('over the size limit', allowed, 1000001, bodyTooLargeMarker),
+      ]) {
+        test('$name reaches the inner adapter without a wrapper', () async {
+          await configureReplay();
+          final stream = Stream.value(utf8.encode('{"a":1}'));
+          Stream<Uint8List>? sent;
+          final response = await newDio(
+            _SendingAdapter((requestStream) async => sent = requestStream),
+          ).httpClientAdapter.fetch(
+                RequestOptions(
+                  path: url,
+                  method: 'POST',
+                  headers: {Headers.contentLengthHeader: length},
+                  contentType: Headers.jsonContentType,
+                ),
+                stream,
+                null,
+              );
+          await response.stream.drain<void>();
+          await _drainMacrotasks();
+
+          expect(sent, same(stream));
+          expect(platform.calls.single.requestBody, marker);
+        });
+      }
+
+      for (final (name, url, data, contentType, recorded) in [
+        ('text to a denied host', denied, '{"a":1}', null, deniedMarker),
+        ('text over the limit', allowed, over, null, bodyTooLargeMarker),
+        ('text at the limit', allowed, exact, null, exact),
+        (
+          'bytes to a denied host',
+          denied,
+          utf8.encode('{"a":1}'),
+          null,
+          deniedMarker,
+        ),
+        (
+          'bytes over the limit',
+          allowed,
+          utf8.encode(over),
+          null,
+          bodyTooLargeMarker,
+        ),
+        ('bytes at the limit', allowed, utf8.encode(exact), null, exact),
+        (
+          'a form to a denied host',
+          denied,
+          {'a': '1'},
+          Headers.formUrlEncodedContentType,
+          deniedMarker,
+        ),
+        (
+          'a form over the limit',
+          allowed,
+          overForm,
+          Headers.formUrlEncodedContentType,
+          bodyTooLargeMarker,
+        ),
+        (
+          'a form at the limit',
+          allowed,
+          exactForm,
+          Headers.formUrlEncodedContentType,
+          'a=${exactForm['a']}',
+        ),
+      ]) {
+        test('without a request stream: $name', () async {
+          await configureReplay();
+          final response = await newDio(_FakeAdapter()).httpClientAdapter.fetch(
+                RequestOptions(
+                  path: url,
+                  method: 'POST',
+                  data: data,
+                  contentType: contentType ?? Headers.textPlainContentType,
+                ),
+                null,
+                null,
+              );
+          await response.stream.drain<void>();
+          await _drainMacrotasks();
+
+          expect(platform.calls.single.requestBody, recorded);
+        });
+      }
+    });
+
     test('captures 1_000_000-byte body and replaces 1_000_001-byte body',
         () async {
       await configureReplay();

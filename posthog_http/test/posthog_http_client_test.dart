@@ -1099,6 +1099,43 @@ void main() {
       expect(call.responseBody, isNull);
     });
 
+    for (final (name, url, body, recorded) in [
+      (
+        'to a denied host',
+        'https://api.segment.io/x',
+        '{"a":1}',
+        'api.segment.io is in deny list',
+      ),
+      (
+        'over the size limit',
+        'https://example.com/x',
+        'a' * (maxNetworkBodyBytes + 1),
+        bodyTooLargeMarker,
+      ),
+      (
+        'at the size limit',
+        'https://example.com/x',
+        'a' * maxNetworkBodyBytes,
+        'a' * maxNetworkBodyBytes,
+      ),
+    ]) {
+      test('a request body $name is recorded as expected', () async {
+        await enableReplayPayloads();
+        late String sent;
+        final client = PostHogHttpClient(
+          inner: MockClient((request) async {
+            sent = request.body;
+            return http.Response('', 204);
+          }),
+        );
+        await client.post(Uri.parse(url), body: body);
+        await flushMacrotasks();
+
+        expect(sent, body);
+        expect(platform.calls.single.requestBody, recorded);
+      });
+    }
+
     test('enforces Steps 1-3 precedence and exact 1,000,000-byte boundary',
         () async {
       await enableReplayPayloads();

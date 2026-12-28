@@ -1491,8 +1491,8 @@ class Posthog {
   ///   or before replay or the SDK started again after it.
   /// - The record has headers or a body, or
   ///   [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set, and too
-  ///   many records already wait to be processed, or too many bytes of headers
-  ///   and bodies wait to be sent.
+  ///   many records or too many bytes of bodies already wait to be processed, or
+  ///   too many bytes of headers and bodies wait to be sent.
   /// - [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set, or
   ///   replaced by a different function, while the request waits to be sent.
   /// - [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set and the SDK
