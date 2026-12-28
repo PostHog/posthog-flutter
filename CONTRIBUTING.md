@@ -22,6 +22,8 @@ make checkFormatSwift
 (cd posthog_flutter && flutter test --platform chrome --wasm test/posthog_isolate_error_handler_web_test.dart)
 (cd posthog_dio && flutter test)
 (cd posthog_http && flutter test)
+(cd posthog_http && flutter test --platform chrome test/posthog_http_overrides_web_test.dart)
+(cd posthog_http && flutter test --platform chrome --wasm test/posthog_http_overrides_web_test.dart)
 (cd sdk_compliance_adapter && flutter test test/feature_flag_has_experiment_test.dart test/flags_retry_test.dart test/minimal_flag_called_events_test.dart test/recording_proxy_test.dart test/timestamp_test.dart)
 node --test scripts/*.test.cjs
 ```
