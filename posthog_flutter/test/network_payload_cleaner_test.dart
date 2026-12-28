@@ -613,6 +613,9 @@ void main() {
         ('Mastercard 51-55', '5555 5555 5555 4444'),
         ('Mastercard 2-series compact', '2223003122003222'),
         ('Mastercard 2-series spaced', '2223 0031 2200 3222'),
+        ('Mastercard 51', '5100000000000008'),
+        ('Mastercard 2221', '2221000000000009'),
+        ('Mastercard 2720', '2720000000000005'),
         ('Discover', '6011 1111 1111 1117'),
         ('Discover 65', '6500000000000002'),
         ('Amex', '3782 822463 10005'),
@@ -645,6 +648,14 @@ void main() {
       const invalidVisa19 = '{"pan":"4479667352342682673"}';
       expect(scrubBodyContent(invalidVisa19, isRequest: true), invalidVisa19);
       expect(scrubBodyContent(invalidVisa19, isRequest: false), invalidVisa19);
+    });
+
+    test('does not redact Luhn-valid numbers next to the 2-series range', () {
+      for (final number in ['2220000000000000', '2721000000000004']) {
+        final body = '{"card":"$number"}';
+        expect(scrubBodyContent(body, isRequest: true), body);
+        expect(scrubBodyContent(body, isRequest: false), body);
+      }
     });
 
     test('does not redact Diners 14-digit 39 prefix even when Luhn valid', () {

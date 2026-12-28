@@ -2698,6 +2698,35 @@ void main() {
       );
     });
 
+    test('the worker does not scrub a marker that holds a keyword', () async {
+      final emitted = <PostHogCapturedNetworkRequest>[];
+      final snapshot = state.snapshotAtStart();
+      const marker = CapturedBodyPayload.placeholder(
+        'auth.segment.io is in deny list',
+      );
+      final large = CapturedBodyPayload.bytes(
+        Uint8List.fromList(
+          utf8.encode('a' * defaultWorkerOffloadThresholdBytes),
+        ),
+      );
+
+      for (final (request, response) in [(marker, large), (large, marker)]) {
+        queue.enqueue(
+          makeItem(
+            snapshot: snapshot,
+            configProvider: makeConfig,
+            requestBody: request,
+            responseBody: response,
+            emitter: (r, _) => emitted.add(r),
+          ),
+        );
+      }
+      await drainQueue(queue);
+
+      expect(emitted[0].requestBody, marker.text);
+      expect(emitted[1].responseBody, marker.text);
+    });
+
     for (final (name, padding) in [
       ('on the main isolate', ''),
       ('in the worker', 'a' * defaultWorkerOffloadThresholdBytes),

@@ -2025,14 +2025,18 @@ void main() {
       });
     }
 
-    test('manual bodies to a denied host are replaced with a marker', () async {
-      await pushReplayState(active);
-      captureBodies(url: 'https://api.segment.io/x');
-      await flush();
+    // The second host holds a scrubber keyword, so the marker must skip it.
+    for (final host in ['api.segment.io', 'auth.segment.io']) {
+      test('manual bodies to the denied host $host are replaced with a marker',
+          () async {
+        await pushReplayState(active);
+        captureBodies(url: 'https://$host/x');
+        await flush();
 
-      expect(onlyRecord()['requestBody'], 'api.segment.io is in deny list');
-      expect(onlyRecord()['responseBody'], 'api.segment.io is in deny list');
-    });
+        expect(onlyRecord()['requestBody'], '$host is in deny list');
+        expect(onlyRecord()['responseBody'], '$host is in deny list');
+      });
+    }
 
     for (final (name, send, keepsRequest) in [
       (

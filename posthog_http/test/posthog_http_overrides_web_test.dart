@@ -5,11 +5,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
+import 'package:posthog_flutter/posthog_flutter_web.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/posthog_flutter_platform_interface.dart';
+// ignore: implementation_imports
+import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 import 'package:posthog_http/posthog_http.dart';
 
 /// Compiles the web stub selected by `dart.library.js_interop`, which the VM
 /// tests never build.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('PostHogHttpOverrides.install is a no-op on web', () {
     expect(PostHogHttpOverrides.install, returnsNormally);
   });
@@ -27,8 +34,34 @@ void main() {
         maskCalled = true;
         return request;
       };
+    // The test runner doesn't register the web plugin.
+    final previousPlatform = PosthogFlutterPlatformInterface.instance;
+    PosthogFlutterPlatformInterface.instance = PosthogFlutterWeb();
     await Posthog().setup(config);
-    addTearDown(Posthog().close);
+    addTearDown(() async {
+      await Posthog().close();
+      PostHogNetworkCaptureQueue.instance.clear();
+      PostHogNetworkCaptureState.instance.resetForTesting();
+      PosthogFlutterPlatformInterface.instance = previousPlatform;
+    });
+    PostHogNetworkCaptureState.instance.applyNativeState(
+      isActive: true,
+      explicitlyStopped: false,
+      optedOut: false,
+      replayActivationGeneration: 1,
+      stopGeneration: 0,
+      lifecycleGeneration: 1,
+      remoteNetworkTiming: true,
+      remoteNetworkHeaders: true,
+      remoteNetworkBodies: true,
+    );
+    expect(
+      PostHogNetworkCaptureSession.start(
+        url: Uri.parse('https://example.com/web'),
+        method: 'GET',
+      ).shouldRecord,
+      isFalse,
+    );
 
     final client = PostHogHttpClient(
       inner: MockClient((_) async => http.Response('hello web', 200)),
