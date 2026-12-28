@@ -21,7 +21,7 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
         // Occlusion episode protocol: a main-thread timer — independent of
         // Flutter's frame lifecycle, which can pause under a native cover —
         // pushes occlusion transitions to Dart and drives bridge captures.
-        private var occlusionTimer: Timer?
+        private(set) var occlusionTimer: Timer?
         private var isOccluded = false
         var bridgeEnabled = false
         // Whether the episode has delivered its first bridged frame.
@@ -419,10 +419,11 @@ public class PosthogFlutterPlugin: NSObject, FlutterPlugin {
                 if let maskAllImages = sessionReplayConfigMap["maskAllImages"] as? Bool {
                     config.sessionReplayConfig.maskAllImages = maskAllImages
                 }
-                if config.sessionReplay, captureNativeScreens {
-                    PosthogFlutterPlugin.instance?.startOcclusionDetector()
+                // Ignores sessionReplay: startSessionRecording() can turn replay on later.
+                if captureNativeScreens {
+                    instance?.startOcclusionDetector()
                 } else {
-                    PosthogFlutterPlugin.instance?.disableOcclusionDetector()
+                    instance?.disableOcclusionDetector()
                 }
             }
 

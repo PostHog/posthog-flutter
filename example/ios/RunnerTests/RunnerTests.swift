@@ -134,6 +134,50 @@ class RunnerTests: XCTestCase {
         XCTAssertEqual(tracingIds(plugin) as NSDictionary, ["distinctId": "user-1", "optedOut": false])
     }
 
+    func testSetupWithReplayOffStartsOcclusionDetectorWhenCaptureNativeScreensIsTrue() {
+        let plugin = PosthogFlutterPlugin()
+        PostHogSDK.shared.close()
+        defer {
+            drainMainQueue()
+            plugin.stopOcclusionDetector()
+            PostHogSDK.shared.close()
+        }
+
+        PosthogFlutterPlugin.setupPostHog([
+            "projectToken": "occlusion-setup-test",
+            "host": "http://127.0.0.1:1",
+            "sessionReplay": false,
+            "preloadFeatureFlags": false,
+            "captureApplicationLifecycleEvents": false,
+            "sessionReplayConfig": ["captureNativeScreens": true],
+        ], anchor: plugin)
+        drainMainQueue()
+
+        XCTAssertNotNil(plugin.occlusionTimer)
+    }
+
+    func testSetupWithCaptureNativeScreensOffLeavesOcclusionDetectorStopped() {
+        let plugin = PosthogFlutterPlugin()
+        PostHogSDK.shared.close()
+        defer {
+            drainMainQueue()
+            plugin.stopOcclusionDetector()
+            PostHogSDK.shared.close()
+        }
+
+        PosthogFlutterPlugin.setupPostHog([
+            "projectToken": "occlusion-setup-test",
+            "host": "http://127.0.0.1:1",
+            "sessionReplay": true,
+            "preloadFeatureFlags": false,
+            "captureApplicationLifecycleEvents": false,
+            "sessionReplayConfig": ["captureNativeScreens": false],
+        ], anchor: plugin)
+        drainMainQueue()
+
+        XCTAssertNil(plugin.occlusionTimer)
+    }
+
     func testCaptureLogMissingBodyReturnsError() {
         let plugin = PosthogFlutterPlugin()
 
@@ -294,6 +338,12 @@ class RunnerTests: XCTestCase {
             ids = value as? [String: Any] ?? [:]
         }
         return ids
+    }
+
+    private func drainMainQueue() {
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
     }
 
     private final class CapturedEvents {

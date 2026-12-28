@@ -347,7 +347,8 @@ class PostHogConfig {
 
   /// Configuration for mobile session replay.
   ///
-  /// [sessionReplay] must be enabled for these options to take effect.
+  /// Applies whenever replay records, whether started by [sessionReplay] or
+  /// [Posthog.startSessionRecording].
   var sessionReplayConfig = PostHogSessionReplayConfig();
 
   /// Network connection types that can be used to send data on Apple platforms.
