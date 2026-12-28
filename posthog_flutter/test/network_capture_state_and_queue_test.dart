@@ -1632,7 +1632,7 @@ void main() {
             ),
           );
 
-      test('keeps its record and its bytes in the limits', () async {
+      test('keeps its bytes but not its record in the limits', () async {
         expect(enqueue(body: 'a' * 6), isTrue);
         await drainQueue(testQueue);
         expect(handovers, hasLength(1));
@@ -1641,31 +1641,65 @@ void main() {
 
         expect(enqueue(body: 'a' * 5), isFalse);
         expect(enqueue(body: 'a' * 4), isTrue);
-        expect(enqueue(requestHeaders: headers), isTrue);
         await drainQueue(testQueue);
-        expect(handovers, hasLength(3));
-        expect(enqueue(), isFalse);
+        expect(handovers, hasLength(2));
 
         handovers.first.complete();
         await pumpEventQueue();
         expect(enqueue(body: 'a' * 7), isFalse);
         expect(enqueue(body: 'a' * 6), isTrue);
+      });
+
+      test('leaves the record limit to the records still in the queue',
+          () async {
+        for (var i = 0; i < 5; i++) {
+          expect(enqueue(body: 'a'), isTrue);
+          await drainQueue(testQueue);
+        }
+        expect(handovers, hasLength(5));
+
+        for (var i = 0; i < 3; i++) {
+          expect(enqueue(), isTrue);
+        }
         expect(enqueue(), isFalse);
       });
 
       for (final (name, send) in [
-        ('request headers', () => enqueue(requestHeaders: headers)),
-        ('response headers', () => enqueue(responseHeaders: headers)),
-        ('a body', () => enqueue(body: 'a')),
+        ('request', () => enqueue(requestHeaders: headers)),
+        ('response', () => enqueue(responseHeaders: headers)),
       ]) {
-        test('counts as a record while it has $name', () async {
-          for (var i = 0; i < 3; i++) {
-            expect(send(), isTrue);
-            await drainQueue(testQueue);
-          }
-          expect(send(), isFalse);
+        test('counts the names and values of its $name headers', () async {
+          expect(send(), isTrue);
+          await drainQueue(testQueue);
+
+          expect(enqueue(body: 'aa'), isFalse);
+          expect(enqueue(body: 'a'), isTrue);
         });
       }
+
+      test('counts headers in UTF-8 bytes', () async {
+        expect(
+          enqueue(requestHeaders: {
+            'é': ['ééé'],
+          }),
+          isTrue,
+        );
+        await drainQueue(testQueue);
+
+        expect(enqueue(body: 'aaa'), isFalse);
+        expect(enqueue(body: 'aa'), isTrue);
+      });
+
+      test('with only headers is accepted past 32 records at default limits',
+          () async {
+        testQueue = PostHogNetworkCaptureQueue(state: state);
+        addTearDown(testQueue.clear);
+        for (var i = 0; i < 40; i++) {
+          expect(enqueue(requestHeaders: headers), isTrue);
+          await drainQueue(testQueue);
+        }
+        expect(handovers, hasLength(40));
+      });
 
       test('does not count when the mask removed its headers and body',
           () async {
@@ -1717,7 +1751,8 @@ void main() {
           );
           await drainQueue(testQueue);
 
-          expect(enqueue(body: 'a' * 1000), isTrue);
+          expect(enqueue(body: 'a' * 992), isFalse);
+          expect(enqueue(body: 'a' * 991), isTrue);
         });
 
         test('when the mask made the bodies larger', () async {
@@ -1790,7 +1825,7 @@ void main() {
           handover.complete();
         }
         await pumpEventQueue();
-        expect(enqueue(), isFalse);
+        expect(enqueue(body: 'aa'), isFalse);
 
         handovers.last.complete();
         await pumpEventQueue();

@@ -225,6 +225,11 @@ void main() {
           {key.toLowerCase(): 'redacted'},
           reason: 'substring=$substring',
         );
+        expect(
+          cleanSingleValueHeaders({key: 'value'}),
+          {key.toLowerCase(): 'redacted'},
+          reason: 'single value, substring=$substring',
+        );
       }
     });
 
@@ -904,17 +909,24 @@ void main() {
       expect(overLimit.kind, BodyEligibilityKind.placeholder);
       expect(overLimit.placeholder, bodyTooLargeMarker);
 
-      final zeroLengthDecompressed = evaluateBodyEligibility(
-        url: Uri.parse('https://example.com/small.json'),
-        method: 'GET',
-        isResponse: true,
-        statusCode: 200,
-        contentType: 'application/json',
-        contentEncoding: 'gzip',
-        transparentlyDecompressed: true,
-        declaredContentLength: 0,
-      );
-      expect(zeroLengthDecompressed.kind, BodyEligibilityKind.capture);
+      for (final (declaredLength, kind) in [
+        (0, BodyEligibilityKind.omit),
+        (null, BodyEligibilityKind.capture),
+        (-1, BodyEligibilityKind.capture),
+        (1, BodyEligibilityKind.capture),
+      ]) {
+        final decompressed = evaluateBodyEligibility(
+          url: Uri.parse('https://example.com/small.json'),
+          method: 'GET',
+          isResponse: true,
+          statusCode: 200,
+          contentType: 'application/json',
+          contentEncoding: 'gzip',
+          transparentlyDecompressed: true,
+          declaredContentLength: declaredLength,
+        );
+        expect(decompressed.kind, kind, reason: 'length=$declaredLength');
+      }
     });
 
     test('CapturedBodyPayload.estimatedBytes counts UTF-8 bytes for text', () {

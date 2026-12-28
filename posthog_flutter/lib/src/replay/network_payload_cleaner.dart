@@ -519,7 +519,7 @@ BodyEligibility evaluateBodyEligibility({
       isBodylessResponse(method, statusCode)) {
     return const BodyEligibility.omit();
   }
-  if (!transparentlyDecompressed && declaredContentLength == 0) {
+  if (declaredContentLength == 0) {
     return const BodyEligibility.omit();
   }
   if (isExcludedContentType(contentType, isResponse: isResponse)) {

@@ -1491,8 +1491,8 @@ class Posthog {
   ///   or before replay or the SDK started again after it.
   /// - The record has headers or a body, or
   ///   [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set, and too
-  ///   many records already wait to be processed, or to be sent with headers or a
-  ///   body.
+  ///   many records already wait to be processed, or too many bytes of headers
+  ///   and bodies wait to be sent.
   /// - [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set, or
   ///   replaced by a different function, while the request waits to be sent.
   /// - [PostHogSessionReplayConfig.maskCapturedNetworkRequest] is set and the SDK
@@ -1507,9 +1507,9 @@ class Posthog {
   /// Optional [requestHeaders], [responseHeaders], [requestBody], and
   /// [responseBody] are recorded only when the matching local option
   /// ([PostHogSessionReplayConfig.captureNetworkHeaders] /
-  /// [PostHogSessionReplayConfig.captureNetworkBodies]) is enabled, and the
-  /// remote project setting and session replay have both been on since
-  /// [startTime].
+  /// [PostHogSessionReplayConfig.captureNetworkBodies]) is enabled, and session
+  /// replay and the project's "Capture network requests" and "Header capture" or
+  /// "Capture body" settings have all been on since [startTime].
   ///
   /// Credentials (`user:password@`, `user@`) and `#fragment` are removed from
   /// the URL. The rest is recorded as given, query string included, so strip

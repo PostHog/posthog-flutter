@@ -1640,10 +1640,8 @@ class PosthogFlutterIO extends PosthogFlutterPlatformInterface {
       await _methodChannel.invokeMethod<Object?>('sendNetworkEvent', arguments);
     }
 
-    // A request started in beforeSend keeps the turn marker, and so does the
-    // queue drain that it schedules, which also sends unrelated records.
-    return _order
-        .outsideTurn(() => _inOrder('sendNetworkEvent', send))
+    // A request started in beforeSend keeps the turn marker.
+    return CallOrder.outsideTurn(() => _inOrder('sendNetworkEvent', send))
         .catchError((Object e) {
       printIfDebug('Exception on captureNetworkRequest: $e');
     });

@@ -791,21 +791,24 @@ class PostHogSessionReplayConfig {
 
   /// Record request and response headers into the session replay Network tab.
   ///
-  /// Both this option and the project's "Header capture" replay setting must
-  /// be enabled, along with [captureNetworkTelemetry] and active session
-  /// replay. Headers with a sensitive name, such as `Authorization` or
-  /// `Cookie`, are replaced with `redacted` before
-  /// [maskCapturedNetworkRequest] runs. Only the name is checked: the values of
-  /// other headers are recorded as sent. This includes some credentials, such
-  /// as `Ocp-Apim-Subscription-Key`, `x-functions-key` and `DPoP`. If your
-  /// headers can contain secrets, redact them in [maskCapturedNetworkRequest].
+  /// This option, [captureNetworkTelemetry], and the project's "Capture network
+  /// requests" and "Header capture" replay settings must all be enabled, and
+  /// session replay must be active.
+  ///
+  /// Headers with a sensitive name, such as `Authorization` or `Cookie`, are
+  /// replaced with `redacted` before [maskCapturedNetworkRequest] runs. Only the
+  /// name is checked: the values of other headers are recorded as sent. This
+  /// includes some credentials, such as `Ocp-Apim-Subscription-Key`,
+  /// `x-functions-key` and `DPoP`. If your headers can contain secrets, redact
+  /// them in [maskCapturedNetworkRequest].
   ///
   /// `PostHogHttpClient` and `dio.addPostHog()` do not see headers added below
   /// them, such as the default `User-Agent` and `Accept-Encoding`.
   /// `PostHogHttpOverrides` does see and record those two.
   ///
-  /// Records with headers wait in a limited queue. In a large burst of requests,
-  /// the ones that do not fit are dropped completely, timing included.
+  /// Records with headers wait in a limited queue to be processed, and the size
+  /// of the ones that wait to be sent is limited too. In a large burst of
+  /// requests, the ones that do not fit are dropped completely, timing included.
   ///
   /// This is a Dart-side gate and is not passed to the native SDK.
   ///
@@ -814,15 +817,20 @@ class PostHogSessionReplayConfig {
 
   /// Record request and response bodies into the session replay Network tab.
   ///
-  /// Both this option and the project's "Capture body" replay setting must
-  /// be enabled, along with [captureNetworkTelemetry] and active session
-  /// replay. Bodies over 1,000,000 bytes, binary payloads, protobuf/gRPC,
+  /// This option, [captureNetworkTelemetry], and the project's "Capture network
+  /// requests" and "Capture body" replay settings must all be enabled, and
+  /// session replay must be active.
+  ///
+  /// Bodies over 1,000,000 bytes, binary payloads, protobuf/gRPC,
   /// server-sent events, undecoded compressed payloads, and bodies on denied
   /// hosts are excluded or replaced before [maskCapturedNetworkRequest] runs.
   ///
   /// `PostHogHttpClient` and `dio.addPostHog()` do not record streamed or
   /// multipart request bodies: `StreamedRequest` and `MultipartRequest` of
-  /// `package:http`, and `Stream` and `FormData` of Dio.
+  /// `package:http`, and `Stream` and `FormData` of Dio. They also do not record
+  /// a response body whose `Content-Encoding` is something other than `gzip` or
+  /// `identity`, such as `br` or `deflate`, even when a native client already
+  /// decoded it.
   ///
   /// Without [maskCapturedNetworkRequest], a body is replaced completely by a
   /// marker when it seems to contain a payment card number, a US SSN, or one of
@@ -832,7 +840,8 @@ class PostHogSessionReplayConfig {
   /// or `api-key`, are not recognized. If your bodies can contain them, set
   /// [maskCapturedNetworkRequest].
   ///
-  /// Records with bodies wait in a limited queue. In a large burst of requests,
+  /// Records with bodies wait in a limited queue to be processed, and the size of
+  /// the ones that wait to be sent is limited too. In a large burst of requests,
   /// or with many large bodies, the ones that do not fit are dropped completely,
   /// timing included.
   ///
@@ -861,8 +870,8 @@ class PostHogSessionReplayConfig {
   /// With a callback set, a request is also dropped, timing included, when:
   /// - It finishes before the SDK knows whether session replay is active, for
   ///   example right after [Posthog.setup].
-  /// - Too many requests already wait for the callback, or to be sent with
-  ///   headers or a body, as in a large burst.
+  /// - Too many requests already wait for the callback, or too many bytes of
+  ///   headers and bodies wait to be sent, as in a large burst.
   /// - The callback is set, or replaced by a different function, while the
   ///   request waits to be sent. Assign one function before [Posthog.setup] and
   ///   keep it.

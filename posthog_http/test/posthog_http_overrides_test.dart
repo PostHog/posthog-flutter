@@ -2015,6 +2015,62 @@ void main() {
       );
     });
 
+    test('an unread gzip response with Content-Length 0 is recorded at once',
+        () async {
+      await enableReplayPayloads();
+      handler = (request) async {
+        request.response.headers
+          ..set('content-type', 'application/json')
+          ..set('content-encoding', 'gzip');
+        request.response.contentLength = 0;
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/gzip-empty'));
+        final response = await request.close();
+        expect(
+          response.compressionState,
+          HttpClientResponseCompressionState.decompressed,
+        );
+        expect(response.contentLength, 0);
+        await flushMacrotasks();
+
+        expect(platform.calls, hasLength(1));
+        expect(platform.calls.single.statusCode, 200);
+        expect(platform.calls.single.responseBody, isNull);
+
+        await response.drain<void>();
+        client.close();
+      });
+      await flushMacrotasks();
+      expect(platform.calls, hasLength(1));
+    });
+
+    test('a gzip response with an unknown length keeps its body', () async {
+      await enableReplayPayloads();
+      handler = (request) async {
+        request.response.headers
+          ..set('content-type', 'application/json')
+          ..set('content-encoding', 'gzip');
+        request.response.add(gzip.encode(utf8.encode('{"ok":true}')));
+        await request.response.close();
+      };
+
+      await withHook(() async {
+        final client = HttpClient();
+        final request = await client.getUrl(url('/gzip-chunked'));
+        final response = await request.close();
+        expect(response.contentLength, -1);
+        expect(await readBody(response), '{"ok":true}');
+        client.close();
+      });
+      await flushMacrotasks();
+
+      expect(platform.calls.single.responseBody, '{"ok":true}');
+    });
+
     test(
         'transparently decompressed gzip with Content-Length > 1MB emits size marker even when cancelled after chunk 1',
         () async {

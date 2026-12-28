@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import '../posthog_config.dart';
 import '../util/logging.dart';
+import '../utils/call_order.dart';
 import 'network_body_worker_stub.dart'
     if (dart.library.io) 'network_body_worker_io.dart';
 import 'network_capture_state.dart';
@@ -14,7 +15,8 @@ import 'posthog_captured_network_request.dart';
 const int maxPendingNetworkCaptureRecords = 32;
 
 /// Maximum pending copied body bytes in the off-path post-copy queue
-/// (including any record currently executing).
+/// (including any record currently executing), plus the header and body bytes of
+/// emitted records that are not handed over yet.
 const int maxPendingNetworkCaptureBodyBytes = 16000000;
 
 /// Minimum copied body size (bytes) at which pure body decoding and default
@@ -86,8 +88,7 @@ class PendingNetworkCaptureItem {
 /// - Bounds pending records to [maxPendingRecords] (default 32) and copied
 ///   body bytes to [maxPendingBodyBytes] (default 16,000,000), including any
 ///   record currently executing. An emitted record that is not handed over yet
-///   counts too, with the body bytes it still holds, unless it has neither
-///   headers nor a body.
+///   counts only toward the bytes, with the headers and bodies it still holds.
 /// - Drops the newest record on overflow without blocking or affecting
 ///   already-queued records.
 /// - Offloads pure body decode and default scrubbing for payloads at or above
@@ -127,7 +128,6 @@ class PostHogNetworkCaptureQueue {
   bool _scheduled = false;
   bool _executing = false;
   int _executingBytes = 0;
-  int _emittingRecords = 0;
   int _emittingBytes = 0;
   bool _awaitingWorker = false;
   int _clearGeneration = 0;
@@ -153,7 +153,6 @@ class PostHogNetworkCaptureQueue {
     _queuedBytes = 0;
     _executing = false;
     _executingBytes = 0;
-    _emittingRecords = 0;
     _emittingBytes = 0;
     _awaitingWorker = false;
     _loggedCallbackError = false;
@@ -167,7 +166,7 @@ class PostHogNetworkCaptureQueue {
   /// [maxPendingRecords] or [maxPendingBodyBytes].
   bool enqueue(PendingNetworkCaptureItem item) {
     final itemBytes = item.copiedBodyBytes;
-    if (pendingRecordCount + _emittingRecords + 1 > maxPendingRecords ||
+    if (pendingRecordCount + 1 > maxPendingRecords ||
         pendingBodyBytes + _emittingBytes + itemBytes > maxPendingBodyBytes) {
       if (!_loggedOverflowDrop) {
         _loggedOverflowDrop = true;
@@ -188,7 +187,12 @@ class PostHogNetworkCaptureQueue {
     return true;
   }
 
-  void _drainNext() {
+  // The drain runs in the zone of the request that scheduled it. One started in
+  // beforeSend keeps the turn marker, and the drain also handles unrelated
+  // records, whose mask can call the SDK.
+  void _drainNext() => CallOrder.outsideTurn(_drain);
+
+  void _drain() {
     _scheduled = false;
     if (_awaitingWorker || _queue.isEmpty) return;
 
@@ -484,31 +488,34 @@ class PostHogNetworkCaptureQueue {
 
     // 9. Emit cleaned record.
     final emitted = item.emitter(record, item.startSnapshot, callback);
-    final hasPayload = (record.requestHeaders?.isNotEmpty ?? false) ||
-        (record.responseHeaders?.isNotEmpty ?? false) ||
-        record.requestBody != null ||
-        record.responseBody != null;
-    if (hasPayload && emitted is Future<void>) {
-      _countUntilHandedOver(
-        emitted,
-        bytes: utf8ByteLength(record.requestBody ?? '') +
-            utf8ByteLength(record.responseBody ?? ''),
-      );
-    }
+    if (emitted is Future<void>) _countUntilHandedOver(emitted, record);
   }
 
-  /// The record can wait behind an event with its payload still in memory.
-  void _countUntilHandedOver(Future<void> emitted, {required int bytes}) {
+  /// The record can wait behind an event, or for native, with its payload still
+  /// in memory.
+  void _countUntilHandedOver(
+    Future<void> emitted,
+    PostHogCapturedNetworkRequest record,
+  ) {
     final generation = _clearGeneration;
-    _emittingRecords++;
+    final bytes = _headerBytes(record.requestHeaders) +
+        _headerBytes(record.responseHeaders) +
+        utf8ByteLength(record.requestBody ?? '') +
+        utf8ByteLength(record.responseBody ?? '');
     _emittingBytes += bytes;
     void release() {
-      if (generation != _clearGeneration) return;
-      _emittingRecords--;
-      _emittingBytes -= bytes;
+      if (generation == _clearGeneration) _emittingBytes -= bytes;
     }
 
     emitted.then((_) => release(), onError: (Object _) => release());
+  }
+
+  int _headerBytes(Map<String, String>? headers) {
+    var bytes = 0;
+    headers?.forEach((name, value) {
+      bytes += utf8ByteLength(name) + utf8ByteLength(value);
+    });
+    return bytes;
   }
 
   String? _placeholderText(CapturedBodyPayload? payload) {

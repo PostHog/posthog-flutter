@@ -2440,21 +2440,45 @@ void main() {
           }
         }
 
-        test('counts toward the 32 records until it is sent', () async {
+        final fillingHeaders = {
+          'x': 'a' * (maxPendingNetworkCaptureBodyBytes - 1),
+        };
+
+        Future<void> fillByteLimit() async {
+          io.captureNetworkRequest(
+            url: Uri.parse('https://example.com/filling'),
+            method: 'GET',
+            startTime: DateTime.fromMillisecondsSinceEpoch(nowMs),
+            duration: const Duration(milliseconds: 10),
+            requestHeaders: fillingHeaders,
+          );
+          await flush();
+        }
+
+        List<Object?> sentUrls() => [
+              for (final call in networkCalls()) (call.arguments as Map)['url'],
+            ];
+
+        test('does not count toward the 32 records', () async {
           await pushReplayState(active);
           await holdCalls();
           await captureOneByOne(40);
-          for (var i = 0; i < 5; i++) {
-            captureTiming();
-          }
           await release();
-          final records = networkCalls().map((c) => c.arguments as Map);
-          expect(records.where((r) => r['requestBody'] != null), hasLength(32));
-          expect(records.where((r) => r['requestBody'] == null), hasLength(5));
+
+          expect(networkCalls(), hasLength(40));
+        });
+
+        test('counts its bytes until it is sent', () async {
+          await pushReplayState(active);
+          await holdCalls();
+          await fillByteLimit();
+          await captureOneByOne(1);
+          await release();
+          expect(sentUrls(), ['https://example.com/filling']);
 
           calls.clear();
-          await captureOneByOne(33);
-          expect(networkCalls(), hasLength(33));
+          await captureOneByOne(1);
+          expect(sentUrls(), ['https://example.com/api']);
         });
 
         test('does not count without headers and body', () async {
@@ -2466,18 +2490,18 @@ void main() {
             captureTiming();
             await flush();
           }
-          await captureOneByOne(33);
+          await fillByteLimit();
+          captureTiming();
+          await flush();
           await release();
 
-          final records = networkCalls().map((c) => c.arguments as Map);
-          expect(records.where((r) => r['requestBody'] == null), hasLength(40));
-          expect(records.where((r) => r['requestBody'] != null), hasLength(32));
+          expect(networkCalls(), hasLength(42));
         });
 
-        test('frees its place when the gate drops it', () async {
+        test('frees its bytes when the gate drops it', () async {
           await pushReplayState(active);
           await holdCalls();
-          await captureOneByOne(32);
+          await fillByteLimit();
           config.sessionReplayConfig.captureNetworkTelemetry = false;
           await release();
           expect(networkCalls(), isEmpty);
@@ -2487,24 +2511,24 @@ void main() {
           expect(networkCalls(), hasLength(1));
         });
 
-        test('frees its place when the channel call fails', () async {
+        test('frees its bytes when the channel call fails', () async {
           await pushReplayState(active);
           await holdCalls();
-          await captureOneByOne(32);
+          await fillByteLimit();
           onMethodCall = (call) async => call.method == 'sendNetworkEvent'
               ? throw PlatformException(code: 'boom')
               : null;
           await release();
-          expect(networkCalls(), hasLength(32));
+          expect(networkCalls(), hasLength(1));
 
           await captureOneByOne(1);
-          expect(networkCalls(), hasLength(33));
+          expect(networkCalls(), hasLength(2));
         });
 
         test('does not use up the limits after close()', () async {
           await pushReplayState(active);
           await holdCalls();
-          await captureOneByOne(32);
+          await fillByteLimit();
           unawaited(io.close());
           final setup = io.setup(config);
           await release();
@@ -2513,9 +2537,10 @@ void main() {
 
           await holdCalls();
           await pushReplayState({...active, 'lifecycleGeneration': 2});
-          await captureOneByOne(33);
+          await fillByteLimit();
+          await captureOneByOne(1);
           await release();
-          expect(networkCalls(), hasLength(32));
+          expect(sentUrls(), ['https://example.com/filling']);
         });
 
         test('counts when it comes from an HTTP adapter', () async {
@@ -2525,20 +2550,20 @@ void main() {
             await Posthog().setup(config);
             await pushReplayState(active);
             await holdCalls();
-            for (var i = 0; i < 33; i++) {
-              PostHogNetworkCaptureSession.start(
-                url: Uri.parse('https://example.com/api'),
-                method: 'POST',
-              ).finish(
-                statusCode: 200,
-                requestBody:
-                    const CapturedBodyPayload.text('{"hello":"world"}'),
-              );
-              await flush();
-            }
+            PostHogNetworkCaptureSession.start(
+              url: Uri.parse('https://example.com/filling'),
+              method: 'POST',
+            ).finish(
+              requestHeaders: {
+                for (final entry in fillingHeaders.entries)
+                  entry.key: [entry.value],
+              },
+            );
+            await flush();
+            await captureOneByOne(1);
             await release();
 
-            expect(networkCalls(), hasLength(32));
+            expect(sentUrls(), ['https://example.com/filling']);
           } finally {
             await Posthog().close();
             PosthogFlutterPlatformInterface.instance = previousPlatform;
@@ -2606,6 +2631,52 @@ void main() {
             expect(
               sentMethods().where((m) => m != 'getSessionReplayState'),
               ['sendBuiltEvent', 'reset', 'sendNetworkEvent'],
+            );
+          });
+        }
+
+        for (final (path, padding) in [
+          ('on the main isolate', ''),
+          ('after the worker', 'a' * defaultWorkerOffloadThresholdBytes),
+        ]) {
+          test('does not let a mask call overtake reset() $path', () async {
+            late void Function(void Function()) runInHookZone;
+            var maskCalls = 0;
+            config
+              ..beforeSend = [
+                (event) {
+                  runInHookZone = Zone.current.bindUnaryCallback((f) => f());
+                  return event;
+                }
+              ]
+              ..sessionReplayConfig.maskCapturedNetworkRequest = (request) {
+                maskCalls++;
+                unawaited(io.capture(eventName: 'from the mask'));
+                return request;
+              };
+            await Posthog().setup(config);
+            await pushReplayState(active);
+            onMethodCall = (call) async =>
+                call.method == 'buildEvent' ? builtEvent() : null;
+            await io.capture(eventName: 'first');
+            final hookRequest = startRequest();
+
+            await holdCalls();
+            calls.clear();
+            runInHookZone(() => hookRequest.finish());
+            unawaited(io.reset());
+            startRequest().finish(
+              requestBody: CapturedBodyPayload.text('{"pad":"$padding"}'),
+            );
+            await flush();
+            expect(maskCalls, 1);
+            expect(sentMethods(), isEmpty);
+            await release();
+
+            expect(
+              sentMethods().where((m) =>
+                  m != 'getSessionReplayState' && m != 'sendNetworkEvent'),
+              ['sendBuiltEvent', 'reset', 'buildEvent', 'sendBuiltEvent'],
             );
           });
         }

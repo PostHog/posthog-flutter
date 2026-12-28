@@ -17,9 +17,9 @@ import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 /// cancels, or fails when body capture is active for an eligible response), and
 /// the transfer size when the content lengths are known.
 /// When [PostHogSessionReplayConfig.captureNetworkHeaders] or
-/// [PostHogSessionReplayConfig.captureNetworkBodies] and the matching project
-/// setting are enabled, it also holds the request and response headers or the
-/// eligible bodies.
+/// [PostHogSessionReplayConfig.captureNetworkBodies] and the project settings
+/// named in its docs are enabled, it also holds the request and response headers
+/// or the eligible bodies.
 ///
 /// While response body capture is active, an eligible response that the app does
 /// not start to read before [HttpClientRequest.abort] is recorded without its
