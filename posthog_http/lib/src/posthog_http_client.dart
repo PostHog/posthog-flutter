@@ -18,7 +18,8 @@ import 'wrapped_streamed_response_stub.dart'
 /// [http.Abortable.abortTrigger] completes is recorded without its body, and one
 /// that the app neither reads nor closes is not recorded. When [inner] reports a
 /// relative final URL, the final host is unknown and the response body is not
-/// recorded.
+/// recorded. `IOClient` does this after a relative redirect when `http` is older
+/// than 1.7.0.
 ///
 /// While response body capture is active, [send] returns an eligible response as
 /// a new object. [http.BaseResponseWithUrl] and, outside web,
