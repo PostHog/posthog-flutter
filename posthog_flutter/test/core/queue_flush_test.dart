@@ -522,9 +522,9 @@ void main() {
         async.elapse(const Duration(seconds: 19));
         expect(api.batchRequests, hasLength(1));
         async.elapse(const Duration(seconds: 1));
-        final [_, before, after] = api.batchRequests;
-        expect(before.eventNames, ['before']);
-        expect(before.events.single['distinct_id'], previousId);
+        // optOut() dropped the queued 'before' event, so only the event
+        // captured after optIn() is sent, once the pause ends.
+        final [_, after] = api.batchRequests;
         expect(after.eventNames, ['after']);
         expect(after.events.single['distinct_id'], nextId);
       });

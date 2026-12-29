@@ -299,6 +299,17 @@ abstract class PostHogCoreStateless {
   void _decideOptOut(bool optedOut) {
     _optedOutDecision = optedOut;
     setPersistedProperty(PostHogPersistedProperty.optedOut, optedOut);
+    if (optedOut) {
+      // Nothing leaves the device after opt-out, including events queued
+      // before it. A batch already in flight cannot be recalled, but
+      // _doFlush stops before sending the next one.
+      for (final lane in [_analytics, _ai]) {
+        lane.queue.removeOldest(lane.queue.length);
+        lane.retryIds = null;
+        lane.pendingIdentity = null;
+        lane.clearFlushTimer();
+      }
+    }
   }
 
   /// Removes the persisted consent decision, so the next client starts from
@@ -796,7 +807,7 @@ abstract class PostHogCoreStateless {
 
     final queue = lane.queue;
 
-    while (!_closed) {
+    while (!_closed && !optedOut) {
       // Peeked again after every request, so events queued in the meantime
       // go out with the same flush. The queue sizes the batch before
       // reading it, so events past the batch are not decoded.
