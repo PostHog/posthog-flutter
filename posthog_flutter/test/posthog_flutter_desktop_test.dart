@@ -1294,7 +1294,7 @@ void main() {
       );
       await server.waitForEvent('typed');
 
-      expect(seen['at'], isA<String>());
+      expect(seen['at'], '2026-01-02T00:00:00.000Z');
       expect(seen['tags'], isA<List<dynamic>>());
       expect(identical(seen['tags'], tags), isFalse);
     });

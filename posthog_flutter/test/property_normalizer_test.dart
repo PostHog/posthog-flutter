@@ -43,6 +43,8 @@ void main() {
 
       final result = PropertyNormalizer.normalize({
         'utc': DateTime.utc(2023, 1, 1, 12, 30, 0, 5),
+        'micros': DateTime.utc(2023, 1, 1, 12, 30, 0, 5, 6),
+        'set': {DateTime.utc(2023, 1, 1, 12, 30)},
         'local': local,
         'nested': {
           'list': [local],
@@ -50,9 +52,13 @@ void main() {
       });
 
       expect(result['utc'], '2023-01-01T12:30:00.005Z');
-      expect(result['local'], local.toUtc().toIso8601String());
+      expect(result['micros'], '2023-01-01T12:30:00.005006Z');
+      expect(result['set'], ['2023-01-01T12:30:00.000Z']);
+      final sent = result['local'] as String;
+      expect(sent, matches(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$'));
+      expect(DateTime.parse(sent).isAtSameMomentAs(local), isTrue);
       expect(result['nested'], {
-        'list': [local.toUtc().toIso8601String()],
+        'list': [sent],
       });
     });
 

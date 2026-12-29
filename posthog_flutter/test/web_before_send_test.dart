@@ -586,4 +586,14 @@ void main() {
     expect(await web.captureAi(eventName: r'$ai_generation'), isNull);
     expect(captures, isEmpty);
   });
+
+  test('capture sends DateTime properties as ISO 8601 in UTC', () async {
+    await PosthogFlutterWeb().capture(
+      eventName: 'dated',
+      properties: {'renews_at': DateTime.utc(2026, 1, 2)},
+    );
+
+    expect((captures.single['properties'] as Map)['renews_at'],
+        '2026-01-02T00:00:00.000Z');
+  });
 }
