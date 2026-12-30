@@ -2612,7 +2612,8 @@ PostHogSessionReplayConfig sessionReplayConfig
 
 Configuration for mobile session replay.
 
-sessionReplay must be enabled for these options to take effect.
+Applies whenever replay records, whether started by sessionReplay or
+Posthog.startSessionRecording.
 
 #### `PostHogConfig.surveys`
 
