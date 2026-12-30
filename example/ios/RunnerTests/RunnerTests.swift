@@ -1443,12 +1443,6 @@ class RunnerTests: XCTestCase {
         return replies.first ?? nil
     }
 
-    private func drainMainQueue() {
-        let drained = expectation(description: "main queue drained")
-        DispatchQueue.main.async { drained.fulfill() }
-        wait(for: [drained], timeout: 5)
-    }
-
     private func sendFullSnapshot(_ imageBytes: Data) -> Any? {
         let call = FlutterMethodCall(
             methodName: "sendFullSnapshot",
