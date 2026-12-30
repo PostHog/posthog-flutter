@@ -956,122 +956,66 @@ class RunnerTests: XCTestCase {
         XCTAssertEqual(replies, 1)
     }
 
-    func testSendNetworkEventRepliesWithSuccessWhenTheSdkRejectsTheRecord() {
-        _ = startCapturingSnapshots()
-        defer { PostHogSDK.shared.close() }
-        let plugin = PosthogFlutterPlugin()
-        plugin.wrapperNetworkRecordCapturer = { _, _, _, _, _, _, _, _ in false }
-        var arguments = networkArguments()
-        arguments["responseBody"] = "res"
-
-        XCTAssertNil(networkEventReply(from: plugin, arguments))
-    }
-
-    func testSendNetworkEventRetriesWithoutBodiesWhenTheSdkRejectsTheRecord() throws {
-        struct RecordedCall {
-            let request: [String: Any]
-            let timestamp: Date
-            let mirrorState: PostHogWrapperNetworkStartMirrorState
-            let generations: [UInt64?]
-        }
+    func testSendNetworkEventNeverResendsARejectedRecord() {
         _ = startCapturingSnapshots()
         defer { PostHogSDK.shared.close() }
 
-        let bodies = ["requestBody": "req", "responseBody": "res"]
-        for body in bodies {
-            var calls: [RecordedCall] = []
+        for key in ["requestBody", "responseBody", nil] {
+            var requests: [[String: Any]] = []
             let plugin = PosthogFlutterPlugin()
-            plugin.wrapperNetworkRecordCapturer = { request, timestamp, mirrorState, actGen, stopGen, lifecycleGen, headersGen, bodyGen in
-                calls.append(RecordedCall(
-                    request: request,
-                    timestamp: timestamp,
-                    mirrorState: mirrorState,
-                    generations: [actGen.map(UInt64.init), stopGen.map(UInt64.init), lifecycleGen.map(UInt64.init), headersGen, bodyGen]
-                ))
-                return request["requestBody"] == nil && request["responseBody"] == nil
-            }
-            var arguments = networkArguments()
-            arguments["requestHeaders"] = ["x-test": "1"]
-            arguments[body.key] = body.value
-            arguments["startMirrorState"] = "active"
-            arguments["replayActivationGeneration"] = 4
-            arguments["stopGeneration"] = 2
-            arguments["lifecycleGeneration"] = 7
-            arguments["headersDisableGeneration"] = 6
-            arguments["bodyDisableGeneration"] = 9
-
-            plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: arguments)) { _ in }
-            plugin.drainDispatchQueueForTesting()
-
-            XCTAssertEqual(calls.count, 2, body.key)
-            let first = try XCTUnwrap(calls.first)
-            let retry = try XCTUnwrap(calls.last)
-            XCTAssertEqual(first.request[body.key] as? String, body.value)
-            var expected = first.request
-            expected[body.key] = nil
-            XCTAssertEqual(retry.request as NSDictionary, expected as NSDictionary)
-            XCTAssertEqual(retry.timestamp, first.timestamp)
-            XCTAssertEqual(retry.mirrorState, .active)
-            XCTAssertEqual(retry.generations, [4, 2, 7, 6, 9])
-        }
-    }
-
-    func testSendNetworkEventRetriesARejectedRecordAtMostOnceAndOnlyWithBodies() {
-        _ = startCapturingSnapshots()
-        defer { PostHogSDK.shared.close() }
-
-        for (body, expectedCalls) in [("res", 2), (nil, 1)] as [(String?, Int)] {
-            var calls = 0
-            let plugin = PosthogFlutterPlugin()
-            plugin.wrapperNetworkRecordCapturer = { _, _, _, _, _, _, _, _ in
-                calls += 1
+            plugin.wrapperNetworkRecordCapturer = { request, _, _, _, _, _, _, _ in
+                requests.append(request)
                 return false
             }
             var arguments = networkArguments()
-            arguments["responseBody"] = body
+            if let key {
+                arguments[key] = "body"
+            }
 
-            plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: arguments)) { _ in }
-            plugin.drainDispatchQueueForTesting()
+            XCTAssertNil(networkEventReply(from: plugin, arguments))
 
-            XCTAssertEqual(calls, expectedCalls)
+            XCTAssertEqual(requests.count, 1, key ?? "no body")
+            if let key {
+                XCTAssertEqual(requests.first?[key] as? String, "body")
+            }
         }
     }
 
-    func testSendNetworkEventKeepsTimingWhenTheSdkBodyLimitIsReached() throws {
+    func testSendNetworkEventDropsWholeRecordsWhenTheSdkBodyLimitIsReached() throws {
         let captured = SynchronizedNetworkRequests()
         let state = try startActiveReplay(capturing: captured)
         let plugin = PosthogFlutterPlugin()
-        let urls = (0 ..< 40).map { "https://x.test/\($0)" }
+        // posthog-ios holds at most 32 records with bodies at a time.
+        let urlsWithBody = (0 ..< 40).map { "https://x.test/\($0)" }
+        let urlWithoutBody = "https://x.test/no-body"
 
         let replayQueueHeld = expectation(description: "first record holds the SDK replay queue")
-        let allCaptured = expectation(description: "every record captured")
-        allCaptured.expectedFulfillmentCount = urls.count
+        let lastCaptured = expectation(description: "the record without a body is captured")
         let release = DispatchSemaphore(value: 0)
         captured.setOnRequest { request in
-            allCaptured.fulfill()
-            if request["name"] as? String == urls[0] {
+            if request["name"] as? String == urlsWithBody[0] {
                 replayQueueHeld.fulfill()
                 release.wait()
+            } else if request["name"] as? String == urlWithoutBody {
+                lastCaptured.fulfill()
             }
         }
 
-        for url in urls {
+        for url in urlsWithBody + [urlWithoutBody] {
             var arguments = activeNetworkArguments(url: url, state: state)
             arguments["responseHeaders"] = ["x-res": "1"]
-            arguments["responseBody"] = "res"
+            arguments["responseBody"] = url == urlWithoutBody ? nil : "res"
             plugin.handle(FlutterMethodCall(methodName: "sendNetworkEvent", arguments: arguments)) { _ in }
-            if url == urls[0] {
+            if url == urlsWithBody[0] {
                 wait(for: [replayQueueHeld], timeout: 5)
             }
         }
         plugin.drainDispatchQueueForTesting()
         release.signal()
-        wait(for: [allCaptured], timeout: 5)
+        wait(for: [lastCaptured], timeout: 5)
 
-        XCTAssertEqual(captured.all.compactMap { $0["name"] as? String }, urls)
-        XCTAssertTrue(captured.all.allSatisfy { $0["responseHeaders"] as? [String: String] == ["x-res": "1"] })
-        // posthog-ios holds at most 32 records with bodies at a time.
-        XCTAssertEqual(captured.all.map { $0["responseBody"] != nil }, urls.indices.map { $0 < 32 })
+        XCTAssertEqual(captured.all.compactMap { $0["name"] as? String }, urlsWithBody.prefix(32) + [urlWithoutBody])
+        XCTAssertTrue(captured.all.dropLast().allSatisfy { $0["responseBody"] as? String == "res" })
     }
 
     func testSendNetworkEventAfterRestrictedSetupDropsOnlyRecordsWithoutConfig() {

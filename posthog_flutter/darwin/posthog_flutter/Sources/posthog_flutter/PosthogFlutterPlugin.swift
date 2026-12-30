@@ -1511,36 +1511,31 @@ extension PosthogFlutterPlugin {
                 // that makes Dart drop other requests in flight.
                 guard !PostHogSDK.shared.getDistinctId().isEmpty else { return }
                 let date = Date(timeIntervalSince1970: TimeInterval(startMs) / 1000)
-                let capture: ([String: Any]) -> Bool = { request in
-                    if let wrapperCapturer = self.wrapperNetworkRecordCapturer {
-                        return wrapperCapturer(
-                            request,
-                            date,
-                            startMirrorState,
-                            replayActivationGeneration,
-                            stopGeneration,
-                            lifecycleGeneration,
-                            headersDisableGeneration,
-                            bodyDisableGeneration
-                        )
-                    }
-                    return PostHogSDK.shared.captureWrapperReplayNetworkRecord(
+                // A record that the SDK rejects is not sent again without its bodies: a beforeSend hook
+                // that drops records by body content could not match it.
+                if let wrapperCapturer = self.wrapperNetworkRecordCapturer {
+                    _ = wrapperCapturer(
                         request,
-                        timestamp: date,
-                        startMirrorState: startMirrorState,
-                        startReplayActivationGeneration: replayActivationGeneration,
-                        startStopGeneration: stopGeneration,
-                        startLifecycleGeneration: lifecycleGeneration,
-                        startHeadersDisableGeneration: headersDisableGeneration,
-                        startBodyDisableGeneration: bodyDisableGeneration
+                        date,
+                        startMirrorState,
+                        replayActivationGeneration,
+                        stopGeneration,
+                        lifecycleGeneration,
+                        headersDisableGeneration,
+                        bodyDisableGeneration
                     )
+                    return
                 }
-                guard !capture(request), requestBody != nil || responseBody != nil else { return }
-                // The SDK sends nothing for a record whose bodies exceed its pending limit. The start
-                // generations stay, so a record it rejected for a stop or reset is rejected again.
-                request["requestBody"] = nil
-                request["responseBody"] = nil
-                _ = capture(request)
+                PostHogSDK.shared.captureWrapperReplayNetworkRecord(
+                    request,
+                    timestamp: date,
+                    startMirrorState: startMirrorState,
+                    startReplayActivationGeneration: replayActivationGeneration,
+                    startStopGeneration: stopGeneration,
+                    startLifecycleGeneration: lifecycleGeneration,
+                    startHeadersDisableGeneration: headersDisableGeneration,
+                    startBodyDisableGeneration: bodyDisableGeneration
+                )
             }
         #else
             result(nil)
