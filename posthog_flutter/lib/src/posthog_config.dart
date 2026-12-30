@@ -7,6 +7,7 @@ import 'posthog.dart';
 import 'posthog_event.dart';
 import 'posthog_flutter_platform_interface.dart';
 import 'replay/mask/posthog_text_mask.dart';
+import 'replay/posthog_captured_network_request.dart';
 
 /// Callback to intercept and modify events before they are sent to PostHog.
 ///
@@ -781,8 +782,120 @@ class PostHogSessionReplayConfig {
   ///
   /// This is a Dart-side gate and is not passed to the native SDK.
   ///
+  /// If this is off when you call [Posthog.setup], the requests of other Flutter
+  /// engines in the app that never called [Posthog.setup] are not recorded
+  /// either, until [Posthog.close]. Turning it off later reaches those engines
+  /// only when you call [Posthog.setup] again.
+  ///
   /// Default: true. Android and iOS only.
   var captureNetworkTelemetry = true;
+
+  /// Record request and response headers into the session replay Network tab.
+  ///
+  /// This option, [captureNetworkTelemetry], and the project's "Capture network
+  /// requests" and "Header capture" replay settings must all be enabled, and
+  /// session replay must be active.
+  ///
+  /// Headers with a sensitive name, such as `Authorization` or `Cookie`, are
+  /// replaced with `redacted` before [maskCapturedNetworkRequest] runs. Only the
+  /// name is checked: the values of other headers are recorded as sent. This
+  /// includes some credentials, such as `Ocp-Apim-Subscription-Key`,
+  /// `x-functions-key` and `DPoP`. If your headers can contain secrets, redact
+  /// them in [maskCapturedNetworkRequest].
+  ///
+  /// `PostHogHttpClient` and `dio.addPostHog()` do not see headers added below
+  /// them, such as the default `User-Agent` and `Accept-Encoding`.
+  /// `PostHogHttpOverrides` does see and record those two.
+  ///
+  /// Records with headers wait in a limited queue to be processed, and the size
+  /// of the ones that wait to be sent is limited too. In a large burst of
+  /// requests, the ones that do not fit are dropped completely, timing included.
+  ///
+  /// This is a Dart-side gate and is not passed to the native SDK.
+  ///
+  /// Default: false. Android and iOS only.
+  var captureNetworkHeaders = false;
+
+  /// Record request and response bodies into the session replay Network tab.
+  ///
+  /// This option, [captureNetworkTelemetry], and the project's "Capture network
+  /// requests" and "Capture body" replay settings must all be enabled, and
+  /// session replay must be active.
+  ///
+  /// Bodies over 1,000,000 bytes, binary payloads, protobuf/gRPC,
+  /// server-sent events, undecoded compressed payloads, and bodies on denied
+  /// hosts are excluded or replaced before [maskCapturedNetworkRequest] runs.
+  ///
+  /// `PostHogHttpClient` and `dio.addPostHog()` do not record streamed or
+  /// multipart request bodies: `StreamedRequest` and `MultipartRequest` of
+  /// `package:http`, and `Stream` and `FormData` of Dio. They also do not record
+  /// a response body whose `Content-Encoding` is something other than `gzip` or
+  /// `identity`, such as `br` or `deflate`, even when a native client already
+  /// decoded it.
+  ///
+  /// Without [maskCapturedNetworkRequest], a body is replaced completely by a
+  /// marker when it seems to contain a payment card number, a US SSN, or one of
+  /// these words in any letter case: `password`, `secret`, `passwd`, `api_key`,
+  /// `apikey`, `auth`, `credentials`, `mysql_pwd`, `privatekey`, `private_key`,
+  /// `token`. Other credential names, such as `jwt`, `credential`, `sessionId`
+  /// or `api-key`, are not recognized. If your bodies can contain them, set
+  /// [maskCapturedNetworkRequest].
+  ///
+  /// Records with bodies wait in a limited queue to be processed, and the size of
+  /// the ones that wait to be sent is limited too. The native SDK also limits how
+  /// many records with bodies, and how many bytes of bodies, it holds. In a large
+  /// burst of requests, or with many large bodies, the ones that do not fit are
+  /// dropped completely, timing included.
+  ///
+  /// This is a Dart-side gate and is not passed to the native SDK.
+  ///
+  /// Default: false. Android and iOS only.
+  var captureNetworkBodies = false;
+
+  /// Optional callback to modify or drop captured network requests before they
+  /// are queued for session replay.
+  ///
+  /// Mandatory cleaning (URL credential and fragment removal, own-ingestion
+  /// filtering, sensitive header redaction, body eligibility, host deny list,
+  /// and the 1,000,000-byte size cap) runs before this callback and is not
+  /// reapplied after it.
+  ///
+  /// When set, this callback replaces the default body scrubber described in
+  /// [captureNetworkBodies], so it must redact bodies itself. That scrubber never
+  /// checks header values or the URL. The query string reaches this callback as
+  /// sent.
+  ///
+  /// Return `null` to drop the request. If the callback throws, the error is
+  /// caught per record and the record is dropped without falling back to the
+  /// default scrubber or affecting the application's HTTP request.
+  ///
+  /// With a callback set, a request is also dropped, timing included, when:
+  /// - It finishes before the SDK knows whether session replay is active, for
+  ///   example right after [Posthog.setup].
+  /// - Too many requests or too many bytes of bodies already wait for the
+  ///   callback, or too many bytes of headers and bodies wait to be sent, as in a
+  ///   large burst.
+  /// - The callback is set, or replaced by a different function, while the
+  ///   request waits to be sent. Assign one function before [Posthog.setup] and
+  ///   keep it.
+  ///
+  /// Requests that finish before the first [Posthog.setup] never reach this
+  /// callback. If the native SDK is already recording by then, because of
+  /// `AUTO_INIT`, they are recorded without it. Turn `AUTO_INIT` off as
+  /// described in [Posthog.setup].
+  ///
+  /// If a callback is set when you call [Posthog.setup], the requests of other
+  /// Flutter engines in the app that never called [Posthog.setup] are not
+  /// recorded, until [Posthog.close]. Setting it later has this effect only when
+  /// you call [Posthog.setup] again.
+  ///
+  /// Runs asynchronously on a later event-loop task (`Timer.run`) after
+  /// response delivery returns to the caller.
+  ///
+  /// Default: null. Android and iOS only.
+  PostHogCapturedNetworkRequest? Function(
+    PostHogCapturedNetworkRequest request,
+  )? maskCapturedNetworkRequest;
 
   /// Enable masking of all text and text input fields.
   /// Default: true. Wrap known-safe Flutter content in `PostHogUnmaskWidget`

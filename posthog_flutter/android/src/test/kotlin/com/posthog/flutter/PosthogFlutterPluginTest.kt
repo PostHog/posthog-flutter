@@ -12,7 +12,17 @@ import com.posthog.PostHogBeforeSend
 import com.posthog.PostHogCompression
 import com.posthog.PostHogConfig
 import com.posthog.PostHogEvent
+import com.posthog.PostHogIntegration
+import com.posthog.PostHogInterface
+import com.posthog.android.PostHogAndroidConfig
 import com.posthog.android.replay.PostHogScreenshotColorMode
+import com.posthog.internal.PostHogDateProvider
+import com.posthog.internal.PostHogMemoryPreferences
+import com.posthog.internal.replay.PostHogReplayNetworkMirrorState
+import com.posthog.internal.replay.PostHogSessionReplayHandler
+import com.posthog.internal.replay.PostHogWrapperNetworkStartState
+import com.posthog.internal.replay.RREvent
+import com.posthog.internal.replay.RRPluginEvent
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -24,6 +34,7 @@ import io.flutter.plugin.common.StandardMethodCodec
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito
 import java.nio.ByteBuffer
+import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
@@ -47,6 +58,10 @@ import kotlin.test.assertTrue
 internal class PosthogFlutterPluginTest {
     @BeforeTest
     fun resetSharedRoute() {
+        PostHog.close()
+        PostHog.resetSharedInstance()
+        closeFromDart()
+        PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
         PosthogFlutterPlugin.resetPushIdentityRouteForTesting()
         PosthogFlutterPlugin.resetNativeBeforeSendForTesting()
     }
@@ -109,12 +124,44 @@ internal class PosthogFlutterPluginTest {
         assertTrue(plugin.isNetworkCaptureEnabled(remoteEnabled = true, replayActive = true))
         assertFalse(plugin.isNetworkCaptureEnabled(remoteEnabled = false, replayActive = true))
         assertFalse(plugin.isNetworkCaptureEnabled(remoteEnabled = true, replayActive = false))
-        assertTrue(plugin.isNetworkCaptureEnabled(remoteEnabled = null, replayActive = true))
+        assertFalse(plugin.isNetworkCaptureEnabled(remoteEnabled = null, replayActive = true))
     }
 
     @Test
     fun networkCaptureGate_isClosedWhenPostHogIsNotSetUp() {
         assertFalse(PosthogFlutterPlugin().isNetworkCaptureEnabled())
+    }
+
+    @Test
+    fun networkCaptureGate_staysOpenDuringASessionRotationAndClosesOnStopAndOptOut() {
+        val plugin = PosthogFlutterPlugin()
+        listOf({ PostHog.stopSessionReplay() }, { PostHog.optOut() }).forEach { turnOff ->
+            val handler = setUpNativeReplaySdk(recordHeaders = false, recordBody = false)
+            val mirror = PostHog.getReplayNetworkMirrorState()
+            assertTrue(plugin.isNetworkCaptureEnabled())
+
+            // The SDK turns the handler off for a rotation until the main thread restarts it.
+            assertNotNull(PostHog.getConfig<PostHogConfig>()).replayNetworkState.beginSessionRotation()
+            handler.stop()
+            assertFalse(PostHog.isSessionReplayActive())
+            assertTrue(plugin.isNetworkCaptureEnabled())
+            val args =
+                networkArgs(System.currentTimeMillis(), 20, 512) +
+                    mapOf(
+                        "startMirrorState" to "active",
+                        "replayActivationGeneration" to mirror.replayActivationGeneration,
+                        "stopGeneration" to mirror.stopGeneration,
+                        "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+                    )
+            plugin.onMethodCall(MethodCall("sendNetworkEvent", args), Mockito.mock(MethodChannel.Result::class.java))
+            plugin.awaitSnapshotWork()
+            assertEquals(1, capturedNetworkRequests(handler).size)
+
+            turnOff()
+            assertFalse(plugin.isNetworkCaptureEnabled())
+            handler.start(resumeCurrent = true)
+            assertFalse(plugin.isNetworkCaptureEnabled())
+        }
     }
 
     @Test
@@ -170,7 +217,6 @@ internal class PosthogFlutterPluginTest {
 
             plugin.onMethodCall(MethodCall("sendNetworkEvent", args), mockResult)
 
-            Mockito.verify(mockResult).success(null)
             assertTrue(calls.done.await(5, TimeUnit.SECONDS))
             assertEquals(listOf(expected), calls.sent.toList())
         }
@@ -183,10 +229,891 @@ internal class PosthogFlutterPluginTest {
 
         plugin.onMethodCall(MethodCall("sendNetworkEvent", networkArgs(1000, 250, 512)), mockResult)
 
-        Mockito.verify(mockResult).success(null)
         assertTrue(calls.gateChecked.await(5, TimeUnit.SECONDS))
         plugin.awaitSnapshotWork()
         assertTrue(calls.sent.isEmpty())
+    }
+
+    @Test
+    fun onMethodCall_sendNetworkEvent_forwardsPayloadFieldsAndMirrorMetadata() {
+        val cases =
+            listOf(
+                Triple(
+                    "active",
+                    PostHogWrapperNetworkStartState.ACTIVE,
+                    mapOf<Any?, Any?>(
+                        "accept" to "application/json",
+                        1 to "bad",
+                        "x-num" to 42,
+                    ),
+                ) to
+                    mapOf("accept" to "application/json"),
+                Triple("knownInactive", PostHogWrapperNetworkStartState.KNOWN_INACTIVE, emptyMap<Any?, Any?>()) to null,
+                Triple("known-inactive", PostHogWrapperNetworkStartState.KNOWN_INACTIVE, "not-a-map") to null,
+                Triple("unknown", PostHogWrapperNetworkStartState.UNKNOWN, null) to null,
+                Triple(null, PostHogWrapperNetworkStartState.UNKNOWN, null) to null,
+            )
+
+        cases.forEach { (input, expectedReqHeaders) ->
+            val (rawStartState, expectedStartState, rawReqHeaders) = input
+            val received = mutableListOf<List<Any?>>()
+            val done = CountDownLatch(1)
+            val plugin = PosthogFlutterPlugin()
+            plugin.networkCaptureGate = { true }
+            plugin.wrapperNetworkEventSender = {
+                url,
+                method,
+                status,
+                start,
+                duration,
+                size,
+                reqHeaders,
+                resHeaders,
+                reqBody,
+                resBody,
+                startState,
+                actGen,
+                stopGen,
+                lifeGen,
+                ->
+                received.add(
+                    listOf(
+                        url,
+                        method,
+                        status,
+                        start,
+                        duration,
+                        size,
+                        reqHeaders,
+                        resHeaders,
+                        reqBody,
+                        resBody,
+                        startState,
+                        actGen,
+                        stopGen,
+                        lifeGen,
+                    ),
+                )
+                done.countDown()
+            }
+
+            val args =
+                mutableMapOf<String, Any?>(
+                    "url" to "https://x.test/payload",
+                    "method" to "POST",
+                    "statusCode" to 201,
+                    "startTimestampMs" to 1_000L,
+                    "durationMs" to 50L,
+                    "transferSize" to 256L,
+                    "requestHeaders" to rawReqHeaders,
+                    "responseHeaders" to mapOf<Any?, Any?>("content-type" to "application/json", "bad" to true),
+                    "requestBody" to """{"hello":"world"}""",
+                    "responseBody" to """{"ok":true}""",
+                    "startMirrorState" to rawStartState,
+                    "replayActivationGeneration" to 3,
+                    "stopGeneration" to 1L,
+                    "lifecycleGeneration" to 7,
+                )
+            val result = Mockito.mock(MethodChannel.Result::class.java)
+            plugin.onMethodCall(MethodCall("sendNetworkEvent", args), result)
+
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+            assertEquals(
+                listOf<Any?>(
+                    "https://x.test/payload",
+                    "POST",
+                    201,
+                    1_000L,
+                    50L,
+                    256L,
+                    expectedReqHeaders,
+                    mapOf("content-type" to "application/json"),
+                    """{"hello":"world"}""",
+                    """{"ok":true}""",
+                    expectedStartState,
+                    3L,
+                    1L,
+                    7L,
+                ),
+                received.single(),
+            )
+        }
+    }
+
+    private class FakeReplayHandler(
+        private var active: Boolean,
+    ) : PostHogIntegration,
+        PostHogSessionReplayHandler {
+        val capturedEvents = java.util.Collections.synchronizedList(mutableListOf<RREvent>())
+
+        override fun start(resumeCurrent: Boolean) {
+            active = true
+        }
+
+        override fun stop() {
+            active = false
+        }
+
+        override fun isActive(): Boolean = active
+
+        override fun debugProperties(): Map<String, Any> = mapOf("\$recording_status" to if (active) "active" else "disabled")
+
+        override fun onEvent(
+            event: String,
+            properties: Map<String, Any>?,
+        ) {}
+
+        override fun onSessionIdChanged() {}
+
+        override fun captureReplayEvents(events: List<RREvent>): Boolean {
+            capturedEvents.addAll(events)
+            return true
+        }
+    }
+
+    private fun setUpNativeReplaySdk(
+        recordHeaders: Boolean,
+        recordBody: Boolean,
+        networkTimingEnabled: Boolean = true,
+        freshSharedInstance: Boolean = false,
+        config: PostHogConfig = PostHogConfig("test-token", "http://127.0.0.1:1"),
+    ): FakeReplayHandler {
+        PostHog.close()
+        val handler = FakeReplayHandler(active = true)
+        val prefs =
+            PostHogMemoryPreferences().apply {
+                setValue("capturePerformance", mapOf("network_timing" to networkTimingEnabled))
+                setValue(
+                    "sessionReplay",
+                    mapOf(
+                        "endpoint" to "/s/",
+                        "networkPayloadCapture" to
+                            mapOf(
+                                "recordHeaders" to recordHeaders,
+                                "recordBody" to recordBody,
+                            ),
+                    ),
+                )
+            }
+        config.apply {
+            preloadFeatureFlags = false
+            sendFeatureFlagEvent = false
+            cachePreferences = prefs
+            sessionReplay = true
+            addIntegration(handler)
+        }
+        if (freshSharedInstance) {
+            PostHog.overrideSharedInstance(PostHog.with(config))
+        } else {
+            PostHog.setup(config)
+        }
+        return handler
+    }
+
+    private fun capturedNetworkRequests(handler: FakeReplayHandler): List<Map<*, *>> =
+        handler.capturedEvents
+            .filterIsInstance<RRPluginEvent>()
+            .flatMap { event ->
+                val payload = (event.data as Map<*, *>)["payload"] as Map<*, *>
+                (payload["requests"] as List<*>).filterIsInstance<Map<*, *>>()
+            }
+
+    @Test
+    fun onSessionReplayStateChanged_pushesMirrorUpdatesAndUnregistersOnDetach() {
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        val binding = attach(plugin, messenger)
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val initialActive = PostHog.getReplayNetworkMirrorState()
+            assertTrue(initialActive.replayActive)
+
+            PostHog.stopSessionReplay()
+
+            val stateCalls = replayStateCalls(messenger)
+            assertTrue(stateCalls.size >= 2)
+            val latest = stateCalls.last().first.arguments as Map<*, *>
+            assertEquals(false, latest["isActive"])
+            assertEquals(true, latest["remoteNetworkTiming"])
+            assertEquals(true, latest["remoteNetworkHeaders"])
+            assertEquals(false, latest["remoteNetworkBodies"])
+            assertEquals(true, latest["explicitlyStopped"])
+            assertEquals(initialActive.replayActivationGeneration, latest["replayActivationGeneration"])
+            assertEquals(initialActive.stopGeneration + 1L, latest["stopGeneration"])
+            assertEquals(initialActive.networkLifecycleGeneration, latest["lifecycleGeneration"])
+            assertEquals(false, latest["optedOut"])
+
+            val countBeforeDetach = stateCalls.size
+            plugin.onDetachedFromEngine(binding)
+            PostHog.startSessionReplay()
+            val countAfterDetach = replayStateCalls(messenger).size
+            assertEquals(countBeforeDetach, countAfterDetach)
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onSessionReplayStateChanged_afterFlagsLoad_staysOffTheFlagsChannel() {
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        val flagsSent = CountDownLatch(1)
+        val binding = attach(plugin, messenger)
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            // Runs after the plugin's own subscription, which was added on attach.
+            PostHog.onFeatureFlags { flagsSent.countDown() }
+            PostHog.reloadFeatureFlags()
+            assertTrue(flagsSent.await(5, TimeUnit.SECONDS))
+            val countBeforeStop = replayStateCalls(messenger).size
+
+            PostHog.stopSessionReplay()
+
+            assertEquals(countBeforeStop + 1, replayStateCalls(messenger).size)
+            assertEquals(true, (replayStateCalls(messenger).last().first.arguments as Map<*, *>)["explicitlyStopped"])
+            assertEquals(listOf("onFeatureFlagsCallback"), capturedMethodCalls(messenger).map { it.first.method }.distinct())
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onSessionReplayStateChanged_fansOutAcrossEnginesAndUnregistersOnLastDetach() {
+        val listenerRegistrations = mutableListOf<Boolean>()
+        PosthogFlutterPlugin.setReplayMirrorStateListener = { listener ->
+            listenerRegistrations.add(listener != null)
+            PostHog.setReplayNetworkMirrorStateListener(listener)
+        }
+
+        val primary = PosthogFlutterPlugin()
+        val primaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        val primaryBinding = attach(primary, primaryMessenger)
+        assertEquals(listOf(true), listenerRegistrations)
+
+        val secondary = PosthogFlutterPlugin()
+        val secondaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        var secondaryBinding: FlutterPlugin.FlutterPluginBinding? = null
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val activeState = PostHog.getReplayNetworkMirrorState()
+
+            secondaryBinding = attach(secondary, secondaryMessenger)
+            assertEquals(listOf(true), listenerRegistrations)
+            val secondaryInitialCalls =
+                replayStateCalls(secondaryMessenger)
+            assertEquals(1, secondaryInitialCalls.size)
+            val secondaryInitial = secondaryInitialCalls.single().first.arguments as Map<*, *>
+            assertEquals(true, secondaryInitial["isActive"])
+            assertEquals(true, secondaryInitial["remoteNetworkTiming"])
+            assertEquals(true, secondaryInitial["remoteNetworkHeaders"])
+            assertEquals(false, secondaryInitial["remoteNetworkBodies"])
+            assertEquals(false, secondaryInitial["explicitlyStopped"])
+            assertEquals(activeState.replayActivationGeneration, secondaryInitial["replayActivationGeneration"])
+
+            PostHog.stopSessionReplay()
+            val primaryAfterStop = replayStateCalls(primaryMessenger)
+            val secondaryAfterStop = replayStateCalls(secondaryMessenger)
+            assertEquals(false, (primaryAfterStop.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(true, (primaryAfterStop.last().first.arguments as Map<*, *>)["explicitlyStopped"])
+            assertEquals(false, (secondaryAfterStop.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(true, (secondaryAfterStop.last().first.arguments as Map<*, *>)["explicitlyStopped"])
+
+            // Detaching the secondary engine must not unregister the primary engine or clear the global listener.
+            secondary.onDetachedFromEngine(secondaryBinding)
+            assertEquals(listOf(true), listenerRegistrations)
+            val secondaryCountAfterDetach =
+                replayStateCalls(secondaryMessenger).size
+            val primaryCountBeforeRestart =
+                replayStateCalls(primaryMessenger).size
+
+            PostHog.startSessionReplay()
+            val primaryAfterRestart = replayStateCalls(primaryMessenger)
+            val secondaryAfterRestart = replayStateCalls(secondaryMessenger)
+            assertTrue(primaryAfterRestart.size > primaryCountBeforeRestart)
+            assertEquals(true, (primaryAfterRestart.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(false, (primaryAfterRestart.last().first.arguments as Map<*, *>)["explicitlyStopped"])
+            assertEquals(secondaryCountAfterDetach, secondaryAfterRestart.size)
+
+            // Detaching the last remaining engine unregisters the global listener with null.
+            primary.onDetachedFromEngine(primaryBinding)
+            assertEquals(listOf(true, false), listenerRegistrations)
+            val primaryCountAfterFinalDetach =
+                replayStateCalls(primaryMessenger).size
+            PostHog.stopSessionReplay()
+            assertEquals(
+                primaryCountAfterFinalDetach,
+                replayStateCalls(primaryMessenger).size,
+            )
+            assertEquals(
+                secondaryCountAfterDetach,
+                replayStateCalls(secondaryMessenger).size,
+            )
+        } finally {
+            secondaryBinding?.let { secondary.onDetachedFromEngine(it) }
+            primary.onDetachedFromEngine(primaryBinding)
+            PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onAttachedToEngine_whenSdkAlreadyInitialized_pushesCurrentSessionReplayState() {
+        PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        var binding: FlutterPlugin.FlutterPluginBinding? = null
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val mirror = PostHog.getReplayNetworkMirrorState()
+
+            binding = attach(plugin, messenger)
+
+            val stateCalls = replayStateCalls(messenger)
+            assertTrue(stateCalls.isNotEmpty())
+            val pushed = stateCalls.last().first.arguments as Map<*, *>
+            assertEquals(true, pushed["isActive"])
+            assertEquals(true, pushed["remoteNetworkTiming"])
+            assertEquals(true, pushed["remoteNetworkHeaders"])
+            assertEquals(false, pushed["remoteNetworkBodies"])
+            assertEquals(false, pushed["explicitlyStopped"])
+            assertEquals(mirror.replayActivationGeneration, pushed["replayActivationGeneration"])
+            assertEquals(mirror.stopGeneration, pushed["stopGeneration"])
+            assertEquals(mirror.networkLifecycleGeneration, pushed["lifecycleGeneration"])
+            assertEquals(false, pushed["optedOut"])
+        } finally {
+            binding?.let { plugin.onDetachedFromEngine(it) }
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onAttachedToEngine_beforeSetup_firstEngineDoesNotPushSessionReplayState() {
+        // Ensure the synchronous inactive callback fires on registration even if an earlier
+        // test in this JVM initialized and closed the shared PostHog instance.
+        PosthogFlutterPlugin.setReplayMirrorStateListener = { listener ->
+            var firedSynchronously = false
+            val wrapped =
+                listener?.let { delegate ->
+                    { state: PostHogReplayNetworkMirrorState ->
+                        firedSynchronously = true
+                        delegate(state)
+                    }
+                }
+            PostHog.setReplayNetworkMirrorStateListener(wrapped)
+            if (wrapped != null && !firedSynchronously && PostHog.distinctId().isEmpty()) {
+                wrapped(PostHog.getReplayNetworkMirrorState())
+            }
+        }
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        val binding = attach(plugin, messenger)
+        try {
+            val preSetupCalls =
+                replayStateCalls(messenger)
+            assertEquals(0, preSetupCalls.size)
+
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+
+            val postSetupCalls =
+                replayStateCalls(messenger)
+            assertTrue(postSetupCalls.isNotEmpty())
+            val latest = postSetupCalls.last().first.arguments as Map<*, *>
+            assertEquals(true, latest["isActive"])
+            assertEquals(false, latest["optedOut"])
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PosthogFlutterPlugin.clearReplayMirrorPluginsForTesting()
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onAttachedToEngine_beforeSetup_secondEngineDoesNotPushSessionReplayState() {
+        val primary = PosthogFlutterPlugin()
+        val primaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        val primaryBinding = attach(primary, primaryMessenger)
+
+        val secondary = PosthogFlutterPlugin()
+        val secondaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        val secondaryBinding = attach(secondary, secondaryMessenger)
+        try {
+            assertEquals(
+                0,
+                replayStateCalls(primaryMessenger).size,
+            )
+            assertEquals(
+                0,
+                replayStateCalls(secondaryMessenger).size,
+            )
+
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+
+            val primaryLatest =
+                replayStateCalls(primaryMessenger)
+                    .last()
+                    .first
+                    .arguments as Map<*, *>
+            val secondaryLatest =
+                replayStateCalls(secondaryMessenger)
+                    .last()
+                    .first
+                    .arguments as Map<*, *>
+            assertEquals(true, primaryLatest["isActive"])
+            assertEquals(false, primaryLatest["optedOut"])
+            assertEquals(true, secondaryLatest["isActive"])
+            assertEquals(false, secondaryLatest["optedOut"])
+        } finally {
+            secondary.onDetachedFromEngine(secondaryBinding)
+            primary.onDetachedFromEngine(primaryBinding)
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun onAttachedToEngine_whenAlreadyInitialized_pushesOncePerEngineAndForwardsTransitions() {
+        val primary = PosthogFlutterPlugin()
+        val primaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        val secondary = PosthogFlutterPlugin()
+        val secondaryMessenger = Mockito.mock(BinaryMessenger::class.java)
+        var primaryBinding: FlutterPlugin.FlutterPluginBinding? = null
+        var secondaryBinding: FlutterPlugin.FlutterPluginBinding? = null
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val mirror = PostHog.getReplayNetworkMirrorState()
+
+            primaryBinding = attach(primary, primaryMessenger)
+            val primaryAfterAttach =
+                replayStateCalls(primaryMessenger)
+            assertEquals(1, primaryAfterAttach.size)
+            val primaryInitial = primaryAfterAttach.single().first.arguments as Map<*, *>
+            assertEquals(true, primaryInitial["isActive"])
+            assertEquals(false, primaryInitial["optedOut"])
+            assertEquals(mirror.networkLifecycleGeneration, primaryInitial["lifecycleGeneration"])
+
+            secondaryBinding = attach(secondary, secondaryMessenger)
+            val secondaryAfterAttach =
+                replayStateCalls(secondaryMessenger)
+            assertEquals(1, secondaryAfterAttach.size)
+            assertEquals(
+                1,
+                replayStateCalls(primaryMessenger).size,
+            )
+            val secondaryInitial = secondaryAfterAttach.single().first.arguments as Map<*, *>
+            assertEquals(true, secondaryInitial["isActive"])
+            assertEquals(false, secondaryInitial["optedOut"])
+
+            primary.onMethodCall(MethodCall("disable", null), Mockito.mock(MethodChannel.Result::class.java))
+            val primaryAfterDisable =
+                replayStateCalls(primaryMessenger)
+            val secondaryAfterDisable =
+                replayStateCalls(secondaryMessenger)
+            assertTrue(primaryAfterDisable.size > 1)
+            assertTrue(secondaryAfterDisable.size > 1)
+            assertEquals(true, (primaryAfterDisable.last().first.arguments as Map<*, *>)["optedOut"])
+            assertEquals(false, (primaryAfterDisable.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(true, (secondaryAfterDisable.last().first.arguments as Map<*, *>)["optedOut"])
+            assertEquals(false, (secondaryAfterDisable.last().first.arguments as Map<*, *>)["isActive"])
+
+            val primaryCountBeforeEnable = primaryAfterDisable.size
+            val secondaryCountBeforeEnable = secondaryAfterDisable.size
+            primary.onMethodCall(MethodCall("enable", null), Mockito.mock(MethodChannel.Result::class.java))
+            val primaryAfterEnable =
+                replayStateCalls(primaryMessenger)
+            val secondaryAfterEnable =
+                replayStateCalls(secondaryMessenger)
+            assertTrue(primaryAfterEnable.size > primaryCountBeforeEnable)
+            assertTrue(secondaryAfterEnable.size > secondaryCountBeforeEnable)
+            assertEquals(false, (primaryAfterEnable.last().first.arguments as Map<*, *>)["optedOut"])
+            assertEquals(true, (primaryAfterEnable.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(false, (secondaryAfterEnable.last().first.arguments as Map<*, *>)["optedOut"])
+            assertEquals(true, (secondaryAfterEnable.last().first.arguments as Map<*, *>)["isActive"])
+
+            val primaryCountBeforeClose = primaryAfterEnable.size
+            val secondaryCountBeforeClose = secondaryAfterEnable.size
+            primary.onMethodCall(MethodCall("close", null), Mockito.mock(MethodChannel.Result::class.java))
+            val primaryAfterClose =
+                replayStateCalls(primaryMessenger)
+            val secondaryAfterClose =
+                replayStateCalls(secondaryMessenger)
+            assertTrue(primaryAfterClose.size > primaryCountBeforeClose)
+            assertTrue(secondaryAfterClose.size > secondaryCountBeforeClose)
+            assertEquals(true, (primaryAfterClose.last().first.arguments as Map<*, *>)["optedOut"])
+            assertEquals(false, (primaryAfterClose.last().first.arguments as Map<*, *>)["isActive"])
+            assertEquals(true, (secondaryAfterClose.last().first.arguments as Map<*, *>)["optedOut"])
+            assertEquals(false, (secondaryAfterClose.last().first.arguments as Map<*, *>)["isActive"])
+        } finally {
+            secondaryBinding?.let { secondary.onDetachedFromEngine(it) }
+            primaryBinding?.let { primary.onDetachedFromEngine(it) }
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun setup_whenAlreadyInitialized_pushesCurrentSessionReplayState() {
+        val plugin = PosthogFlutterPlugin()
+        val messenger = Mockito.mock(BinaryMessenger::class.java)
+        val binding = attach(plugin, messenger)
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false)
+            assertTrue(handler.isActive())
+            val mirror = PostHog.getReplayNetworkMirrorState()
+            val countBeforeSetup = replayStateCalls(messenger).size
+
+            val result = Mockito.mock(MethodChannel.Result::class.java)
+            plugin.onMethodCall(MethodCall("setup", mapOf("projectToken" to "test-token")), result)
+
+            Mockito.verify(result).success(null)
+            val stateCalls = replayStateCalls(messenger)
+            assertEquals(countBeforeSetup + 1, stateCalls.size)
+            val pushed = stateCalls.last().first.arguments as Map<*, *>
+            assertEquals(true, pushed["isActive"])
+            assertEquals(true, pushed["remoteNetworkTiming"])
+            assertEquals(true, pushed["remoteNetworkHeaders"])
+            assertEquals(false, pushed["remoteNetworkBodies"])
+            assertEquals(false, pushed["explicitlyStopped"])
+            assertEquals(mirror.replayActivationGeneration, pushed["replayActivationGeneration"])
+            assertEquals(mirror.stopGeneration, pushed["stopGeneration"])
+            assertEquals(mirror.networkLifecycleGeneration, pushed["lifecycleGeneration"])
+            assertEquals(false, pushed["optedOut"])
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PostHog.close()
+        }
+    }
+
+    @Test
+    fun sendNetworkEvent_nativeGate_enforcesGenerationsAndStripsDisallowedPayloads() {
+        val plugin = PosthogFlutterPlugin()
+        try {
+            val handler = setUpNativeReplaySdk(recordHeaders = true, recordBody = false, freshSharedInstance = true)
+            val activeMirror = PostHog.getReplayNetworkMirrorState()
+            assertTrue(activeMirror.replayActive)
+            assertEquals(0L, activeMirror.stopGeneration)
+            assertEquals(0L, activeMirror.networkLifecycleGeneration)
+
+            val now = System.currentTimeMillis()
+
+            fun send(
+                url: String,
+                startState: String,
+                actGen: Long? = null,
+                stopGen: Long? = null,
+                lifeGen: Long? = null,
+            ) {
+                val result = Mockito.mock(MethodChannel.Result::class.java)
+                plugin.onMethodCall(
+                    MethodCall(
+                        "sendNetworkEvent",
+                        mapOf(
+                            "url" to url,
+                            "method" to "POST",
+                            "statusCode" to 200,
+                            "startTimestampMs" to now,
+                            "durationMs" to 20L,
+                            "requestHeaders" to mapOf("x-req" to "1"),
+                            "responseHeaders" to mapOf("x-res" to "2"),
+                            "requestBody" to "req-secret",
+                            "responseBody" to "res-secret",
+                            "startMirrorState" to startState,
+                            "replayActivationGeneration" to actGen,
+                            "stopGeneration" to stopGen,
+                            "lifecycleGeneration" to lifeGen,
+                        ),
+                    ),
+                    result,
+                )
+                plugin.awaitSnapshotWork()
+            }
+
+            // ACTIVE with matching generations keeps allowed headers and strips disallowed bodies.
+            send(
+                url = "https://x.test/active-headers-only",
+                startState = "active",
+                actGen = activeMirror.replayActivationGeneration,
+                stopGen = activeMirror.stopGeneration,
+                lifeGen = activeMirror.networkLifecycleGeneration,
+            )
+            // UNKNOWN with stopGeneration == 0 is allowed timing-only (headers and bodies stripped).
+            send(url = "https://x.test/unknown-before-stop", startState = "unknown")
+
+            // Stop and restart: prior generations and UNKNOWN (stopGeneration > 0) must be dropped.
+            PostHog.stopSessionReplay()
+            PostHog.startSessionReplay()
+            val secondMirror = PostHog.getReplayNetworkMirrorState()
+            assertEquals(activeMirror.stopGeneration + 1L, secondMirror.stopGeneration)
+            assertEquals(activeMirror.replayActivationGeneration + 1L, secondMirror.replayActivationGeneration)
+
+            send(
+                url = "https://x.test/stale-active",
+                startState = "active",
+                actGen = activeMirror.replayActivationGeneration,
+                stopGen = activeMirror.stopGeneration,
+                lifeGen = activeMirror.networkLifecycleGeneration,
+            )
+            send(url = "https://x.test/unknown-after-stop", startState = "unknown")
+
+            // Reset bumps lifecycleGeneration, so pre-reset matching generations are dropped.
+            PostHog.reset()
+            send(
+                url = "https://x.test/stale-lifecycle",
+                startState = "active",
+                actGen = secondMirror.replayActivationGeneration,
+                stopGen = secondMirror.stopGeneration,
+                lifeGen = secondMirror.networkLifecycleGeneration,
+            )
+
+            val requests = capturedNetworkRequests(handler)
+            assertEquals(
+                listOf("https://x.test/active-headers-only", "https://x.test/unknown-before-stop"),
+                requests.map { it["name"] },
+            )
+            val activeReq = requests[0]
+            assertEquals(mapOf("x-req" to "1"), activeReq["requestHeaders"])
+            assertEquals(mapOf("x-res" to "2"), activeReq["responseHeaders"])
+            assertFalse(activeReq.containsKey("requestBody"))
+            assertFalse(activeReq.containsKey("responseBody"))
+
+            val unknownReq = requests[1]
+            assertFalse(unknownReq.containsKey("requestHeaders"))
+            assertFalse(unknownReq.containsKey("responseHeaders"))
+            assertFalse(unknownReq.containsKey("requestBody"))
+            assertFalse(unknownReq.containsKey("responseBody"))
+
+            // When both remote headers and bodies are enabled, ACTIVE keeps all four fields.
+            val fullHandler = setUpNativeReplaySdk(recordHeaders = true, recordBody = true)
+            val fullMirror = PostHog.getReplayNetworkMirrorState()
+            send(
+                url = "https://x.test/active-full",
+                startState = "active",
+                actGen = fullMirror.replayActivationGeneration,
+                stopGen = fullMirror.stopGeneration,
+                lifeGen = fullMirror.networkLifecycleGeneration,
+            )
+            val fullReq = capturedNetworkRequests(fullHandler).single()
+            assertEquals(mapOf("x-req" to "1"), fullReq["requestHeaders"])
+            assertEquals(mapOf("x-res" to "2"), fullReq["responseHeaders"])
+            assertEquals("req-secret", fullReq["requestBody"])
+            assertEquals("res-secret", fullReq["responseBody"])
+        } finally {
+            PostHog.close()
+            PostHog.resetSharedInstance()
+        }
+    }
+
+    private class ShiftedClock(
+        private val offsetMs: Long,
+    ) : PostHogDateProvider {
+        override fun currentDate() = Date(currentTimeMillis())
+
+        override fun addSecondsToCurrentDate(seconds: Int) = Date(currentTimeMillis() + seconds * 1000L)
+
+        override fun currentTimeMillis() = System.currentTimeMillis() + offsetMs
+
+        override fun nanoTime() = System.nanoTime()
+    }
+
+    @Test
+    fun sendNetworkEvent_productionSender_sendsTimingFieldsOnTheReplayClock() {
+        val offsetMs = 3_600_000L
+        val config = PostHogAndroidConfig("test-token", "http://127.0.0.1:1").apply { dateProvider = ShiftedClock(offsetMs) }
+        val handler = setUpNativeReplaySdk(recordHeaders = false, recordBody = false, config = config)
+        val plugin = PosthogFlutterPlugin()
+        val binding = attach(plugin, Mockito.mock(BinaryMessenger::class.java))
+        try {
+            // The plugin takes the replay clock from the config of the SDK that is already set up.
+            plugin.onMethodCall(
+                MethodCall("setup", mapOf("projectToken" to "test-token")),
+                Mockito.mock(MethodChannel.Result::class.java),
+            )
+            val mirror = PostHog.getReplayNetworkMirrorState()
+            val start = System.currentTimeMillis()
+            val args =
+                networkArgs(start, 250, 512) +
+                    mapOf(
+                        "startMirrorState" to "active",
+                        "replayActivationGeneration" to mirror.replayActivationGeneration,
+                        "stopGeneration" to mirror.stopGeneration,
+                        "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+                    )
+
+            plugin.onMethodCall(MethodCall("sendNetworkEvent", args), Mockito.mock(MethodChannel.Result::class.java))
+            plugin.awaitSnapshotWork()
+
+            val request = capturedNetworkRequests(handler).single()
+            assertEquals(201, request["responseStatus"])
+            assertEquals(250L, request["duration"])
+            assertEquals(512L, request["transferSize"])
+            val requestStart = request["timestamp"] as Long
+            // The two clocks are read one after the other, so the shift can be slightly smaller.
+            assertTrue(requestStart - start in offsetMs - 5_000..offsetMs, "shift: ${requestStart - start}")
+            val event = handler.capturedEvents.filterIsInstance<RRPluginEvent>().single()
+            assertEquals(requestStart + 250L, event.timestamp)
+        } finally {
+            plugin.onDetachedFromEngine(binding)
+            PostHog.close()
+        }
+    }
+
+    private fun setUpFromDart(restrictsNetworkRecords: Boolean?): MethodChannel.Result {
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        val args = mapOf("projectToken" to "test-token", "restrictsNetworkRecords" to restrictsNetworkRecords)
+        val plugin = PosthogFlutterPlugin()
+        val binding = attach(plugin, Mockito.mock(BinaryMessenger::class.java))
+        plugin.onMethodCall(MethodCall("setup", args.filterValues { it != null }), result)
+        plugin.onDetachedFromEngine(binding)
+        return result
+    }
+
+    private fun closeFromDart() {
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        PosthogFlutterPlugin().onMethodCall(MethodCall("close", null), result)
+        Mockito.verify(result).success(null)
+    }
+
+    /** Sends a record from another engine than the one that ran setup. */
+    private fun sentRecordCount(hasConfig: Boolean?): Int {
+        val (plugin, calls) = pluginWithNetworkSeams(gateOpen = true)
+        val result = Mockito.mock(MethodChannel.Result::class.java)
+        val args = networkArgs(1000, 250, 512) + ("hasConfig" to hasConfig)
+        plugin.onMethodCall(MethodCall("sendNetworkEvent", args.filterValues { it != null }), result)
+        plugin.awaitSnapshotWork()
+        return calls.sent.size
+    }
+
+    @Test
+    fun sendNetworkEvent_afterRestrictedSetup_dropsOnlyRecordsWithoutConfig() {
+        setUpNativeSdk()
+        setUpFromDart(restrictsNetworkRecords = true)
+
+        assertEquals(0, sentRecordCount(hasConfig = false))
+        assertEquals(1, sentRecordCount(hasConfig = true))
+        assertEquals(1, sentRecordCount(hasConfig = null))
+    }
+
+    @Test
+    fun sendNetworkEvent_withoutConfig_isSentWhenNoSetupRestrictsRecords() {
+        setUpNativeSdk()
+        listOf(false, null).forEach { restricts ->
+            setUpFromDart(restrictsNetworkRecords = restricts)
+
+            assertEquals(1, sentRecordCount(hasConfig = false))
+        }
+    }
+
+    @Test
+    fun networkRecordRestriction_outlivesALaterUnrestrictedSetup() {
+        setUpNativeSdk()
+        setUpFromDart(restrictsNetworkRecords = true)
+        setUpFromDart(restrictsNetworkRecords = false)
+
+        assertEquals(0, sentRecordCount(hasConfig = false))
+    }
+
+    @Test
+    fun close_clearsTheNetworkRecordRestriction() {
+        setUpNativeSdk()
+        setUpFromDart(restrictsNetworkRecords = true)
+        closeFromDart()
+
+        assertEquals(1, sentRecordCount(hasConfig = false))
+    }
+
+    @Test
+    fun setup_restrictsNetworkRecordsWhenTheSdkIsAlreadySetUp() {
+        setUpNativeSdk()
+        assertEquals(1, sentRecordCount(hasConfig = false))
+
+        Mockito.verify(setUpFromDart(restrictsNetworkRecords = true)).success(null)
+
+        assertEquals(0, sentRecordCount(hasConfig = false))
+    }
+
+    /** Holds the plugin's snapshot executor inside a first record until the returned latch opens. */
+    private fun blockSnapshotExecutor(plugin: PosthogFlutterPlugin): CountDownLatch {
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gate = plugin.networkCaptureGate
+        plugin.networkCaptureGate = {
+            if (release.count > 0) {
+                blocked.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                false
+            } else {
+                gate()
+            }
+        }
+        plugin.onMethodCall(
+            MethodCall("sendNetworkEvent", networkArgs(1000, 250, 512)),
+            Mockito.mock(MethodChannel.Result::class.java),
+        )
+        assertTrue(blocked.await(5, TimeUnit.SECONDS))
+        return release
+    }
+
+    @Test
+    fun setup_restricted_dropsRecordsWithoutConfigThatAreAlreadyQueued() {
+        setUpNativeSdk()
+        val (plugin, calls) = pluginWithNetworkSeams(gateOpen = true)
+        val release = blockSnapshotExecutor(plugin)
+        plugin.onMethodCall(
+            MethodCall("sendNetworkEvent", networkArgs(1000, 250, 512) + ("hasConfig" to false)),
+            Mockito.mock(MethodChannel.Result::class.java),
+        )
+
+        setUpFromDart(restrictsNetworkRecords = true)
+        release.countDown()
+        plugin.awaitSnapshotWork()
+
+        assertTrue(calls.sent.isEmpty())
+    }
+
+    @Test
+    fun close_doesNotLetQueuedRestrictedRecordsReachTheNextSetup() {
+        try {
+            setUpNativeReplaySdk(recordHeaders = true, recordBody = true, freshSharedInstance = true)
+            setUpFromDart(restrictsNetworkRecords = true)
+            val plugin = PosthogFlutterPlugin()
+            val release = blockSnapshotExecutor(plugin)
+
+            fun send(
+                url: String,
+                hasConfig: Boolean,
+            ) {
+                val mirror = PostHog.getReplayNetworkMirrorState()
+                val args =
+                    networkArgs(System.currentTimeMillis(), 20, 512) +
+                        mapOf(
+                            "url" to url,
+                            "hasConfig" to hasConfig,
+                            "startMirrorState" to "active",
+                            "replayActivationGeneration" to mirror.replayActivationGeneration,
+                            "stopGeneration" to mirror.stopGeneration,
+                            "lifecycleGeneration" to mirror.networkLifecycleGeneration,
+                        )
+                plugin.onMethodCall(MethodCall("sendNetworkEvent", args), Mockito.mock(MethodChannel.Result::class.java))
+            }
+            send("https://x.test/queued", hasConfig = false)
+
+            closeFromDart()
+            val nextHandler = setUpNativeReplaySdk(recordHeaders = true, recordBody = true)
+            send("https://x.test/fresh", hasConfig = true)
+            release.countDown()
+            plugin.awaitSnapshotWork()
+
+            assertEquals(listOf<Any?>("https://x.test/fresh"), capturedNetworkRequests(nextHandler).map { it["name"] })
+        } finally {
+            PostHog.close()
+            PostHog.resetSharedInstance()
+        }
     }
 
     @Test
@@ -268,12 +1195,11 @@ internal class PosthogFlutterPluginTest {
         assertSame(first, delegate)
         assertNotNull((delegate as PostHogFlutterSurveysDelegate).channel).invokeMethod("hideSurveys", null)
 
-        Mockito
-            .verify(reattachedMessenger)
-            .send(Mockito.eq("posthog_flutter"), Mockito.any(), Mockito.any())
-        Mockito
-            .verify(messenger, Mockito.never())
-            .send(Mockito.any(), Mockito.any(), Mockito.any())
+        assertEquals(
+            listOf("hideSurveys"),
+            capturedMethodCalls(reattachedMessenger).map { it.first.method }.filter { it == "hideSurveys" },
+        )
+        assertNoMethodSent(messenger, "hideSurveys")
     }
 
     @Test
@@ -768,6 +1694,35 @@ internal class PosthogFlutterPluginTest {
     }
 
     @Test
+    fun getSessionReplayState_includesMirrorStateFields() {
+        val plugin = PosthogFlutterPlugin()
+        plugin.replayNetworkMirrorState = {
+            PostHogReplayNetworkMirrorState(
+                replayActive = true,
+                explicitlyStopped = true,
+                replayActivationGeneration = 4L,
+                stopGeneration = 2L,
+                networkLifecycleGeneration = 9L,
+                captureNetworkTimingRemotely = true,
+                captureNetworkHeadersRemotely = true,
+                captureNetworkBodyRemotely = false,
+            )
+        }
+
+        val state = reportedState(plugin)
+
+        assertEquals(true, state["isActive"])
+        assertEquals(true, state["remoteNetworkTiming"])
+        assertEquals(true, state["remoteNetworkHeaders"])
+        assertEquals(false, state["remoteNetworkBodies"])
+        assertEquals(true, state["explicitlyStopped"])
+        assertEquals(4L, state["replayActivationGeneration"])
+        assertEquals(2L, state["stopGeneration"])
+        assertEquals(9L, state["lifecycleGeneration"])
+        assertEquals(false, state["optedOut"])
+    }
+
+    @Test
     fun getTracingIds_reportsOptedOutBeforeSetupAndAfterClose() {
         val plugin = PosthogFlutterPlugin()
         plugin.onMethodCall(MethodCall("close", null), Mockito.mock(MethodChannel.Result::class.java))
@@ -1241,19 +2196,41 @@ internal class PosthogFlutterPluginTest {
         return assertNotNull(plugin.lastBuiltConfig?.pushIdentityProvider)
     }
 
+    private fun replayStateCalls(messenger: BinaryMessenger): List<Pair<MethodCall, BinaryMessenger.BinaryReply?>> =
+        capturedMethodCalls(messenger, "posthog_flutter/replay_state")
+            .filter { it.first.method == "onSessionReplayStateChanged" }
+
+    private fun capturedMethodCalls(
+        messenger: BinaryMessenger,
+        channel: String = "posthog_flutter",
+    ): List<Pair<MethodCall, BinaryMessenger.BinaryReply?>> =
+        Mockito
+            .mockingDetails(messenger)
+            .invocations
+            .filter { it.method.name == "send" && it.arguments[0] == channel }
+            .map { invocation ->
+                val buffer = (invocation.arguments[1] as ByteBuffer).duplicate().also { it.rewind() }
+                val reply = invocation.arguments.getOrNull(2) as? BinaryMessenger.BinaryReply
+                StandardMethodCodec.INSTANCE.decodeMethodCall(buffer) to reply
+            }
+
+    private fun assertNoMethodSent(
+        messenger: BinaryMessenger,
+        method: String,
+    ) {
+        assertTrue(capturedMethodCalls(messenger).none { it.first.method == method })
+    }
+
     private fun replyToMint(
         messenger: BinaryMessenger,
         response: ByteBuffer?,
         invocation: Int = 1,
     ): MethodCall {
-        val messageCaptor = ArgumentCaptor.forClass(ByteBuffer::class.java)
-        val replyCaptor = ArgumentCaptor.forClass(BinaryMessenger.BinaryReply::class.java)
-        Mockito
-            .verify(messenger, Mockito.times(invocation))
-            .send(Mockito.eq("posthog_flutter"), messageCaptor.capture(), replyCaptor.capture())
-        val message = messageCaptor.value.also { it.rewind() }
-        replyCaptor.value.reply(response)
-        return StandardMethodCodec.INSTANCE.decodeMethodCall(message)
+        val mintCalls = capturedMethodCalls(messenger).filter { it.first.method == "pushIdentityProvider" }
+        assertEquals(invocation, mintCalls.size)
+        val (call, reply) = mintCalls.last()
+        assertNotNull(reply).reply(response)
+        return call
     }
 
     private fun successEnvelope(value: Any?): ByteBuffer = StandardMethodCodec.INSTANCE.encodeSuccessEnvelope(value).also { it.rewind() }
@@ -1332,9 +2309,7 @@ internal class PosthogFlutterPluginTest {
         owner.provider("user-1", "app") { minted = it }
         replyToMint(owner.messenger, successEnvelope("tok-1"))
         assertEquals("tok-1", minted)
-        Mockito
-            .verify(backgroundMessenger, Mockito.never())
-            .send(Mockito.any(), Mockito.any(), Mockito.any())
+        assertNoMethodSent(backgroundMessenger, "pushIdentityProvider")
 
         // ...and its detach must not orphan the owner's route.
         background.onDetachedFromEngine(backgroundBinding)
@@ -1357,9 +2332,7 @@ internal class PosthogFlutterPluginTest {
         owner.provider("user-1", "app") { minted = it }
         replyToMint(owner.messenger, successEnvelope("tok-1"))
         assertEquals("tok-1", minted)
-        Mockito
-            .verify(backgroundMessenger, Mockito.never())
-            .send(Mockito.any(), Mockito.any(), Mockito.any())
+        assertNoMethodSent(backgroundMessenger, "pushIdentityProvider")
 
         // ...nor null it when it detaches.
         background.onDetachedFromEngine(backgroundBinding)
@@ -1379,9 +2352,7 @@ internal class PosthogFlutterPluginTest {
         owner.provider("user-1", "app") { declined = it == null }
 
         assertTrue(declined)
-        Mockito
-            .verify(owner.messenger, Mockito.never())
-            .send(Mockito.any(), Mockito.any(), Mockito.any())
+        assertNoMethodSent(owner.messenger, "pushIdentityProvider")
     }
 
     @Test
@@ -1418,9 +2389,7 @@ internal class PosthogFlutterPluginTest {
         background.provider("user-1", "app") { minted = it }
         replyToMint(mainMessenger, successEnvelope("tok-main"))
         assertEquals("tok-main", minted)
-        Mockito
-            .verify(background.messenger, Mockito.never())
-            .send(Mockito.any(), Mockito.any(), Mockito.any())
+        assertNoMethodSent(background.messenger, "pushIdentityProvider")
     }
 
     @Test
@@ -1441,9 +2410,7 @@ internal class PosthogFlutterPluginTest {
         owner.provider("user-1", "app") { declined = it == null }
 
         assertTrue(declined)
-        Mockito
-            .verify(backgroundMessenger, Mockito.never())
-            .send(Mockito.any(), Mockito.any(), Mockito.any())
+        assertNoMethodSent(backgroundMessenger, "pushIdentityProvider")
     }
 
     @Test

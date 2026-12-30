@@ -1472,6 +1472,42 @@
                                 "name": "transferSize",
                                 "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
                                 "typeName": "int?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestHeaders",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseHeaders",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestBody",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseBody",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "String?"
                             }
                         ],
                         "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
@@ -2822,6 +2858,42 @@
                                 "name": "transferSize",
                                 "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
                                 "typeName": "int?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestHeaders",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseHeaders",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestBody",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseBody",
+                                "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
+                                "typeName": "String?"
                             }
                         ],
                         "relativePath": "lib/src/posthog_flutter_platform_interface.dart",
@@ -3521,6 +3593,39 @@
                         "name": "captureNetworkTelemetry",
                         "relativePath": "lib/src/posthog_config.dart",
                         "typeName": "bool"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "captureNetworkHeaders",
+                        "relativePath": "lib/src/posthog_config.dart",
+                        "typeName": "bool"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "captureNetworkBodies",
+                        "relativePath": "lib/src/posthog_config.dart",
+                        "typeName": "bool"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "maskCapturedNetworkRequest",
+                        "relativePath": "lib/src/posthog_config.dart",
+                        "typeName": "PostHogCapturedNetworkRequest? Function(PostHogCapturedNetworkRequest)?"
                     },
                     {
                         "entryPoints": [],
@@ -6082,6 +6187,42 @@
                                 "name": "transferSize",
                                 "relativePath": "lib/src/posthog.dart",
                                 "typeName": "int?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestHeaders",
+                                "relativePath": "lib/src/posthog.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseHeaders",
+                                "relativePath": "lib/src/posthog.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestBody",
+                                "relativePath": "lib/src/posthog.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseBody",
+                                "relativePath": "lib/src/posthog.dart",
+                                "typeName": "String?"
                             }
                         ],
                         "relativePath": "lib/src/posthog.dart",
@@ -7237,6 +7378,238 @@
                 "name": "PostHogIsolateExtension",
                 "relativePath": "lib/src/error_tracking/posthog_isolate_extension.dart",
                 "superTypeNames": [],
+                "typeParameterNames": []
+            },
+            {
+                "entryPoints": [
+                    "posthog_flutter.dart"
+                ],
+                "executableDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isStatic": false,
+                        "name": "new",
+                        "parameters": [
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "url",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "method",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "String"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "statusCode",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "int?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestHeaders",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseHeaders",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "Map<String, String>?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "requestBody",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "responseBody",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "String?"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "startTime",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "DateTime"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": true,
+                                "name": "duration",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "Duration"
+                            },
+                            {
+                                "isDeprecated": false,
+                                "isExperimental": false,
+                                "isNamed": true,
+                                "isRequired": false,
+                                "name": "transferSize",
+                                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                                "typeName": "int?"
+                            }
+                        ],
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "returnTypeName": "PostHogCapturedNetworkRequest",
+                        "type": "constructor",
+                        "typeParameterNames": []
+                    }
+                ],
+                "fieldDeclarations": [
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "url",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "String"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "method",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "String"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "statusCode",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "int?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "requestHeaders",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "Map<String, String>?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "responseHeaders",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "Map<String, String>?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "requestBody",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "responseBody",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "String?"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "startTime",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "DateTime"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "duration",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "Duration"
+                    },
+                    {
+                        "entryPoints": [],
+                        "isDeprecated": false,
+                        "isExperimental": false,
+                        "isReadable": true,
+                        "isStatic": false,
+                        "isWriteable": true,
+                        "name": "transferSize",
+                        "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                        "typeName": "int?"
+                    }
+                ],
+                "isDeprecated": false,
+                "isExperimental": false,
+                "isRequired": false,
+                "isSealed": false,
+                "name": "PostHogCapturedNetworkRequest",
+                "relativePath": "lib/src/replay/posthog_captured_network_request.dart",
+                "superTypeNames": [
+                    "Object"
+                ],
                 "typeParameterNames": []
             }
         ],

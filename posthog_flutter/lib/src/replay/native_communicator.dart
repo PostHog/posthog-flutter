@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
+import 'package:posthog_flutter/src/replay/network_capture_state.dart';
 import 'package:posthog_flutter/src/util/logging.dart';
 
 class NativeCommunicator {
@@ -83,6 +84,9 @@ class NativeCommunicator {
       final state = await _channel.invokeMapMethod<String, Object?>(
         'getSessionReplayState',
       );
+      if (state != null) {
+        PostHogNetworkCaptureState.instance.applyNativeStateMap(state);
+      }
       return (
         isActive: state?['isActive'] as bool? ?? false,
         sessionId: state?['sessionId'] as String?,

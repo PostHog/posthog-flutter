@@ -490,7 +490,8 @@ isolate_dso_base: 7000000000
         await Future<void>.delayed(Duration.zero);
 
         expect(received, isEmpty);
-        expect((log.last.arguments as Map)['flagsGeneration'],
+        final transitionCall = log.lastWhere((c) => c.method == name);
+        expect((transitionCall.arguments as Map)['flagsGeneration'],
             FeatureFlagsListeners.instance.generation);
       });
     }
@@ -1570,6 +1571,7 @@ isolate_dso_base: 7000000000
             'captureException'
           ],
           'reset',
+          'getSessionReplayState',
         ]);
       });
     }
@@ -1603,8 +1605,12 @@ isolate_dso_base: 7000000000
         await call();
         await sent;
 
-        expect(
-            log.map((c) => c.method), ['buildEvent', 'sendBuiltEvent', method]);
+        expect(log.map((c) => c.method), [
+          'buildEvent',
+          'sendBuiltEvent',
+          method,
+          if (method == 'disable') 'getSessionReplayState',
+        ]);
       });
     });
   });
@@ -1763,8 +1769,11 @@ isolate_dso_base: 7000000000
       await Future.wait(sent);
 
       expect(
-        log.where((c) => c.method != 'buildEvent').map((c) =>
-            c.method == 'reset' ? 'reset' : (c.arguments as Map)['event']),
+        log
+            .where((c) =>
+                c.method != 'buildEvent' && c.method != 'getSessionReplayState')
+            .map((c) =>
+                c.method == 'reset' ? 'reset' : (c.arguments as Map)['event']),
         expected,
       );
     });

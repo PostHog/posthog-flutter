@@ -94,11 +94,55 @@ class SnapshotSender(
         startTimestampMs: Long,
         durationMs: Long,
         transferSize: Long?,
+        requestHeaders: Map<String, String>? = null,
+        responseHeaders: Map<String, String>? = null,
+        requestBody: String? = null,
+        responseBody: String? = null,
     ) {
-        listOf(buildNetworkEventOnReplayClock(url, method, statusCode, startTimestampMs, durationMs, transferSize)).capture()
+        listOf(
+            buildNetworkEventOnReplayClock(
+                url,
+                method,
+                statusCode,
+                startTimestampMs,
+                durationMs,
+                transferSize,
+                requestHeaders,
+                responseHeaders,
+                requestBody,
+                responseBody,
+            ),
+        ).capture()
     }
 
     // Dart stamps requests with the wall clock; frames use the replay clock.
+    internal fun buildNetworkRequestItemOnReplayClock(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+        requestHeaders: Map<String, String>? = null,
+        responseHeaders: Map<String, String>? = null,
+        requestBody: String? = null,
+        responseBody: String? = null,
+    ): Pair<Map<String, Any>, Long> {
+        val shiftedStart = startTimestampMs + (currentTimeMillis() - wallClockMillis())
+        return buildNetworkRequestItem(
+            url,
+            method,
+            statusCode,
+            shiftedStart,
+            durationMs,
+            transferSize,
+            requestHeaders,
+            responseHeaders,
+            requestBody,
+            responseBody,
+        ) to (shiftedStart + durationMs)
+    }
+
     internal fun buildNetworkEventOnReplayClock(
         url: String,
         method: String,
@@ -106,9 +150,29 @@ class SnapshotSender(
         startTimestampMs: Long,
         durationMs: Long,
         transferSize: Long?,
+        requestHeaders: Map<String, String>? = null,
+        responseHeaders: Map<String, String>? = null,
+        requestBody: String? = null,
+        responseBody: String? = null,
     ): RRPluginEvent {
-        val shiftedStart = startTimestampMs + (currentTimeMillis() - wallClockMillis())
-        return buildNetworkEvent(url, method, statusCode, shiftedStart, durationMs, transferSize)
+        val (request, eventTimestamp) =
+            buildNetworkRequestItemOnReplayClock(
+                url,
+                method,
+                statusCode,
+                startTimestampMs,
+                durationMs,
+                transferSize,
+                requestHeaders,
+                responseHeaders,
+                requestBody,
+                responseBody,
+            )
+        return RRPluginEvent(
+            "rrweb/network@1",
+            mapOf("requests" to listOf(request)),
+            eventTimestamp,
+        )
     }
 
     internal fun buildNetworkEvent(
@@ -118,7 +182,45 @@ class SnapshotSender(
         startTimestampMs: Long,
         durationMs: Long,
         transferSize: Long?,
-    ): RRPluginEvent {
+        requestHeaders: Map<String, String>? = null,
+        responseHeaders: Map<String, String>? = null,
+        requestBody: String? = null,
+        responseBody: String? = null,
+    ): RRPluginEvent =
+        RRPluginEvent(
+            "rrweb/network@1",
+            mapOf(
+                "requests" to
+                    listOf(
+                        buildNetworkRequestItem(
+                            url,
+                            method,
+                            statusCode,
+                            startTimestampMs,
+                            durationMs,
+                            transferSize,
+                            requestHeaders,
+                            responseHeaders,
+                            requestBody,
+                            responseBody,
+                        ),
+                    ),
+            ),
+            startTimestampMs + durationMs,
+        )
+
+    private fun buildNetworkRequestItem(
+        url: String,
+        method: String,
+        statusCode: Int?,
+        startTimestampMs: Long,
+        durationMs: Long,
+        transferSize: Long?,
+        requestHeaders: Map<String, String>? = null,
+        responseHeaders: Map<String, String>? = null,
+        requestBody: String? = null,
+        responseBody: String? = null,
+    ): Map<String, Any> {
         val request =
             mutableMapOf<String, Any>(
                 "name" to url,
@@ -132,11 +234,15 @@ class SnapshotSender(
         if (transferSize != null && transferSize > 0) {
             request["transferSize"] = transferSize
         }
-        return RRPluginEvent(
-            "rrweb/network@1",
-            mapOf("requests" to listOf(request)),
-            startTimestampMs + durationMs,
-        )
+        if (!requestHeaders.isNullOrEmpty()) {
+            request["requestHeaders"] = requestHeaders
+        }
+        if (!responseHeaders.isNullOrEmpty()) {
+            request["responseHeaders"] = responseHeaders
+        }
+        requestBody?.let { request["requestBody"] = it }
+        responseBody?.let { request["responseBody"] = it }
+        return request
     }
 
     internal fun buildMetaEvent(

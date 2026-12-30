@@ -20,6 +20,7 @@ import 'posthog_desktop_lifecycle.dart';
 import 'posthog_desktop_storage.dart';
 import 'posthog_event.dart';
 import 'posthog_flutter_platform_interface.dart';
+import 'replay/network_capture_state.dart';
 import 'util/logging.dart';
 import 'utils/before_send.dart';
 import 'utils/capture_utils.dart';
@@ -43,7 +44,8 @@ typedef DesktopClientFactory = DesktopPostHog Function(
 /// Every method is wrapped in a guard: an error inside the SDK is logged in
 /// debug builds and never thrown into the app. Calls made before setup() or
 /// after close() are ignored, with a debug warning.
-class PosthogFlutterDesktop extends PosthogFlutterPlatformInterface {
+class PosthogFlutterDesktop extends PosthogFlutterPlatformInterface
+    implements UnsupportedNetworkReplayPlatform {
   /// Creates the implementation for an app that keeps its state in
   /// the directory resolved by [appDirectory], whose build recorded [appInfo],
   /// and that runs in the IANA time zone [timezone].
