@@ -1,3 +1,3 @@
 // This file is auto-updated by scripts/bump-version.sh
-const postHogFlutterVersion = '6.7.1';
+const postHogFlutterVersion = '6.8.0';
 const postHogFlutterSdkName = 'posthog-flutter';

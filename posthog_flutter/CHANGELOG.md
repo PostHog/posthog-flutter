@@ -1,5 +1,12 @@
 ## Next
 
+## 6.8.0
+
+### Minor Changes
+
+- cc065fb: Add opt-in network request and response header and body capture with `captureNetworkHeaders`, `captureNetworkBodies`, and `maskCapturedNetworkRequest` for mobile session replay. While body capture is on, a response that the app does not read, close or abort is not recorded. Android now waits for remote config before recording network timing, matching iOS. Network recording now skips WebSocket handshakes (see the limits in the `PostHogHttpOverrides` docs), URLs that are not `http` or `https`, and PostHog's own ingestion requests, and it drops requests that started before a replay stop, `reset()`, `optOut()` or `close()`. Calling `setup()` again also drops adapter requests in flight and any record that still waits to be processed or sent, and it can drop requests that start before it completes. On iOS, a network request alone no longer ends an expired session: after 30 idle minutes or 24 hours, requests stay in the previous session until the next touch, event or frame. `posthog_flutter` now requires posthog-ios 4.8.0 and posthog-android 4.7.1 or later, and `posthog_http` now requires `http >=1.5.0`. An app with an older locked `http` has to name it in the upgrade: `flutter pub upgrade posthog_flutter posthog_http http`. That can move `http` to 1.6.0 or later, which no longer adds `; charset=utf-8` to `application/json` bodies. With `http` older than 1.7.0, `PostHogHttpClient` leaves out the response body after a redirect to a relative URL.
+- cc065fb: **Breaking:** Add the optional `requestHeaders`, `responseHeaders`, `requestBody`, and `responseBody` parameters to `captureNetworkRequest` on `Posthog` and `PosthogFlutterPlatformInterface`. A class that overrides it, such as a test fake, must add them. Calls to it do not change.
+
 ## 6.7.1
 
 ### Patch Changes
