@@ -6,7 +6,7 @@
       "level": "warn",
       "attributes": {
         "order_id": "ord_123",
-        "attempted_at": "2024-03-01 12:30:00.000Z",
+        "attempted_at": "2024-03-01T12:30:00.000Z",
         "snapshot_before_send": "log"
       },
       "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
@@ -58,7 +58,7 @@
           }
         ],
         "order_id": "ord_123",
-        "attempted_at": "2024-03-01 12:30:00.000Z"
+        "attempted_at": "2024-03-01T12:30:00.000Z"
       },
       "timestamp": "<timestamp-ms>",
       "ai": false
@@ -108,7 +108,7 @@
           }
         ],
         "order_id": "ord_123",
-        "attempted_at": "2024-03-01 12:30:00.000Z",
+        "attempted_at": "2024-03-01T12:30:00.000Z",
         "snapshot_before_send": "event"
       },
       "distinctId": "snapshot-user",

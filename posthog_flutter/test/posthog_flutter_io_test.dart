@@ -115,6 +115,20 @@ void main() {
     });
   });
 
+  test('capture sends DateTime properties over the channel as ISO 8601 in UTC',
+      () async {
+    final local = DateTime(2023, 1, 1, 12, 30);
+
+    await posthogFlutterIO.capture(
+      eventName: 'dated',
+      properties: {'renews_at': local},
+    );
+
+    final call = log.lastWhere((call) => call.method == 'capture');
+    expect(((call.arguments as Map)['properties'] as Map)['renews_at'],
+        local.toUtc().toIso8601String());
+  });
+
   group('PosthogFlutterIO exception events', () {
     test('passes AOT debug images and addresses through the native channel',
         () async {
@@ -1508,14 +1522,13 @@ isolate_dso_base: 7000000000
     test('normalizes unsupported attribute values for the channel', () async {
       await posthogFlutterIO.captureLog(
         body: 'event',
-        attributes: {'at': DateTime(2024, 3, 1)},
+        attributes: {'at': DateTime.utc(2024, 3, 1)},
       );
 
       final call = log.firstWhere((c) => c.method == 'captureLog');
       final args = Map<String, dynamic>.from(call.arguments as Map);
       final attributes = Map<String, dynamic>.from(args['attributes'] as Map);
-      // DateTime is not a StandardMessageCodec type; it is stringified.
-      expect(attributes['at'], isA<String>());
+      expect(attributes['at'], '2024-03-01T00:00:00.000Z');
     });
 
     test('sends trace fields when provided', () async {
@@ -1783,7 +1796,7 @@ isolate_dso_base: 7000000000
     test('sends message and normalized properties', () async {
       await posthogFlutterIO.addExceptionStep(
         'User tapped Checkout',
-        properties: {'screen': 'cart', 'at': DateTime(2024, 3, 1)},
+        properties: {'screen': 'cart', 'at': DateTime.utc(2024, 3, 1)},
       );
 
       final call = log.firstWhere((c) => c.method == 'addExceptionStep');
@@ -1791,8 +1804,7 @@ isolate_dso_base: 7000000000
       expect(args['message'], 'User tapped Checkout');
       final properties = Map<String, dynamic>.from(args['properties'] as Map);
       expect(properties['screen'], 'cart');
-      // DateTime is not a StandardMessageCodec type; it is stringified.
-      expect(properties['at'], isA<String>());
+      expect(properties['at'], '2024-03-01T00:00:00.000Z');
     });
 
     test('omits properties when none provided', () async {
