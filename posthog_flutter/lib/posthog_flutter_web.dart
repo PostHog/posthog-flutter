@@ -48,6 +48,13 @@ class PosthogFlutterWeb extends PosthogFlutterPlatformInterface {
   // its final name, until close().
   String? _currentScreen;
 
+  /// posthog-js has no client-level feature flag event setting, so an omitted
+  /// per-call option falls back to [PostHogConfig.sendFeatureFlagEvent] here.
+  /// Before setup() there is no config, so posthog-js keeps applying its own
+  /// default.
+  bool? _sendFeatureFlagEvent(bool? sendFeatureFlagEvent) =>
+      sendFeatureFlagEvent ?? _config?.sendFeatureFlagEvent;
+
   PostHogEvent? _runBeforeSend(
     String eventName,
     Map<String, Object>? properties, {
@@ -568,10 +575,11 @@ class PosthogFlutterWeb extends PosthogFlutterPlatformInterface {
     bool? sendFeatureFlagEvent,
     bool? defaultValue,
   }) async {
+    final sendEvent = _sendFeatureFlagEvent(sendFeatureFlagEvent);
     final result = await handleWebMethodCall(
       MethodCall('isFeatureEnabled', {
         'key': key,
-        if (sendFeatureFlagEvent != null) 'sendEvent': sendFeatureFlagEvent,
+        if (sendEvent != null) 'sendEvent': sendEvent,
         if (defaultValue != null) 'defaultValue': defaultValue,
       }),
     );
@@ -647,10 +655,11 @@ class PosthogFlutterWeb extends PosthogFlutterPlatformInterface {
     required String key,
     bool? sendFeatureFlagEvent,
   }) async {
+    final sendEvent = _sendFeatureFlagEvent(sendFeatureFlagEvent);
     return handleWebMethodCall(
       MethodCall('getFeatureFlag', {
         'key': key,
-        if (sendFeatureFlagEvent != null) 'sendEvent': sendFeatureFlagEvent,
+        if (sendEvent != null) 'sendEvent': sendEvent,
       }),
     );
   }
@@ -660,10 +669,11 @@ class PosthogFlutterWeb extends PosthogFlutterPlatformInterface {
     required String key,
     bool? sendFeatureFlagEvent,
   }) async {
+    final sendEvent = _sendFeatureFlagEvent(sendFeatureFlagEvent);
     final result = await handleWebMethodCall(
       MethodCall('getFeatureFlagResult', {
         'key': key,
-        if (sendFeatureFlagEvent != null) 'sendEvent': sendFeatureFlagEvent,
+        if (sendEvent != null) 'sendEvent': sendEvent,
       }),
     );
 
