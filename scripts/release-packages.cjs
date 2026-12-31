@@ -118,6 +118,21 @@ function changedReport(root) {
     };
 }
 
+function missingTags(root, ref) {
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n');
+    for (const line of git('log', '--format=%H %s', `${ref}..HEAD`)) {
+        const [commit] = line.split(' ', 1);
+        const released = releasedTags(line.slice(commit.length + 1));
+        if (released === null) continue;
+        const packages = workspacePackages(root);
+        const existing = new Set(git('tag', '--list'));
+        const missing = released.map(tag => parseTag(tag, packages).tag).filter(tag => !existing.has(tag));
+        if (missing.length) return { commit, tags: missing.join(' ') };
+        break;
+    }
+    return { commit: '', tags: '' };
+}
+
 function outputLines(fields) {
     return Object.entries(fields)
         .map(([key, value]) => `${key === 'commitMessage' ? 'commit-message' : key}=${value}`)
@@ -140,6 +155,12 @@ function main(argv) {
                 return 1;
             }
             console.log(outputLines({ ...report, packages: JSON.stringify(report.packages) }));
+            return 0;
+        }
+        // Prints the tags that the newest release commit after <ref> still needs. Both outputs are empty if there are none.
+        case 'missing-tags': {
+            if (!args[0]) throw new Error('Usage: missing-tags <ref>');
+            console.log(outputLines(missingTags(root, args[0])));
             return 0;
         }
         case 'resolve-tag': {
@@ -165,7 +186,7 @@ function main(argv) {
             return pubDevHasVersion(readFileSync(0, 'utf8'), args[0]) ? 0 : 1;
         }
         default:
-            throw new Error('Usage: release-packages.cjs <list [--exclude-core]|changed|resolve-tag <tag>|check-commit <tag> <subject>|required-core-version <subject>|pub-dev-has-version <version>>');
+            throw new Error('Usage: release-packages.cjs <list [--exclude-core]|changed|missing-tags <ref>|resolve-tag <tag>|check-commit <tag> <subject>|required-core-version <subject>|pub-dev-has-version <version>>');
     }
 }
 

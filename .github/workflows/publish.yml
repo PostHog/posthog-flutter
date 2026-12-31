@@ -9,6 +9,11 @@ on:
     paths:
       - '.changeset/*.md'
   workflow_dispatch:
+    inputs:
+      allow_untagged:
+        description: 'Abandon versions on main that were never released (see Unfinished releases in RELEASING.md)'
+        type: boolean
+        default: false
 
 # Concurrency control: only one release process can run at a time
 concurrency:
@@ -19,6 +24,7 @@ jobs:
   check-changesets:
     name: Check for changesets
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     outputs:
       has-changesets: ${{ steps.check.outputs.has-changesets }}
     steps:
@@ -27,6 +33,16 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+
+      # The release commit starts another run while its packages are still publishing, so wait for pub.dev.
+      # Waits up to 10 minutes per package.
+      - name: Check for an unfinished release
+        env:
+          ALLOW_UNTAGGED: ${{ inputs.allow_untagged }}
+        run: |
+          FLAGS=()
+          if [ "$ALLOW_UNTAGGED" = true ]; then FLAGS+=(--allow-untagged); fi
+          node scripts/release-state.cjs check-previous --wait-seconds 600 "${FLAGS[@]}"
 
       - name: Check for changesets
         id: check
@@ -40,9 +56,45 @@ jobs:
             echo "has-changesets=true" >> "$GITHUB_OUTPUT"
           fi
 
+  verify-release:
+    name: Verify release packages
+    needs: check-changesets
+    if: needs.check-changesets.outputs.has-changesets == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup environment
+        uses: ./.github/actions/setup
+
+      - name: Apply changesets and update version
+        id: apply-changesets
+        uses: ./.github/actions/version-bump
+        with:
+          allow-untagged: ${{ inputs.allow_untagged || false }}
+
+      # pub.dev validation warns about uncommitted files, so commit locally first.
+      - name: Validate packages
+        env:
+          COMMIT_MESSAGE: ${{ steps.apply-changesets.outputs.commit-message }}
+          PACKAGES: ${{ steps.apply-changesets.outputs.packages }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit --quiet -m "$COMMIT_MESSAGE"
+          for package in $(jq -r '.[].name' <<< "$PACKAGES"); do
+            (cd "$package" && flutter pub publish --dry-run)
+          done
+
   notify-approval-needed:
     name: Notify Slack - Approval Needed
-    needs: check-changesets
+    needs: [check-changesets, verify-release]
     if: needs.check-changesets.outputs.has-changesets == 'true'
     uses: PostHog/.github/.github/workflows/notify-approval-needed.yml@5ba5d24966f2c416ca792654638e4ce6f19f545b
     with:
@@ -74,10 +126,10 @@ jobs:
 
   version-bump:
     name: Bump version, commit, and tag
-    needs: [check-changesets, notify-approval-needed]
+    needs: [check-changesets, verify-release, notify-approval-needed]
     runs-on: ubuntu-latest
     # Use `always()` to ensure the job runs even if the notify-approval-needed job fails
-    if: always() && needs.check-changesets.outputs.has-changesets == 'true'
+    if: always() && needs.verify-release.result == 'success'
     environment: 'Release' # Requires approval from a maintainer
     permissions:
       contents: read
@@ -109,33 +161,21 @@ jobs:
       - name: Setup environment
         uses: ./.github/actions/setup
 
+      # An earlier attempt of this run may have pushed the release commit but not all of its tags.
+      - name: Find tags missing from an earlier attempt
+        id: missing-tags
+        run: node scripts/release-packages.cjs missing-tags "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
       - name: Apply changesets and update version
         id: apply-changesets
-        run: |
-          pnpm changeset version
-          CHANGED=$(node scripts/release-packages.cjs changed)
-          echo "$CHANGED" >> "$GITHUB_OUTPUT"
-          echo "$CHANGED"
-
-      - name: Sync version to all platform files
-        env:
-          PACKAGES: ${{ steps.apply-changesets.outputs.packages }}
-        run: |
-          ROWS=$(jq -r '.[] | [.version, .name] | @tsv' <<< "$PACKAGES")
-          if [ -z "$ROWS" ]; then
-            echo "::error::No package rows to sync."
-            exit 1
-          fi
-          while IFS=$'\t' read -r version name; do
-            ./scripts/bump-version.sh "$version" "$name"
-          done <<< "$ROWS"
-
-      # An adapter that doesn't pin core's new version fails here, before anything is committed or tagged.
-      - name: Check that the workspace resolves
-        run: flutter pub get
+        if: steps.missing-tags.outputs.tags == ''
+        uses: ./.github/actions/version-bump
+        with:
+          allow-untagged: ${{ inputs.allow_untagged || false }}
 
       - name: Check for version bump changes
         id: check-changes
+        if: steps.missing-tags.outputs.tags == ''
         run: |
           if [ -z "$(git status --porcelain)" ]; then
             echo "No changes to commit"
@@ -146,7 +186,7 @@ jobs:
 
       - name: Get GitHub App token
         id: releaser
-        if: steps.check-changes.outputs.committed == 'true'
+        if: steps.check-changes.outputs.committed == 'true' || steps.missing-tags.outputs.tags != ''
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.GH_APP_POSTHOG_FLUTTER_RELEASER_APP_ID }}
@@ -185,14 +225,15 @@ jobs:
           key: slack-thread-ts-${{ steps.commit-version-bump.outputs.commit-hash }}
 
       - name: Tag and push
-        if: steps.commit-version-bump.outputs.commit-hash != ''
+        if: steps.commit-version-bump.outputs.commit-hash != '' || steps.missing-tags.outputs.tags != ''
         env:
           GH_APP_TOKEN: ${{ steps.releaser.outputs.token }}
-          TAGS: ${{ steps.apply-changesets.outputs.tags }}
+          COMMIT_HASH: ${{ steps.missing-tags.outputs.commit || steps.commit-version-bump.outputs.commit-hash }}
+          TAGS: ${{ steps.missing-tags.outputs.tags || steps.apply-changesets.outputs.tags }}
         # One push per tag: GitHub creates no push events when more than three tags are pushed at once.
         run: |
           for tag in $TAGS; do
-            git tag -a "$tag" -m "$tag"
+            git tag -a "$tag" -m "$tag" "$COMMIT_HASH"
             git push "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tag"
           done
 

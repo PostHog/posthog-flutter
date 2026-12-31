@@ -1,0 +1,75 @@
+name: Version bump
+description: Apply the pending changesets and sync the new versions to all platform files
+
+inputs:
+  allow-untagged:
+    description: 'Whether to bump past versions on main that were never released'
+    required: false
+    default: 'false'
+
+outputs:
+  packages:
+    description: 'JSON list of the bumped packages'
+    value: ${{ steps.apply-changesets.outputs.packages }}
+  tags:
+    description: 'Space-separated release tags'
+    value: ${{ steps.apply-changesets.outputs.tags }}
+  commit-message:
+    description: 'Release commit message'
+    value: ${{ steps.apply-changesets.outputs.commit-message }}
+  summary:
+    description: 'Bumped packages as name@version'
+    value: ${{ steps.apply-changesets.outputs.summary }}
+  names:
+    description: 'Comma-separated names of the bumped packages'
+    value: ${{ steps.apply-changesets.outputs.names }}
+  versions:
+    description: 'Comma-separated versions of the bumped packages'
+    value: ${{ steps.apply-changesets.outputs.versions }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check for an unfinished release
+      env:
+        ALLOW_UNTAGGED: ${{ inputs.allow-untagged }}
+        STATE: ${{ runner.temp }}/release-state.json
+      run: |
+        FLAGS=()
+        if [ "$ALLOW_UNTAGGED" = true ]; then FLAGS+=(--allow-untagged); fi
+        node scripts/release-state.cjs check-previous --state "$STATE" "${FLAGS[@]}"
+      shell: bash
+
+    - name: Apply changesets and update version
+      id: apply-changesets
+      run: |
+        pnpm changeset version
+        CHANGED=$(node scripts/release-packages.cjs changed)
+        echo "$CHANGED" >> "$GITHUB_OUTPUT"
+        echo "$CHANGED"
+      shell: bash
+
+    - name: Sync version to all platform files
+      env:
+        PACKAGES: ${{ steps.apply-changesets.outputs.packages }}
+      run: |
+        ROWS=$(jq -r '.[] | [.version, .name] | @tsv' <<< "$PACKAGES")
+        if [ -z "$ROWS" ]; then
+          echo "::error::No package rows to sync."
+          exit 1
+        fi
+        while IFS=$'\t' read -r version name; do
+          ./scripts/bump-version.sh "$version" "$name"
+        done <<< "$ROWS"
+      shell: bash
+
+    - name: Check that abandoned versions were bumped
+      env:
+        STATE: ${{ runner.temp }}/release-state.json
+      run: node scripts/release-state.cjs check-abandoned --state "$STATE"
+      shell: bash
+
+    # An adapter that doesn't pin core's new version fails here, before anything is committed or tagged.
+    - name: Check that the workspace resolves
+      run: flutter pub get
+      shell: bash

@@ -1,0 +1,29 @@
+[
+    {
+        "name": "posthog_flutter",
+        "versionFile": "posthog_flutter/pubspec.yaml",
+        "versionPattern": "^version: (\\S+)$",
+        "tagPrefix": "",
+        "changelog": "posthog_flutter/CHANGELOG.md",
+        "registryUrl": "https://pub.dev/api/packages/posthog_flutter/versions/{version}",
+        "recovery": "If its tag exists, use 'Re-run failed jobs' on the 'Publish to pub.dev' run for that tag; otherwise use it on the earlier Release run. Then re-run this one."
+    },
+    {
+        "name": "posthog_dio",
+        "versionFile": "posthog_dio/pubspec.yaml",
+        "versionPattern": "^version: (\\S+)$",
+        "tagPrefix": "posthog_dio-v",
+        "changelog": "posthog_dio/CHANGELOG.md",
+        "registryUrl": "https://pub.dev/api/packages/posthog_dio/versions/{version}",
+        "recovery": "If its tag exists, use 'Re-run failed jobs' on the 'Publish to pub.dev' run for that tag; otherwise use it on the earlier Release run. Then re-run this one."
+    },
+    {
+        "name": "posthog_http",
+        "versionFile": "posthog_http/pubspec.yaml",
+        "versionPattern": "^version: (\\S+)$",
+        "tagPrefix": "posthog_http-v",
+        "changelog": "posthog_http/CHANGELOG.md",
+        "registryUrl": "https://pub.dev/api/packages/posthog_http/versions/{version}",
+        "recovery": "If its tag exists, use 'Re-run failed jobs' on the 'Publish to pub.dev' run for that tag; otherwise use it on the earlier Release run. Then re-run this one."
+    }
+]
