@@ -14,7 +14,7 @@ on:
 jobs:
   compliance:
     name: PostHog SDK compliance tests
-    uses: PostHog/posthog-sdk-test-harness/.github/workflows/test-sdk-action.yml@ea70d217a5d72751385e45855b70eca5d218c35b # 1.43.1
+    uses: PostHog/posthog-sdk-test-harness/.github/workflows/test-sdk-action.yml@b4107469a69258d2d2e1ab8f17ee544ebe7ba208 # 1.45.0
     with:
       adapter-dockerfile: "sdk_compliance_adapter/Dockerfile"
       adapter-context: "."
