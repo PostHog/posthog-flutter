@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:posthog_flutter/src/utils/property_normalizer.dart';
 
@@ -60,6 +62,31 @@ void main() {
         equals([
           [1, 2],
           ['a', 'b'],
+        ]),
+      );
+    });
+
+    test('normalizes sets and queues to lists', () {
+      final properties = <String, Object?>{
+        'tags': {'a', 'b', 'c'},
+        'steps': Queue<int>.from([3, 1, 2]),
+        'nested': [
+          {
+            'inner': {'a'},
+          }
+        ],
+      };
+
+      final result = PropertyNormalizer.normalize(properties);
+
+      expect(result['tags'], unorderedEquals(['a', 'b', 'c']));
+      expect(result['steps'], equals([3, 1, 2]));
+      expect(
+        result['nested'],
+        equals([
+          {
+            'inner': ['a']
+          }
         ]),
       );
     });

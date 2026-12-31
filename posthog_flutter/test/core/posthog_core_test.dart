@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -791,6 +792,30 @@ void main() {
           reason: 'jsonEncode supports toJson(), so the event must too');
       expect(props, isNot(contains('ratio')));
       expect(props['counts'], {'1': 'one'});
+      expect(() => jsonEncode(getQueue(storage)), returnsNormally);
+    });
+
+    test('sends sets and queues as arrays of their elements', () {
+      client.capture('evt', properties: {
+        'tags': {'a', 'b', 'c'},
+        'steps': Queue<int>.from([3, 1, 2]),
+        'outer': [
+          {
+            'inner': {'a'},
+            'drop': null,
+          }
+        ],
+      });
+
+      final props = queuedProps(storage, 0);
+      expect(props['tags'], unorderedEquals(['a', 'b', 'c']));
+      expect(props['steps'], [3, 1, 2],
+          reason: 'a queue keeps its iteration order');
+      expect(props['outer'], [
+        {
+          'inner': ['a']
+        }
+      ]);
       expect(() => jsonEncode(getQueue(storage)), returnsNormally);
     });
 
