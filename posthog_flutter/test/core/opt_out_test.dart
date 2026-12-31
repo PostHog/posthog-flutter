@@ -39,6 +39,20 @@ void main() {
       expect(getQueue(storage), hasLength(1));
     });
 
+    test('optOut() drops events queued before it', () async {
+      final storage = tempStorage();
+      final client = testClient(server, storage: storage);
+
+      client.capture('before');
+      expect(getQueue(storage), hasLength(1));
+
+      client.optOut();
+      await client.flush();
+
+      expect(getQueue(storage), isEmpty);
+      expect(server.batchRequests, isEmpty);
+    });
+
     test('reset() keeps an opt-out for this client, not the next one', () {
       final dir = tempDirectory();
       final storage = FileStorage(dir.path);
