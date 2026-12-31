@@ -20,7 +20,7 @@ Object? parsePayload(String serialized,
   }
 }
 
-/// Feature flag detail from the v2 API.
+/// Feature flag detail from `/flags`.
 class PostHogFeatureFlagDetail {
   final String key;
   final bool enabled;
@@ -29,6 +29,11 @@ class PostHogFeatureFlagDetail {
   final PostHogFeatureFlagMetadata? metadata;
   final bool? failed;
 
+  /// The whole stored record when `/flags/?v=4` supplied a typed `value`,
+  /// which adds the value and rule metadata to the fields above. Null for a
+  /// record from an older server, from bootstrap or stored by an older version.
+  final Map<String, Object?>? typedRecord;
+
   const PostHogFeatureFlagDetail({
     required this.key,
     required this.enabled,
@@ -36,9 +41,12 @@ class PostHogFeatureFlagDetail {
     this.reason,
     this.metadata,
     this.failed,
+    this.typedRecord,
   });
 
-  Map<String, Object?> toJson() => {
+  Map<String, Object?> toJson() =>
+      typedRecord ??
+      {
         'key': key,
         'enabled': enabled,
         if (variant != null) 'variant': variant,
@@ -61,6 +69,7 @@ class PostHogFeatureFlagDetail {
               json['metadata'] as Map<String, Object?>)
           : null,
       failed: json['failed'] as bool?,
+      typedRecord: json.containsKey('value') ? json : null,
     );
   }
 
@@ -139,9 +148,9 @@ class PostHogEvaluationReason {
   }
 }
 
-/// Feature flags response from the server (v2 format).
+/// Feature flags response from the server.
 class PostHogFlagsResponse {
-  /// The v2 flags map — the source of truth.
+  /// The detailed flags map — the source of truth.
   final Map<String, PostHogFeatureFlagDetail> flags;
   final bool errorsWhileComputingFlags;
   final List<String>? quotaLimited;

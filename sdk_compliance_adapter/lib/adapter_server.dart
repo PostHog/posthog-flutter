@@ -74,6 +74,8 @@ class ComplianceAdapter {
           'encoding_gzip',
           'event_options',
           'fail_open',
+          'feature_flag_payloads',
+          'flags_response_v4',
           'generated_payloads',
           'log_capture',
           'property_layers',
@@ -204,7 +206,8 @@ class ComplianceAdapter {
       return;
     }
 
-    if (method == 'POST' && path == '/get_feature_flag') {
+    if (method == 'POST' &&
+        (path == '/get_feature_flag' || path == '/get_feature_flag_payload')) {
       if (!platform.isInitialized) {
         await _sendJson(
             request,
@@ -232,7 +235,7 @@ class ComplianceAdapter {
         return;
       }
 
-      final value = await platform.evaluateFeatureFlag(
+      final result = await platform.evaluateFeatureFlag(
         key: key,
         distinctId: distinctId,
         personProperties: _readNullableObjectMap(body['person_properties']),
@@ -241,7 +244,15 @@ class ComplianceAdapter {
         disableGeoIp: body['disable_geoip'] == true,
       );
 
-      await _sendJson(request, {'success': true, 'value': value});
+      await _sendJson(request, {
+        'success': true,
+        'value': path == '/get_feature_flag_payload'
+            ? result?.payload
+            // Null for a flag the response doesn't have.
+            : result?.variant ??
+                result?.enabled ??
+                (platform.lastFlagsRequestFailed ? false : null),
+      });
       return;
     }
 
@@ -667,7 +678,10 @@ class _CompliancePlatform {
     }
   }
 
-  Future<Object?> evaluateFeatureFlag({
+  bool get lastFlagsRequestFailed =>
+      _client?.featureFlagsLoaded().errorsLoading ?? true;
+
+  Future<PostHogFeatureFlagResult?> evaluateFeatureFlag({
     required String key,
     required String distinctId,
     Map<String, Object?>? personProperties,
@@ -676,8 +690,8 @@ class _CompliancePlatform {
     required bool disableGeoIp,
   }) async {
     final client = _client;
-    if (client == null) return false;
-    final result = await client.evaluateFlag(
+    if (client == null) return null;
+    return client.evaluateFlag(
       key,
       distinctId: distinctId,
       personProperties: personProperties ?? const {},
@@ -685,7 +699,6 @@ class _CompliancePlatform {
       groupProperties: groupProperties ?? const {},
       disableGeoIp: disableGeoIp,
     );
-    return result?.variant ?? result?.enabled ?? false;
   }
 
   Future<void> resetAdapterState() async {

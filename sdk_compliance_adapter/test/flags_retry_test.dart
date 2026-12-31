@@ -133,7 +133,7 @@ class _FlagsServer {
       await utf8.decoder.bind(request).join();
       if (request.method == 'POST' &&
           request.uri.path == '/flags/' &&
-          request.uri.queryParameters['v'] == '2') {
+          request.uri.queryParameters['v'] == '4') {
         flagsRequestCount++;
         final statusCode =
             _statuses.isEmpty ? HttpStatus.ok : _statuses.removeAt(0);

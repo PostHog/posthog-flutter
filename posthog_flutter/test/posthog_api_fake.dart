@@ -6,19 +6,24 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// A request a client sent to the PostHog API.
 class PostHogRequest {
-  PostHogRequest._(this.path, this.headers, this.body);
+  PostHogRequest._(this.path, this.query, this.headers, this.body);
 
   factory PostHogRequest._decode(
-    String path,
+    Uri uri,
     Map<String, String> headers,
     List<int> bytes,
   ) {
-    if (bytes.isEmpty) return PostHogRequest._(path, headers, const {});
+    final path = uri.path;
+    final query = uri.queryParameters;
+    if (bytes.isEmpty) {
+      return PostHogRequest._(path, query, headers, const {});
+    }
     final json = utf8.decode(
       headers['content-encoding'] == 'gzip' ? gzip.decode(bytes) : bytes,
     );
     return PostHogRequest._(
       path,
+      query,
       headers,
       Map<String, Object?>.from(jsonDecode(json) as Map),
     );
@@ -27,6 +32,9 @@ class PostHogRequest {
   /// The path of the endpoint, such as `/i/v1/analytics/events` or
   /// `/flags/`.
   final String path;
+
+  /// The query parameters.
+  final Map<String, String> query;
 
   /// The headers, by lowercase name.
   final Map<String, String> headers;
@@ -242,7 +250,7 @@ class LocalPostHogServer extends PostHogApiFake {
         (name, values) => headers[name] = values.join(', '),
       );
       final response = await _answer(
-        PostHogRequest._decode(request.uri.path, headers, bytes),
+        PostHogRequest._decode(request.uri, headers, bytes),
       );
       if (response.isDropped) {
         (await request.response.detachSocket(writeHeaders: false)).destroy();
@@ -334,7 +342,7 @@ class _InProcessRequest implements HttpClientRequest {
   @override
   Future<HttpClientResponse> close() async {
     final response = await Future.any([
-      _api._answer(PostHogRequest._decode(uri.path, headers.values, _body)),
+      _api._answer(PostHogRequest._decode(uri, headers.values, _body)),
       _aborted.future,
     ]);
     if (response.isDropped) {

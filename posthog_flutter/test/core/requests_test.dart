@@ -54,7 +54,7 @@ void main() {
       final target = await LocalPostHogServer.start();
       final client = testClient(server);
       server.respond = (_) => PostHogResponse(HttpStatus.seeOther,
-          location: '${target.url}/flags/?v=2&config=true');
+          location: '${target.url}/flags/?v=4&config=true');
 
       // A /flags request is not retried after a redirect, unlike a batch.
       await client.reloadFeatureFlagsAsync();

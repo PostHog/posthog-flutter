@@ -296,7 +296,7 @@ Future<Map<String, Object?>> _postJson(
   }
 }
 
-/// Serves `/flags/?v=2` with a swappable [flagsResponse] and records events
+/// Serves `/flags/?v=4` with a swappable [flagsResponse] and records events
 /// posted to the capture v1 endpoint.
 class _MockPostHogServer {
   _MockPostHogServer._(this._server, this.flagsResponse);
@@ -325,7 +325,7 @@ class _MockPostHogServer {
       final body = await utf8.decoder.bind(request).join();
       if (request.method == 'POST' &&
           request.uri.path == '/flags/' &&
-          request.uri.queryParameters['v'] == '2') {
+          request.uri.queryParameters['v'] == '4') {
         flagsDistinctIds
             .add((jsonDecode(body) as Map)['distinct_id'] as String);
         request.response.statusCode = flagsStatus;

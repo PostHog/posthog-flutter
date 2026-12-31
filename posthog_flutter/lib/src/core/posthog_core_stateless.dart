@@ -470,6 +470,8 @@ abstract class PostHogCoreStateless {
     );
   }
 
+  bool _loggedUntypedFlags = false;
+
   @protected
   Future<GetFlagsResult> getFlags(
     String distinctId, {
@@ -480,7 +482,7 @@ abstract class PostHogCoreStateless {
     required Map<String, Map<String, Object?>> groupProperties,
     required Map<String, Object?> extraPayload,
   }) async {
-    final url = '$_host/flags/?v=2&config=true';
+    final url = '$_host/flags/?v=4&config=true';
 
     final requestData = <String, Object?>{
       'token': _apiKey,
@@ -505,11 +507,19 @@ abstract class PostHogCoreStateless {
       final json = jsonDecode(response) as Map<String, Object?>;
       return GetFlagsSuccess(parseFlagsResponse(json,
           onMalformedFlag: (key, e) =>
-              logger.warn('Skipping malformed feature flag "$key":', e)));
+              logger.warn('Ignoring malformed feature flag "$key":', e),
+          onUntypedFlags: _logUntypedFlags));
     } catch (e) {
       events.emit('error', e);
       return GetFlagsFailure(_categorizeRequestError(e));
     }
+  }
+
+  void _logUntypedFlags() {
+    if (_loggedUntypedFlags) return;
+    _loggedUntypedFlags = true;
+    logger.info("The server doesn't support /flags/?v=4. "
+        'Feature flags are read from the older response.');
   }
 
   FeatureFlagRequestError _categorizeRequestError(Object error) {
