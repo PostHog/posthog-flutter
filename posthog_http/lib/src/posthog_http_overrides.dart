@@ -43,9 +43,11 @@ import 'package:posthog_flutter/src/replay/network_capture_internal.dart';
 ///   requests are not recorded.
 /// * Redirects followed by hand with [HttpClientResponse.redirect] record only
 ///   the first request.
-/// * Does not record request bodies sent via [HttpClientRequest.addStream],
-///   which includes default `package:http` and Dio clients. To capture their
-///   request bodies, use `PostHogHttpClient` or `dio.addPostHog()` instead.
+/// * Does not record multipart request bodies, nor ones sent with
+///   [HttpClientRequest.addStream] without a `Content-Length`. A stream with a
+///   `Content-Length`, such as a text file sent with `File.openRead()`, looks
+///   the same as an in-memory body, so its text is recorded, up to the size
+///   limit in [PostHogSessionReplayConfig.captureNetworkBodies].
 /// * When a connection fails to open, a WebSocket whose URL has a non-empty
 ///   fragment is recorded as a GET, and a GET made with
 ///   [HttpClient.openUrl] whose URL ends in an empty `#` is not recorded.
@@ -980,9 +982,39 @@ class _RecordingHttpClientRequest implements HttpClientRequest {
   @override
   Future<Object?> addStream(Stream<List<int>> stream) {
     _setTracingHeaders();
-    _requestBodyStreamed = true;
-    _discardRequestBody();
-    return _recordFailure(_inner.addStream(stream));
+    return _recordFailure(_inner.addStream(_teeRequestStream(stream)));
+  }
+
+  // Default package:http and Dio clients send in-memory bodies through
+  // addStream() with a Content-Length. Without one, the body is a real stream.
+  Stream<List<int>> _teeRequestStream(Stream<List<int>> stream) {
+    try {
+      if (!_shouldAttemptRequestBodyCapture()) return stream;
+      final headers = _snapshotRequestHeaders();
+      final declaredLength = _inner.contentLength >= 0
+          ? _inner.contentLength
+          : parseContentLengthValues(headerValues(headers, 'content-length'));
+      final contentType = firstHeaderValue(headers, 'content-type');
+      if (declaredLength == null ||
+          (contentType?.toLowerCase().contains('multipart/') ?? false)) {
+        _requestBodyStreamed = true;
+        _discardRequestBody();
+        return stream;
+      }
+      if (declaredLength == 0) return stream;
+      final session = _sample.session!;
+      _sawRequestBodyBytes = true;
+      if (!_ensureRequestBodyCollector(session)) return stream;
+      return teeNetworkByteStream(
+        stream,
+        collector: _requestBodyCollector!,
+        isCopyAllowed: session.isBodyCopyStillAllowed,
+        onDone: (_) {},
+      );
+    } catch (_) {
+      _discardRequestBody();
+      return stream;
+    }
   }
 
   @override

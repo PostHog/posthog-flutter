@@ -344,6 +344,19 @@ class _ChainingOverrides extends HttpOverrides {
       previous.createHttpClient(context);
 }
 
+/// Sends every connection to [server], whatever host the URL names.
+class _LoopbackOverrides extends HttpOverrides {
+  _LoopbackOverrides(this.server);
+
+  final HttpServer server;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context)
+        ..connectionFactory = (uri, proxyHost, proxyPort) =>
+            Socket.startConnect(server.address, server.port);
+}
+
 typedef _Handler = Future<void> Function(HttpRequest request);
 
 void main() {
@@ -1456,7 +1469,7 @@ void main() {
     });
 
     test(
-        'captures write/add/writeAll/writeln/writeCharCode and skips addStream/gzip',
+        'captures write/add/writeAll/writeln/writeCharCode and skips chunked addStream/gzip',
         () async {
       await enableReplayPayloads();
       handler = (request) async {
@@ -1502,6 +1515,240 @@ void main() {
       expect(platform.calls[0].responseBody, 'ok');
       expect(platform.calls[1].requestBody, isNull);
       expect(platform.calls[2].requestBody, isNull);
+    });
+
+    group('addStream()', () {
+      late List<int> received;
+
+      setUp(() {
+        received = [];
+        handler = (request) async {
+          received = [for (final chunk in await request.toList()) ...chunk];
+          await request.response.close();
+        };
+      });
+
+      Future<void> httpSend(http.BaseRequest request) async {
+        final client = http.Client();
+        await http.Response.fromStream(await client.send(request));
+        client.close();
+      }
+
+      http.Request httpPost(Uri url, String type, List<int> body) =>
+          http.Request('POST', url)
+            ..headers['content-type'] = type
+            ..bodyBytes = body;
+
+      Future<void> dioPost(Uri url, Object? data, {String? type}) async {
+        final dio = Dio();
+        await dio.postUri<Object?>(
+          url,
+          data: data,
+          options: Options(contentType: type),
+        );
+        dio.close();
+      }
+
+      final recorded = <String, (Future<void> Function(Uri url), String)>{
+        'an http.post JSON string': (
+          (url) => httpSend(
+                httpPost(url, 'application/json', utf8.encode('{"a":"é"}')),
+              ),
+          '{"a":"é"}',
+        ),
+        'http.post form fields': (
+          (url) => httpSend(
+                http.Request('POST', url)..bodyFields = {'a': '1', 'b': '2'},
+              ),
+          'a=1&b=2',
+        ),
+        // Looks the same as http.post(body: text) from dart:io.
+        'an http.StreamedRequest with a Content-Length': (
+          (url) {
+            final request = http.StreamedRequest('POST', url)
+              ..headers['content-type'] = 'text/plain'
+              ..contentLength = 5;
+            request.sink
+              ..add(utf8.encode('he'))
+              ..add(utf8.encode('llo'))
+              ..close();
+            return httpSend(request);
+          },
+          'hello',
+        ),
+        'a Dio Map': ((url) => dioPost(url, {'a': 1}), '{"a":1}'),
+        'a Dio String': (
+          (url) => dioPost(url, 'hello', type: 'text/plain'),
+          'hello',
+        ),
+      };
+      for (final MapEntry(key: name, value: (sendBody, body))
+          in recorded.entries) {
+        test('records $name', () async {
+          await enableReplayPayloads();
+          await withHook(() => sendBody(url('/upload')));
+          await flushMacrotasks();
+
+          expect(utf8.decode(received), body);
+          expect(platform.calls.single.requestBody, body);
+          expect(platform.calls.single.statusCode, 200);
+        });
+      }
+
+      final skipped = <String, Future<void> Function(Uri url)>{
+        'an http.MultipartRequest': (url) => httpSend(
+              http.MultipartRequest('POST', url)..fields['a'] = '1',
+            ),
+        'an http.StreamedRequest without a Content-Length': (url) {
+          final request = http.StreamedRequest('POST', url)
+            ..headers['content-type'] = 'text/plain';
+          request.sink
+            ..add(utf8.encode('hello'))
+            ..close();
+          return httpSend(request);
+        },
+        'an http.post image': (url) =>
+            httpSend(httpPost(url, 'image/png', utf8.encode('hello'))),
+        'a Dio FormData': (url) => dioPost(url, FormData.fromMap({'a': '1'})),
+        'a Dio Stream': (url) => dioPost(
+              url,
+              Stream.value(utf8.encode('hello')),
+              type: 'text/plain',
+            ),
+      };
+      for (final MapEntry(key: name, value: sendBody) in skipped.entries) {
+        test('sends but does not record $name', () async {
+          await enableReplayPayloads();
+          await withHook(() => sendBody(url('/upload')));
+          await flushMacrotasks();
+
+          expect(received, isNotEmpty);
+          expect(platform.calls.single.requestBody, isNull);
+          expect(platform.calls.single.statusCode, 200);
+        });
+      }
+
+      test('records no body for an empty http.post', () async {
+        await enableReplayPayloads();
+        await withHook(
+          () => httpSend(httpPost(url('/upload'), 'text/plain', const [])),
+        );
+        await flushMacrotasks();
+
+        expect(received, isEmpty);
+        expect(platform.calls.single.requestBody, isNull);
+      });
+
+      final clients = <String, Future<void> Function(Uri url, String body)>{
+        'http.post': (url, body) =>
+            httpSend(httpPost(url, 'text/plain', utf8.encode(body))),
+        'Dio': (url, body) => dioPost(url, body, type: 'text/plain'),
+      };
+      for (final MapEntry(key: name, value: post) in clients.entries) {
+        test('replaces a $name body over the size limit', () async {
+          await enableReplayPayloads();
+          await withHook(
+            () => post(url('/upload'), 'a' * (maxNetworkBodyBytes + 1)),
+          );
+          await flushMacrotasks();
+
+          expect(received, hasLength(maxNetworkBodyBytes + 1));
+          expect(platform.calls.single.requestBody, bodyTooLargeMarker);
+        });
+
+        test('replaces a $name body sent to a denied host', () async {
+          await enableReplayPayloads();
+          await withHook(
+            () => post(Uri.parse('http://api.segment.io/v1/t'), 'hello'),
+            previous: _LoopbackOverrides(server),
+          );
+          await flushMacrotasks();
+
+          expect(utf8.decode(received), 'hello');
+          expect(
+            platform.calls.single.requestBody,
+            'api.segment.io is in deny list',
+          );
+        });
+      }
+
+      Future<void> postHello(
+        Future<void> Function(HttpClientRequest request) writeBody,
+      ) =>
+          withHook(() async {
+            final client = HttpClient();
+            final request = await client.postUrl(url('/upload'));
+            request.headers.set('content-type', 'text/plain');
+            request.contentLength = 5;
+            await writeBody(request);
+            await readBody(await request.close());
+            client.close();
+          });
+
+      test('joins add() and several addStream() calls in order', () async {
+        await enableReplayPayloads();
+        await postHello((request) async {
+          request.add(utf8.encode('h'));
+          await request.addStream(Stream.value(utf8.encode('el')));
+          await request.addStream(Stream.value(utf8.encode('lo')));
+        });
+        await flushMacrotasks();
+
+        expect(utf8.decode(received), 'hello');
+        expect(platform.calls.single.requestBody, 'hello');
+      });
+
+      test('omits the body when capture was off for one chunk', () async {
+        final config = (await enableReplayPayloads()).sessionReplayConfig;
+        Stream<List<int>> body() async* {
+          yield utf8.encode('he');
+          config.captureNetworkBodies = false;
+          yield utf8.encode('l');
+          config.captureNetworkBodies = true;
+          yield utf8.encode('lo');
+        }
+
+        await postHello((request) => request.addStream(body()));
+        await flushMacrotasks();
+
+        expect(utf8.decode(received), 'hello');
+        expect(platform.calls.single.requestBody, isNull);
+      });
+
+      test('omits the body when capture was off for the first stream',
+          () async {
+        final config = (await enableReplayPayloads()).sessionReplayConfig;
+        await postHello((request) async {
+          config.captureNetworkBodies = false;
+          await request.addStream(Stream.value(utf8.encode('he')));
+          config.captureNetworkBodies = true;
+          await request.addStream(Stream.value(utf8.encode('llo')));
+        });
+        await flushMacrotasks();
+
+        expect(utf8.decode(received), 'hello');
+        expect(platform.calls.single.requestBody, isNull);
+      });
+
+      test('forwards a stream error and omits the partial body', () async {
+        await enableReplayPayloads();
+        // The failed upload drops the connection.
+        handler = (request) => request.drain<void>().catchError((_) {});
+        final error = StateError('source');
+        Stream<List<int>> body() async* {
+          yield utf8.encode('he');
+          throw error;
+        }
+
+        await expectLater(
+          postHello((request) => request.addStream(body())),
+          throwsA(same(error)),
+        );
+        await flushMacrotasks();
+
+        expect(platform.calls.single.statusCode, isNull);
+        expect(platform.calls.single.requestBody, isNull);
+      });
     });
 
     group('a stateful object is stringified once per write', () {
